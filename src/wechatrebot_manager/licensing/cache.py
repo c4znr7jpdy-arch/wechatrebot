@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import re
 
-from ..json_io import write_json_atomic
+from ..json_io import read_bytes_atomic, write_json_atomic
 from .device import Protection, protected_bytes
 from .protocol import CODE_MODES, PLANS, LicenseError, canonical, parse_json
 
@@ -103,11 +103,10 @@ class LeaseCache:
 
     def read(self, device_id: str) -> dict:
         try:
-            if not self.path.exists():
+            raw_file = read_bytes_atomic(self.path, max_bytes=2_000_000)
+            if raw_file is None:
                 return empty_state(device_id)
-            if self.path.stat().st_size > 2_000_000:
-                raise ValueError()
-            envelope = parse_json(self.path.read_bytes())
+            envelope = parse_json(raw_file)
             if (set(envelope) != {"schema_version", "protected"}
                     or type(envelope["schema_version"]) is not int or envelope["schema_version"] != 1):
                 raise ValueError()

@@ -13,7 +13,7 @@ from typing import Protocol
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
-from ..json_io import write_json_atomic
+from ..json_io import read_bytes_atomic, write_json_atomic
 from .protocol import LicenseError, fingerprint, parse_json, public_key
 
 
@@ -193,8 +193,18 @@ def protected_bytes(value: object) -> bytes:
 
 def load_device(directory: Path, protection: Protection, *, create: bool = False) -> DeviceIdentity | None:
     path = directory / "device.json"
-    if not path.exists():
-        if (directory / "state.json").exists():
+    try:
+        raw_file = read_bytes_atomic(path, max_bytes=32_768)
+    except (OSError, ValueError) as exc:
+        raise LicenseError(
+            "device_error", "设备凭据无法验证，请联系管理员迁移授权；不会自动生成新设备。"
+        ) from exc
+    if raw_file is None:
+        try:
+            state_present = read_bytes_atomic(directory / "state.json", max_bytes=2_000_000) is not None
+        except (OSError, ValueError):
+            state_present = True
+        if state_present:
             raise LicenseError("device_missing", "设备凭据已丢失，请联系管理员迁移授权。")
         if not create:
             return None
@@ -210,9 +220,7 @@ def load_device(directory: Path, protection: Protection, *, create: bool = False
             raise LicenseError("storage_error", "无法保存设备凭据，请检查磁盘和目录权限。") from exc
         return identity
     try:
-        if path.stat().st_size > 32_768:
-            raise ValueError()
-        value = parse_json(path.read_bytes())
+        value = parse_json(raw_file)
         if (set(value) != {"schema_version", "public_key", "protected_key"}
                 or type(value["schema_version"]) is not int or value["schema_version"] != 1):
             raise ValueError()

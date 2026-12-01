@@ -193,3 +193,28 @@ def test_live_services_do_not_emit_exit_errors(tmp_path):
     controller.refresh()
     assert controller._supervisor is supervisor and supervisor.running
     assert not any(record.get("event") == "APP_ERROR" for record in controller.events.recent())
+
+
+@pytest.mark.parametrize("failure_state", ["cache_error", "storage_error", "unactivated", "device_error"])
+def test_licensed_authorization_stop_retains_specific_failure_state(tmp_path, monkeypatch, failure_state):
+    controller, license, world, _ = setup_controller(tmp_path)
+    controller.connect_wechat()
+    world["account"] = license.bound = "wxid_a"
+    controller.start()
+
+    monkeypatch.setattr(license, "snapshot", lambda _account="": {
+        "enabled": True,
+        "authorized": False,
+        "can_connect": False,
+        "can_run": False,
+        "state": failure_state,
+        "message": "授权状态异常",
+        "account": "",
+    })
+    controller.refresh()
+
+    outcome, = controller.events.runtime_outcomes()
+    assert outcome["event"] == "authorization_stop_requested"
+    assert outcome["service"] == "astrbot"
+    assert outcome["authorization"] == failure_state
+    assert outcome["exit_code"] is None

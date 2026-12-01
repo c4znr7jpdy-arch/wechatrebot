@@ -1,12 +1,47 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+import errno
 import json
 import os
 import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+
+_TRANSIENT_WINDOWS_ERRORS = frozenset({5, 32, 33})
+_READ_RETRY_DELAYS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.25)
+
+
+def _is_transient_windows_read_error(exc: OSError) -> bool:
+    if getattr(exc, "winerror", None) in _TRANSIENT_WINDOWS_ERRORS:
+        return True
+    return os.name == "nt" and isinstance(exc, PermissionError) and exc.errno == errno.EACCES
+
+
+def read_bytes_atomic(path: Path, *, max_bytes: int | None = None) -> bytes | None:
+    """Read a file safely across concurrent atomic replacements on Windows.
+
+    Returns None only on FileNotFoundError; never uses Path.exists(), which
+    swallows PermissionError as a missing file.
+    """
+    for attempt in range(len(_READ_RETRY_DELAYS) + 1):
+        try:
+            with path.open("rb") as handle:
+                if max_bytes is None:
+                    return handle.read()
+                data = handle.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    raise ValueError("file exceeds maximum allowed size")
+                return data
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if not _is_transient_windows_read_error(exc) or attempt == len(_READ_RETRY_DELAYS):
+                raise
+            time.sleep(_READ_RETRY_DELAYS[attempt])
+    raise AssertionError("unreachable")
 
 
 def write_json_atomic(path: Path, payload: Any) -> None:
