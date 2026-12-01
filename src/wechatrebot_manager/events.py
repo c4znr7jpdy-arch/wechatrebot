@@ -45,6 +45,10 @@ _RUNTIME_AUTH_STATES = frozenset({
     "disabled", "running", "account_status_unavailable", "account_mismatch", "expired",
     "offline_expired", "revoked", "license_revoked", "license_unavailable",
     "subscription_expired", "clock_error", "paused", "ready",
+    "unactivated", "active_unbound", "configuration_pending", "configuration_invalid",
+    "cache_error", "storage_error", "device_error", "device_missing",
+    "device_protection", "boot_identity", "lease_rollback", "invalid_lease",
+    "busy", "authorization_unavailable", "runtime_root_unavailable",
 })
 
 
