@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from ..json_io import read_bytes_atomic
 from .protocol import LicenseError, decode, parse_json
 
 PACKAGED_CHANNEL = Path(__file__).resolve().parents[1] / "licensing-channel.json"
@@ -19,9 +20,14 @@ class LicenseChannel:
         return bool(self.enabled and self.service_url and self.public_keys)
 
 
-def _read_channel(path: Path) -> LicenseChannel:
+def _read_channel(path: Path, *, missing_ok: bool = False) -> LicenseChannel | None:
     try:
-        value = parse_json(path.read_bytes())
+        raw = read_bytes_atomic(path, max_bytes=64 * 1024)
+        if raw is None:
+            if missing_ok:
+                return None
+            raise FileNotFoundError(path)
+        value = parse_json(raw)
         if (type(value.get("schema_version")) is not int or value["schema_version"] != 1
                 or type(value.get("enabled")) is not bool):
             raise ValueError()
@@ -45,11 +51,10 @@ def _read_channel(path: Path) -> LicenseChannel:
 
 def load_channel(root: Path) -> LicenseChannel:
     packaged = _read_channel(PACKAGED_CHANNEL)
+    assert packaged is not None
     # Commercial distributions pin both the trust root and enforcement in the
     # packaged channel. A customer backup or local setting cannot replace them.
     if packaged.enabled:
         return packaged
-    path = root / "config/licensing.json"
-    if path.exists():
-        return _read_channel(path)
-    return packaged
+    local = _read_channel(root / "config/licensing.json", missing_ok=True)
+    return local if local is not None else packaged
