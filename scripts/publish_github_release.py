@@ -35,6 +35,7 @@ from source_inputs import verify_source_inputs
 import publish_manager_update as publisher
 from build_update_release import attach_incremental_payloads
 from wechatrebot_manager.payload import installed_payload_fingerprint, install_payload, sha256_file
+from wechatrebot_manager.update_errors import UpdateFailure
 from wechatrebot_manager.update_message import (
     MAX_MESSAGE_BYTES, message_asset_name, parse_update_message,
 )
@@ -97,7 +98,9 @@ def _transient(error: Exception) -> bool:
         return error.code in {403, 404, 408, 429, 500, 502, 503, 504}
     if isinstance(error, urllib.error.URLError):
         return _transient(error.reason) if isinstance(error.reason, Exception) else False
-    return isinstance(error, (TimeoutError, ConnectionError, ssl.SSLEOFError,
+    if isinstance(error, ssl.SSLCertVerificationError):
+        return False
+    return isinstance(error, (TimeoutError, ConnectionError, ssl.SSLError,
                               http.client.IncompleteRead, http.client.RemoteDisconnected))
 
 
@@ -120,7 +123,7 @@ def _request(url: str, method: str = "GET") -> urllib.request.Request:
 
 def verify_public_asset(
     url: str, *, expected_size: int, expected_sha256: str, timeout: int,
-    attempts: int = 3, delay: float = 5.0, sleep=time.sleep,
+    attempts: int = 8, delay: float = 3.0, sleep=time.sleep,
 ) -> str:
     """HEAD then GET the asset through GitHub's 302, comparing size and SHA-256. Returns the final URL."""
     failure: Exception | None = None
@@ -155,21 +158,42 @@ class GitHubCommandError(RuntimeError):
     pass
 
 
+_MUTATING_API_FLAGS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
+
+
+def _gh_is_readonly(argv: list[str]) -> bool:
+    if argv[:2] in (["release", "view"], ["release", "download"], ["repo", "view"], ["auth", "status"]):
+        return True
+    if argv[:1] == ["api"]:
+        for arg in argv[1:]:
+            if arg in _MUTATING_API_FLAGS or any(arg.startswith(flag + "=") for flag in _MUTATING_API_FLAGS):
+                return False
+            if len(arg) > 2 and arg[:2] in {"-X", "-f", "-F"}:
+                return False
+        return True
+    return False
+
+
 def _gh(argv: list[str]) -> str:
     command = ["gh", *argv]
     print("+", _safe_error(subprocess.list2cmdline(command)), flush=True)
     # Only retry reads. A timed-out write may already have succeeded remotely.
-    readonly = argv[:2] in (["release", "view"], ["release", "download"], ["repo", "view"])
-    for attempt in range(3):
+    readonly = _gh_is_readonly(argv)
+    pattern = r"timeout|timed out|TLS|SSL|EOF|connection reset|wsarecv|forcibly closed|handshake|HTTP (?:429|50[0234])"
+    if argv[:2] == ["release", "download"]:
+        pattern += r"|release not found|HTTP 404|404 Not Found"
+    elif argv[:2] == ["auth", "status"]:
+        pattern += r"|Failed to log in|token in keyring is invalid"
+    for attempt in range(5):
         try:
             completed = subprocess.run(command, cwd=COMMERCIAL_ROOT, check=True, capture_output=True,
                                        text=True, encoding="utf-8", errors="replace")
             return completed.stdout
         except subprocess.CalledProcessError as exc:
             detail = _safe_error(exc.stderr or exc.stdout or f"退出码 {exc.returncode}")
-            retryable = re.search(r"timeout|timed out|TLS|EOF|connection reset|HTTP (?:429|50[0234])", detail, re.I)
-            if readonly and retryable and attempt < 2:
-                time.sleep(2 * (attempt + 1))
+            retryable = re.search(pattern, detail, re.I)
+            if readonly and retryable and attempt < 4:
+                time.sleep(min(2 * (attempt + 1), 6))
                 continue
             raise GitHubCommandError(f"GitHub {argv[0]} {argv[1] if len(argv) > 1 else ''} 失败：{detail}") from None
     raise AssertionError("unreachable")
@@ -225,13 +249,22 @@ def download_asset(repo: str, tag: str, name: str, directory: Path) -> Path:
     return directory / name
 
 
-def fetch_stable_manifest(channel: UpdateChannel) -> dict | None:
-    try:
-        return publisher._fetch_live_manifest(channel)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return None
-        raise
+def fetch_stable_manifest(
+    channel: UpdateChannel, *, attempts: int = 6, delay: float = 3.0, sleep=time.sleep,
+) -> dict | None:
+    for attempt in range(attempts):
+        try:
+            return publisher._fetch_live_manifest(channel)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+            if not _transient(exc) or attempt + 1 >= attempts:
+                raise
+        except (OSError, http.client.HTTPException) as exc:
+            if not _transient(exc) or attempt + 1 >= attempts:
+                raise
+        sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def _load_manifest(path: Path) -> dict:
@@ -353,7 +386,16 @@ def _write_notes(path: Path, *, title: str, notes: tuple[str, ...], version: str
     return path
 
 
-def smoke_update_from_github(channel: UpdateChannel, release, smoke_root: Path) -> None:
+def _transient_smoke_failure(exc: Exception) -> bool:
+    if isinstance(exc, UpdateFailure) and exc.definition.code == "UPD-1002":
+        return exc.__cause__ is None or _transient(exc.__cause__)
+    return _transient(exc)
+
+
+def smoke_update_from_github(
+    channel: UpdateChannel, release, smoke_root: Path,
+    *, attempts: int = 15, delay: float = 3.0, sleep=time.sleep,
+) -> None:
     """Act like an installed manager: read the manifest, download the package, check the digest."""
     live = fetch_stable_manifest(channel)
     if live and live.get("component_update_protocol") == 1 and "package" not in live:
@@ -362,7 +404,16 @@ def smoke_update_from_github(channel: UpdateChannel, release, smoke_root: Path) 
     parsed = parse_update_manifest(live or {}, channel, current_version="0.0.0")
     if parsed is None or parsed.version != release.version or parsed.package_sha256 != release.package_sha256:
         raise ValueError("公网稳定清单未指向刚发布的更新包")
-    prepared = prepare_update(parsed, channel, smoke_root)
+    prepared = None
+    for attempt in range(attempts):
+        try:
+            prepared = prepare_update(parsed, channel, smoke_root)
+            break
+        except Exception as exc:
+            if not _transient_smoke_failure(exc) or attempt + 1 >= attempts:
+                raise
+            sleep(delay)
+    assert prepared is not None
     if sha256_file(prepared.archive_path) != release.package_sha256:
         raise ValueError("从 GitHub 下载的更新包摘要不一致")
     if not (prepared.payload_root / "manager" / "WeChatReBot.exe").is_file():
