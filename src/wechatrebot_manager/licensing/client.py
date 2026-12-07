@@ -22,6 +22,7 @@ from .protocol import (
 
 
 REFRESH_SECONDS = 1800
+CLOCK_CHECKPOINT_SECONDS = 300
 CLOCK_ROLLBACK_TOLERANCE = 5
 _REMOTE_DENIALS = {"license_unavailable", "license_revoked", "subscription_expired"}
 _ERROR_MESSAGES = {
@@ -166,8 +167,9 @@ class LicenseClient:
                 "boot_identity", "无法确认 Windows 启动会话，自动化已暂停；请修复系统环境后联网验证。"
             ) from exc
 
-    @staticmethod
-    def _reason(state: dict, payload: dict | None, now: float, clock_error: bool, account: str = "") -> str:
+    @classmethod
+    def _reason(cls, state: dict, payload: dict | None, now: float, clock_error: bool,
+                account: str = "", *, allow_running_offline: bool = True) -> str:
         if payload is None:
             return "unactivated"
         if clock_error:
@@ -179,7 +181,8 @@ class LicenseClient:
         if now >= payload["valid_until"]:
             return "expired"
         if now >= payload["lease_until"]:
-            return "offline_expired"
+            if not (allow_running_offline and cls._grant_matches(state["run_grant"], payload, now)):
+                return "offline_expired"
         if account and payload["account"] and account != payload["account"]:
             return "account_mismatch"
         return ""
@@ -192,26 +195,33 @@ class LicenseClient:
                     and grant["revision"] == payload["revision"]
                     and now < grant["valid_until"])
 
-    def _maintain(self, state: dict, payload: dict | None, account: str = "", *, persist: bool = True) -> None:
+    def _maintain(self, state: dict, payload: dict | None, account: str = "", *, persist: bool = True,
+                  best_effort_clock: bool = False, allow_running_offline: bool = True) -> None:
         if payload is None:
             return
         now, clock_error = self._now(state)
-        reason = self._reason(state, payload, now, clock_error, account)
-        changed = False
+        reason = self._reason(state, payload, now, clock_error, account, allow_running_offline=allow_running_offline)
+        security_changed = False
+        clock_changed = False
         if reason:
-            changed = bool(state["run_grant"] or state["pause_reason"] != reason)
+            security_changed = bool(state["run_grant"] or state["pause_reason"] != reason)
             state["run_grant"] = None
             state["pause_reason"] = reason
         if clock_error and not state["requires_online"]:
             state["requires_online"] = True
             state["refresh_after"] = 0
             state["refresh_failures"] = 0
-            changed = True
-        if not clock_error and now >= state["trusted_time"] + 30:
+            security_changed = True
+        if not clock_error and now >= state["trusted_time"] + CLOCK_CHECKPOINT_SECONDS:
             state.update(trusted_time=now, wall_time=self.clock.time(), monotonic_time=self.clock.monotonic())
-            changed = True
-        if changed and persist:
-            self.cache.write(state)
+            clock_changed = True
+        if (security_changed or clock_changed) and persist:
+            try:
+                self.cache.write(state)
+            except LicenseError as exc:
+                if exc.code == "storage_error" and best_effort_clock and not security_changed:
+                    return
+                raise
 
     @staticmethod
     def _base(channel: LicenseChannel | None = None) -> dict:
@@ -227,7 +237,8 @@ class LicenseClient:
         }
 
     def _snapshot(self, channel: LicenseChannel, device: DeviceIdentity | None, state: dict,
-                  payload: dict | None, account: str = "", *, persist: bool = True) -> dict:
+                  payload: dict | None, account: str = "", *, persist: bool = True,
+                  best_effort_clock: bool = False) -> dict:
         result = self._base(channel)
         if not channel.enabled:
             result.update(state="legacy", message="此安装尚未启用订阅授权。", can_connect=True, can_run=True)
@@ -240,7 +251,7 @@ class LicenseClient:
         if payload is None:
             result["can_connect"] = True
             return result
-        self._maintain(state, payload, account, persist=persist)
+        self._maintain(state, payload, account, persist=persist, best_effort_clock=best_effort_clock)
         now, clock_error = self._now(state)
         reason = self._reason(state, payload, now, clock_error, account)
         authorized = not reason or reason == "account_mismatch"
@@ -285,7 +296,7 @@ class LicenseClient:
         try:
             try:
                 with self._locked():
-                    return self._snapshot(*self._load(), account)
+                    return self._snapshot(*self._load(), account, best_effort_clock=True)
             except LicenseError as exc:
                 if exc.code != "busy":
                     raise
@@ -522,7 +533,7 @@ class LicenseClient:
                 approved: dict | None = None) -> dict:
         boot_id = self._boot_id()
         payload, switching = self._response_payload(channel, device, state, old, data, nonce, account, approved)
-        self._maintain(state, old)
+        self._maintain(state, old, persist=False)
         now, clock_error = self._now(state)
         grant = state["run_grant"]
         migrating = bool(approved and approved["mode"] == "migration")
@@ -552,7 +563,7 @@ class LicenseClient:
             state["pause_reason"] = "migration"
         self._maintain(state, payload, persist=False)
         self.cache.write(state)
-        return self._snapshot(channel, device, state, payload, account or payload["account"])
+        return self._snapshot(channel, device, state, payload, account or payload["account"], persist=False)
 
     def redeem(self, code: str, preview_id: str) -> dict:
         code = self._code(code)
@@ -586,10 +597,13 @@ class LicenseClient:
             self._channel_required(channel)
             if not device or payload is None:
                 raise LicenseError("unactivated", "请先使用激活码激活设备。")
-            self._maintain(state, payload)
+            now, clock_error = self._now(state)
+            if not force and not clock_error and now < state["refresh_after"]:
+                return self._snapshot(channel, device, state, payload, payload["account"], best_effort_clock=True)
+            self._maintain(state, payload, persist=False)
             now, _ = self._now(state)
             if not force and now < state["refresh_after"]:
-                return self._snapshot(channel, device, state, payload, payload["account"])
+                return self._snapshot(channel, device, state, payload, payload["account"], best_effort_clock=True)
             try:
                 data, nonce, elapsed = self._request(channel, device, state, "refresh", {"license_id": payload["license_id"]})
                 return self._accept(channel, device, state, payload, data, nonce, elapsed)
@@ -675,9 +689,9 @@ class LicenseClient:
             if not channel.enabled:
                 return self._snapshot(channel, device, state, payload, account)
             self._channel_required(channel)
-            self._maintain(state, payload, account)
+            self._maintain(state, payload, account, allow_running_offline=False)
             now, clock_error = self._now(state)
-            reason = self._reason(state, payload, now, clock_error, account)
+            reason = self._reason(state, payload, now, clock_error, account, allow_running_offline=False)
             if reason or not account or not payload["account"]:
                 result = self._snapshot(channel, device, state, payload, account)
                 raise LicenseError(reason or "account_required", result["message"] if reason else "请先连接并绑定实际微信账号。")

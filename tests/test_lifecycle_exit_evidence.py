@@ -193,3 +193,79 @@ def test_live_services_do_not_emit_exit_errors(tmp_path):
     controller.refresh()
     assert controller._supervisor is supervisor and supervisor.running
     assert not any(record.get("event") == "APP_ERROR" for record in controller.events.recent())
+
+
+@pytest.mark.parametrize("failure_state", [
+    "cache_error", "storage_error", "device_error", "authorization_unavailable", "unactivated",
+])
+def test_licensed_authorization_stop_retains_specific_failure_state(tmp_path, monkeypatch, failure_state):
+    controller, license, world, _ = setup_controller(tmp_path)
+    controller.connect_wechat()
+    world["account"] = license.bound = "wxid_a"
+    controller.start()
+
+    monkeypatch.setattr(license, "snapshot", lambda _account="": {
+        "enabled": True,
+        "authorized": False,
+        "can_connect": False,
+        "can_run": False,
+        "state": failure_state,
+        "message": "授权状态异常",
+        "account": "",
+    })
+    if failure_state == "unactivated":
+        stopped = controller.refresh()
+        assert stopped.state == LifecycleState.LICENSE_PAUSED and not world["core"]
+    else:
+        for _ in range(4):
+            pending = controller.refresh()
+            assert pending.state == LifecycleState.VERIFYING_CONNECTION
+            assert not pending.online and world["core"]
+            assert controller.events.runtime_outcomes() == ()
+        stopped = controller.refresh()
+        assert stopped.state == LifecycleState.LICENSE_PAUSED and not world["core"]
+
+    outcome, = controller.events.runtime_outcomes()
+    assert outcome["event"] == "authorization_stop_requested"
+    assert outcome["service"] == "astrbot"
+    assert outcome["authorization"] == failure_state
+    assert outcome["exit_code"] is None
+
+
+def test_transient_authorization_failure_recovers_without_stopping_core(tmp_path, monkeypatch):
+    controller, license, world, holders = setup_controller(tmp_path)
+    controller.connect_wechat()
+    world["account"] = license.bound = "wxid_a"
+    controller.start()
+    original_snapshot = license.snapshot
+    transient = True
+
+    def flaky_snapshot(account=""):
+        if transient:
+            return {
+                "enabled": True, "authorized": False, "can_connect": False, "can_run": False,
+                "state": "cache_error", "message": "本地授权记录无法验证", "account": "",
+            }
+        return original_snapshot(account)
+
+    monkeypatch.setattr(license, "snapshot", flaky_snapshot)
+    for _ in range(4):
+        view = controller.refresh()
+        assert view.state == LifecycleState.VERIFYING_CONNECTION
+        assert not view.online and world["core"] and not holders[0].stopped
+    transient = False
+    recovered = controller.refresh()
+    assert recovered.state == LifecycleState.RUNNING and recovered.online
+    assert license.granted and not holders[0].stopped
+    assert controller.events.runtime_outcomes() == ()
+
+    # A subsequent definitive denial still stops immediately on first observation.
+    monkeypatch.setattr(license, "snapshot", flaky_snapshot)
+    transient = True
+    assert controller.refresh().state == LifecycleState.VERIFYING_CONNECTION
+    transient = False
+    license.valid = False
+    expired = controller.refresh()
+    assert expired.state == LifecycleState.LICENSE_PAUSED and not world["core"]
+    outcome, = controller.events.runtime_outcomes()
+    assert outcome["authorization"] == "expired"

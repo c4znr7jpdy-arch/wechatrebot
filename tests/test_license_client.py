@@ -4,13 +4,16 @@ import base64
 from copy import deepcopy
 import json
 import os
+from pathlib import Path
+import threading
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 import pytest
 
-from wechatrebot_manager.licensing.client import LicenseClient
+from wechatrebot_manager import json_io
+from wechatrebot_manager.licensing.client import CLOCK_CHECKPOINT_SECONDS, LicenseClient
 from wechatrebot_manager.licensing import config as config_module
 from wechatrebot_manager.licensing.device import WindowsProtection, boot_session_id, load_device
 from wechatrebot_manager.licensing.protocol import (
@@ -506,13 +509,41 @@ def test_network_failure_keeps_valid_lease_but_never_extends_offline_window(setu
         client.refresh()
     assert "server-key" not in str(error.value)
     assert client.snapshot("wxid_customer")["can_run"]
-    clock.advance(86400 - 1800)
+    # An already-running session keeps running offline past 24h until valid_until.
+    clock.advance(86400)
+    clock.advance(86400)
+    still_running = client.snapshot("wxid_customer")
+    assert still_running["state"] == "running" and still_running["can_run"]
+    assert still_running["remaining_seconds"] > 0
+    service.offline = False
+    refreshed = client.refresh()
+    assert refreshed["state"] == "running" and refreshed["can_run"]
+    assert refreshed["lease_until"] > still_running["lease_until"]
+
+    # Stopped/new runs still enforce the 24h offline lease limit.
+    client.pause()
+    service.offline = True
+    clock.advance(86400)
     result = client.snapshot("wxid_customer")
     assert result["state"] == "offline_expired" and not result["can_run"]
     assert result["remaining_seconds"] > 0
+    with pytest.raises(LicenseError) as offline_error:
+        client.authorize_run("wxid_customer")
+    assert offline_error.value.code == "offline_expired"
     service.offline = False
     assert not client.refresh()["can_run"]
     assert client.authorize_run("wxid_customer")["can_run"]
+
+
+def test_active_run_offline_still_stops_at_subscription_valid_until(setup):
+    client, service, clock, _ = setup
+    service.plan = "month"
+    service.valid_until = clock.server + 30 * 86400
+    running(client)
+    service.offline = True
+    clock.advance(30 * 86400)
+    expired = client.snapshot("wxid_customer")
+    assert expired["state"] == "expired" and not expired["can_run"]
 
 
 def test_trial_never_gets_an_extra_offline_day(setup):
@@ -841,3 +872,131 @@ def test_windows_boot_identity_is_stable_within_the_current_boot():
     identifier = boot_session_id()
     assert len(identifier) == 32 and int(identifier, 16) > 0
     assert boot_session_id() == identifier
+
+
+@pytest.mark.parametrize("filename", ["state.json", "device.json"])
+def test_transient_file_lock_retries_and_preserves_run_permission(setup, monkeypatch, filename):
+    client, _, _, _ = setup
+    running(client)
+    target = client.directory / filename
+    original_open = Path.open
+    attempts = 0
+
+    def transient_lock(self, mode="r", *args, **kwargs):
+        nonlocal attempts
+        if self == target and mode == "rb":
+            attempts += 1
+            if attempts <= 2:
+                error = PermissionError(13, "temporarily locked")
+                error.winerror = 32
+                raise error
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", transient_lock)
+    monkeypatch.setattr(json_io.time, "sleep", lambda _seconds: None)
+    result = client.snapshot("wxid_customer")
+    assert attempts == 3
+    assert result["state"] == "running" and result["can_run"]
+
+
+@pytest.mark.parametrize("filename,expected_state", [
+    ("state.json", "cache_error"),
+    ("device.json", "device_error"),
+])
+def test_persistent_file_lock_fails_closed_without_misreporting_missing(
+    setup, monkeypatch, filename, expected_state,
+):
+    client, _, _, _ = setup
+    running(client)
+    target = client.directory / filename
+    original_open = Path.open
+
+    def persistent_lock(self, mode="r", *args, **kwargs):
+        if self == target and mode == "rb":
+            error = PermissionError(13, "locked")
+            error.winerror = 32
+            raise error
+        return original_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", persistent_lock)
+    monkeypatch.setattr(json_io.time, "sleep", lambda _seconds: None)
+    result = client.snapshot("wxid_customer")
+    assert result["state"] == expected_state and not result["can_run"]
+
+
+def test_checkpoint_write_storage_error_preserves_running_until_security_change(setup, monkeypatch):
+    client, _, clock, _ = setup
+    running(client)
+    clock.advance(CLOCK_CHECKPOINT_SECONDS + 5)
+    monkeypatch.setattr(
+        client.cache,
+        "write",
+        lambda _state: (_ for _ in ()).throw(LicenseError("storage_error", "locked")),
+    )
+    snap = client.snapshot("wxid_customer")
+    assert snap["state"] == "running" and snap["can_run"]
+    refreshed = client.refresh_if_due()
+    assert refreshed["state"] == "running" and refreshed["can_run"]
+
+    clock.advance(3600)
+    expired = client.snapshot("wxid_customer")
+    assert expired["state"] == "storage_error" and not expired["can_run"]
+
+
+def test_concurrent_snapshot_and_refresh_across_checkpoints_stays_running(setup):
+    client, service, clock, protection = setup
+    service.plan = "month"
+    service.valid_until = clock.server + 30 * 86400
+    running(client)
+    stop = threading.Event()
+    errors = []
+
+    def poll_snapshots():
+        local_client = LicenseClient(
+            client.root, transport=service, clock=clock, protection=protection,
+            machine_id_source=lambda _root: "a" * 64,
+        )
+        while not stop.is_set():
+            result = local_client.snapshot("wxid_customer")
+            if result["state"] != "running" or not result["can_run"]:
+                errors.append(("snapshot", result["state"], result["can_run"]))
+
+    def refresh_and_tick():
+        local_client = LicenseClient(
+            client.root, transport=service, clock=clock, protection=protection,
+            machine_id_source=lambda _root: "a" * 64,
+        )
+        for _ in range(15):
+            clock.advance(CLOCK_CHECKPOINT_SECONDS + 1)
+            result = local_client.refresh_if_due()
+            if not result["authorized"] or result["state"] not in {"running", "ready"}:
+                errors.append(("refresh", result["state"], result["authorized"]))
+
+    readers = [threading.Thread(target=poll_snapshots) for _ in range(4)]
+    maintainer = threading.Thread(target=refresh_and_tick)
+    for thread in readers:
+        thread.start()
+    maintainer.start()
+    maintainer.join(timeout=10)
+    stop.set()
+    for thread in readers:
+        thread.join(timeout=5)
+    assert not errors
+
+
+def test_refresh_accept_writes_cache_once_after_checkpoint_interval(setup, monkeypatch):
+    client, _, clock, _ = setup
+    running(client)
+    clock.advance(CLOCK_CHECKPOINT_SECONDS + 5)
+    writes = 0
+    original_write = client.cache.write
+
+    def counted_write(state):
+        nonlocal writes
+        writes += 1
+        return original_write(state)
+
+    monkeypatch.setattr(client.cache, "write", counted_write)
+    result = client.refresh()
+    assert writes == 1
+    assert result["state"] == "running" and result["can_run"]
