@@ -1,9 +1,11 @@
+import ctypes
 import errno
 import json
 from pathlib import Path
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,3 +194,12 @@ def test_windows_share_delete_opener_allows_atomic_replace_while_open(tmp_path):
         assert list(tmp_path.iterdir()) == [path]
         assert json.loads(handle.read()) == {"value": "old"}
         assert json.loads(json_io.read_bytes_atomic(path)) == {"value": "new"}
+
+
+def test_atomic_io_ignores_monkeypatched_ctypes_windll(tmp_path, monkeypatch):
+    path = tmp_path / "state.json"
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kwargs: SimpleNamespace(), raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5, raising=False)
+    json_io.write_json_atomic(path, {"value": 1})
+    json_io.write_json_atomic(path, {"value": 2})
+    assert json.loads(json_io.read_bytes_atomic(path)) == {"value": 2}

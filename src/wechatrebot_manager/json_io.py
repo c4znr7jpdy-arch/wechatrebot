@@ -25,7 +25,42 @@ _OPEN_EXISTING = 3
 _FILE_ATTRIBUTE_NORMAL = 0x00000080
 _FILE_RENAME_INFO_EX = 22
 _FILE_RENAME_FLAGS_POSIX = 0x01 | 0x02
+_FILE_RENAME_HEADER_FMT = "<I4xQI" if ctypes.sizeof(ctypes.c_void_p) == 8 else "<III"
 _POSIX_RENAME_FALLBACK_ERRORS = frozenset({1, 50, 87})
+
+_KERNEL32_CREATE_FILE = None
+_KERNEL32_SET_FILE_INFO = None
+_KERNEL32_CLOSE_HANDLE = None
+_GET_LAST_ERROR = None
+_WIN_ERROR = None
+if sys.platform == "win32":
+    # Bind real Win32 functions at import so test monkeypatches on ctypes.WinDLL
+    # (for process-wait stubs) cannot break atomic file I/O.
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32_CREATE_FILE = _kernel32.CreateFileW
+    _KERNEL32_CREATE_FILE.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    )
+    _KERNEL32_CREATE_FILE.restype = ctypes.c_void_p
+    _KERNEL32_SET_FILE_INFO = _kernel32.SetFileInformationByHandle
+    _KERNEL32_SET_FILE_INFO.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+    )
+    _KERNEL32_SET_FILE_INFO.restype = ctypes.c_int
+    _KERNEL32_CLOSE_HANDLE = _kernel32.CloseHandle
+    _KERNEL32_CLOSE_HANDLE.argtypes = (ctypes.c_void_p,)
+    _KERNEL32_CLOSE_HANDLE.restype = ctypes.c_int
+    _GET_LAST_ERROR = ctypes.get_last_error
+    _WIN_ERROR = ctypes.WinError
 
 
 def _is_transient_windows_error(exc: OSError) -> bool:
@@ -38,23 +73,7 @@ _is_transient_windows_read_error = _is_transient_windows_error
 
 
 def _open_win32_handle(path: str | os.PathLike[str], access: int):
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    create_file = kernel32.CreateFileW
-    create_file.argtypes = (
-        ctypes.c_wchar_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-        ctypes.c_uint32,
-        ctypes.c_uint32,
-        ctypes.c_void_p,
-    )
-    create_file.restype = ctypes.c_void_p
-    close_handle = kernel32.CloseHandle
-    close_handle.argtypes = (ctypes.c_void_p,)
-    close_handle.restype = ctypes.c_int
-
-    handle = create_file(
+    handle = _KERNEL32_CREATE_FILE(
         os.fspath(path),
         access,
         _FILE_SHARE_ALL,
@@ -64,45 +83,44 @@ def _open_win32_handle(path: str | os.PathLike[str], access: int):
         None,
     )
     if handle in (None, 0, _INVALID_HANDLE_VALUE):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return kernel32, handle, close_handle
+        raise _WIN_ERROR(_GET_LAST_ERROR())
+    return handle
 
 
 def _windows_share_delete_opener(path: str | os.PathLike[str], _flags: int) -> int:
     """Open a Windows file handle allowing concurrent atomic replacements."""
     import msvcrt
 
-    _, handle, close_handle = _open_win32_handle(path, _GENERIC_READ)
+    handle = _open_win32_handle(path, _GENERIC_READ)
     try:
         return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
     except BaseException:
-        close_handle(handle)
+        _KERNEL32_CLOSE_HANDLE(handle)
         raise
 
 
 def _windows_replace_posix(source: str | os.PathLike[str], destination: str | os.PathLike[str]) -> None:
     """Replace destination atomically on NTFS even when readers hold FILE_SHARE_DELETE handles."""
-    kernel32, handle, close_handle = _open_win32_handle(source, _DELETE)
-    set_file_info = kernel32.SetFileInformationByHandle
-    set_file_info.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
-    set_file_info.restype = ctypes.c_int
-
+    handle = _open_win32_handle(source, _DELETE)
     dest_bytes = os.path.abspath(os.fspath(destination)).encode("utf-16-le")
-    fmt = "<I4xQI" if ctypes.sizeof(ctypes.c_void_p) == 8 else "<III"
-    raw = struct.pack(fmt, _FILE_RENAME_FLAGS_POSIX, 0, len(dest_bytes)) + dest_bytes + b"\x00\x00"
+    raw = (
+        struct.pack(_FILE_RENAME_HEADER_FMT, _FILE_RENAME_FLAGS_POSIX, 0, len(dest_bytes))
+        + dest_bytes
+        + b"\x00\x00"
+    )
     buf = ctypes.create_string_buffer(raw, len(raw))
     err = 0
     try:
-        if set_file_info(handle, _FILE_RENAME_INFO_EX, buf, len(raw)) == 0:
-            err = ctypes.get_last_error()
+        if _KERNEL32_SET_FILE_INFO(handle, _FILE_RENAME_INFO_EX, buf, len(raw)) == 0:
+            err = _GET_LAST_ERROR()
     finally:
-        close_handle(handle)
+        _KERNEL32_CLOSE_HANDLE(handle)
 
     if err:
         if err in _POSIX_RENAME_FALLBACK_ERRORS:
             os.replace(source, destination)
             return
-        raise ctypes.WinError(err)
+        raise _WIN_ERROR(err)
 
 
 def _replace_file_atomic(source: str, destination: Path) -> None:
