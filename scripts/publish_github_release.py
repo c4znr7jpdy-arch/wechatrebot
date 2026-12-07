@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -741,12 +742,23 @@ def _verify_runtime_assets(manifest: dict, assets: list[Path], *, channel: Updat
     if remote:
         verify_public_asset(reference["url"], expected_size=reference["size"],
                             expected_sha256=reference["sha256"], timeout=channel.request_timeout_seconds)
-        for package in environment.packages:
+        historical = [package for package in environment.packages if package.url not in local_assets]
+        if historical:
             # Newly uploaded assets were verified by _publish_assets. Historical
             # shared assets must also remain downloadable before stable changes.
-            if package.url not in local_assets:
-                verify_public_asset(package.url, expected_size=package.size,
-                                    expected_sha256=package.sha256, timeout=channel.request_timeout_seconds)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(historical))) as pool:
+                futures = [
+                    pool.submit(
+                        verify_public_asset,
+                        package.url,
+                        expected_size=package.size,
+                        expected_sha256=package.sha256,
+                        timeout=channel.request_timeout_seconds,
+                    )
+                    for package in historical
+                ]
+                for future in futures:
+                    future.result()
 
 
 def _same_manifest(left: dict | None, right: dict | None) -> bool:

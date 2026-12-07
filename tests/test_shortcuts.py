@@ -115,7 +115,23 @@ $link.TargetPath = $env:TEST_OTHER_MANAGER
 $link.Arguments = 'keep'
 $link.Save()
 '''
-    assert shortcuts._run_shortcut_script(setup, environment)
+    setup_completed = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            shortcuts._UNICODE_SHELL_SCRIPT + "\n" + setup,
+        ],
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=120,
+    )
+    assert setup_completed.returncode == 0, repr(setup_completed.stdout) + repr(setup_completed.stderr)
     # Unattended Windows hosts may reject the optional Explorer icon refresh.
     script = script.replace("& $iconRefresh.Source -show | Out-Null", "& $env:ComSpec /c exit 7")
     completed = subprocess.run(["powershell.exe", "-NoProfile", "-Command", shortcuts._UNICODE_SHELL_SCRIPT + "\n" + script],
