@@ -643,3 +643,167 @@ def test_legacy_action_account_survives_downloads_and_child_tasks(tmp_path, monk
 
     asyncio.run(run())
     assert calls == ["write"]
+
+
+@pytest.mark.parametrize("failure_state", ["cache_error", "storage_error", "device_error", "authorization_unavailable"])
+def test_transient_authorization_errors_fail_closed_and_require_repeated_checks_before_stopping(
+    runtime, monkeypatch, caplog, failure_state,
+):
+    monkeypatch.setattr(runtime.guard, "start_refresh", lambda: None)
+    runtime.guard.claim_core_session()
+    writes = []
+
+    class Provider:
+        async def text_chat(self):
+            writes.append("model_call")
+            return "answer"
+
+    guard_provider_class(Provider)
+    runtime.client.state.update(can_run=False, state=failure_state, run_id="")
+    for action in (runtime.guard.require_core,
+                   lambda: runtime.guard.require_hook("/api/send_text_msg"),
+                   lambda: asyncio.run(Provider().text_chat())):
+        with pytest.raises(LicenseError) as error:
+            action()
+        assert error.value.code == failure_state
+    assert not writes and not runtime.guard._core_blocked
+    assert not runtime.guard.allow_event({"post_type": "message", "self_id": "wxid_actual"})
+
+    checks, calls = 0, []
+    original_status = runtime.guard.status
+
+    def recover_after_four(expected_account=""):
+        nonlocal checks
+        checks += 1
+        if checks == 5:
+            runtime.client.state.update(can_run=True, state="running", run_id="a" * 32)
+        return original_status(expected_account)
+
+    class Lifecycle:
+        async def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(runtime.guard, "status", recover_after_four)
+
+    async def run_recovery():
+        task = asyncio.create_task(module.watch_core(Lifecycle(), interval=0.001))
+        try:
+            async with asyncio.timeout(2):
+                while checks < 6:
+                    await asyncio.sleep(0.001)
+            assert not calls and not runtime.guard._core_blocked
+            assert runtime.guard.require_core()["can_run"]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run_recovery())
+
+    monkeypatch.setattr(runtime.guard, "status", original_status)
+    runtime.client.state.update(can_run=False, state=failure_state, run_id="")
+    asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
+    assert calls == ["stop"]
+    assert runtime.guard._core_blocked and runtime.guard._core_stop_reason == failure_state
+    assert f"reason={failure_state}" in caplog.text
+    assert "wxid_" not in caplog.text and "a" * 32 not in caplog.text
+
+
+def test_transient_error_followed_by_definitive_denial_stops_immediately(runtime, monkeypatch):
+    monkeypatch.setattr(runtime.guard, "start_refresh", lambda: None)
+    runtime.guard.claim_core_session()
+    checks, calls = 0, []
+    original_status = runtime.guard.status
+
+    def transient_then_expired(expected_account=""):
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            runtime.client.state.update(can_run=False, state="cache_error", run_id="")
+        else:
+            runtime.client.state.update(can_run=False, state="expired", run_id="")
+        return original_status(expected_account)
+
+    class Lifecycle:
+        async def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(runtime.guard, "status", transient_then_expired)
+    asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
+    assert checks == 2 and calls == ["stop"]
+    assert runtime.guard._core_blocked and runtime.guard._core_stop_reason == "expired"
+
+
+def test_invalid_runtime_configuration_stops_core_immediately(runtime, monkeypatch):
+    monkeypatch.setattr(runtime.guard, "start_refresh", lambda: None)
+    runtime.guard.claim_core_session()
+    (runtime.root / "config/licensing.json").write_text("invalid JSON", encoding="utf-8")
+    assert runtime.guard.status()["state"] == "configuration_invalid"
+    calls = []
+
+    class Lifecycle:
+        async def stop(self):
+            calls.append("stop")
+
+    asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
+    assert calls == ["stop"]
+    assert runtime.guard._core_blocked and runtime.guard._core_stop_reason == "configuration_invalid"
+
+
+def test_memory_deadline_stops_core_immediately_when_expired_during_cache_lock(license_setup, monkeypatch):
+    client, _, clock, _ = license_setup
+    activate(client)
+    client.bind("wxid_actual")
+    client.authorize_run("wxid_actual")
+    guard = RuntimeGuard(client.root, client=client, account_source=lambda: "wxid_actual")
+    monkeypatch.setattr(guard, "start_refresh", lambda: None)
+    monkeypatch.setattr(module, "_guard", guard)
+    guard.claim_core_session()
+
+    def locked_snapshot(_account=""):
+        return {
+            "enabled": True, "authorized": False, "can_connect": False, "can_run": False,
+            "state": "cache_error", "message": "本地授权记录无法验证", "account": "",
+        }
+
+    monkeypatch.setattr(client, "snapshot", locked_snapshot)
+    assert guard.status()["state"] == "cache_error"
+    clock.advance(3600)
+    assert guard.status()["state"] == "expired"
+    calls = []
+
+    class Lifecycle:
+        async def stop(self):
+            calls.append("stop")
+
+    asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
+    assert calls == ["stop"]
+    assert guard._core_blocked and guard._core_stop_reason == "expired"
+
+
+def test_running_paid_session_survives_offline_past_24h_and_stops_at_subscription_expiry(license_setup, monkeypatch):
+    client, service, clock, _ = license_setup
+    service.plan = "month"
+    service.valid_until = clock.server + 30 * 86400
+    activate(client)
+    client.bind("wxid_actual")
+    client.authorize_run("wxid_actual")
+    guard = RuntimeGuard(client.root, client=client, account_source=lambda: "wxid_actual")
+    monkeypatch.setattr(guard, "start_refresh", lambda: None)
+    monkeypatch.setattr(module, "_guard", guard)
+    guard.claim_core_session()
+
+    service.offline = True
+    clock.advance(86400 + 3600)
+    assert guard.refresh_once()["can_run"]
+    assert guard.require_core()["can_run"]
+
+    clock.advance(30 * 86400)
+    calls = []
+
+    class Lifecycle:
+        async def stop(self):
+            calls.append("stop")
+
+    asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
+    assert calls == ["stop"]
+    assert guard._core_blocked and guard._core_stop_reason == "expired"

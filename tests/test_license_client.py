@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 import pytest
 
 from wechatrebot_manager import json_io
-from wechatrebot_manager.licensing.client import LicenseClient
+from wechatrebot_manager.licensing.client import CLOCK_CHECKPOINT_SECONDS, LicenseClient
 from wechatrebot_manager.licensing import config as config_module
 from wechatrebot_manager.licensing.device import WindowsProtection, boot_session_id, load_device
 from wechatrebot_manager.licensing.protocol import (
@@ -509,13 +509,41 @@ def test_network_failure_keeps_valid_lease_but_never_extends_offline_window(setu
         client.refresh()
     assert "server-key" not in str(error.value)
     assert client.snapshot("wxid_customer")["can_run"]
-    clock.advance(86400 - 1800)
+    # An already-running session keeps running offline past 24h until valid_until.
+    clock.advance(86400)
+    clock.advance(86400)
+    still_running = client.snapshot("wxid_customer")
+    assert still_running["state"] == "running" and still_running["can_run"]
+    assert still_running["remaining_seconds"] > 0
+    service.offline = False
+    refreshed = client.refresh()
+    assert refreshed["state"] == "running" and refreshed["can_run"]
+    assert refreshed["lease_until"] > still_running["lease_until"]
+
+    # Stopped/new runs still enforce the 24h offline lease limit.
+    client.pause()
+    service.offline = True
+    clock.advance(86400)
     result = client.snapshot("wxid_customer")
     assert result["state"] == "offline_expired" and not result["can_run"]
     assert result["remaining_seconds"] > 0
+    with pytest.raises(LicenseError) as offline_error:
+        client.authorize_run("wxid_customer")
+    assert offline_error.value.code == "offline_expired"
     service.offline = False
     assert not client.refresh()["can_run"]
     assert client.authorize_run("wxid_customer")["can_run"]
+
+
+def test_active_run_offline_still_stops_at_subscription_valid_until(setup):
+    client, service, clock, _ = setup
+    service.plan = "month"
+    service.valid_until = clock.server + 30 * 86400
+    running(client)
+    service.offline = True
+    clock.advance(30 * 86400)
+    expired = client.snapshot("wxid_customer")
+    assert expired["state"] == "expired" and not expired["can_run"]
 
 
 def test_trial_never_gets_an_extra_offline_day(setup):
@@ -899,7 +927,7 @@ def test_persistent_file_lock_fails_closed_without_misreporting_missing(
 def test_checkpoint_write_storage_error_preserves_running_until_security_change(setup, monkeypatch):
     client, _, clock, _ = setup
     running(client)
-    clock.advance(35)
+    clock.advance(CLOCK_CHECKPOINT_SECONDS + 5)
     monkeypatch.setattr(
         client.cache,
         "write",
@@ -917,6 +945,8 @@ def test_checkpoint_write_storage_error_preserves_running_until_security_change(
 
 def test_concurrent_snapshot_and_refresh_across_checkpoints_stays_running(setup):
     client, service, clock, protection = setup
+    service.plan = "month"
+    service.valid_until = clock.server + 30 * 86400
     running(client)
     stop = threading.Event()
     errors = []
@@ -937,7 +967,7 @@ def test_concurrent_snapshot_and_refresh_across_checkpoints_stays_running(setup)
             machine_id_source=lambda _root: "a" * 64,
         )
         for _ in range(15):
-            clock.advance(31)
+            clock.advance(CLOCK_CHECKPOINT_SECONDS + 1)
             result = local_client.refresh_if_due()
             if not result["authorized"] or result["state"] not in {"running", "ready"}:
                 errors.append(("refresh", result["state"], result["authorized"]))
@@ -952,3 +982,21 @@ def test_concurrent_snapshot_and_refresh_across_checkpoints_stays_running(setup)
     for thread in readers:
         thread.join(timeout=5)
     assert not errors
+
+
+def test_refresh_accept_writes_cache_once_after_checkpoint_interval(setup, monkeypatch):
+    client, _, clock, _ = setup
+    running(client)
+    clock.advance(CLOCK_CHECKPOINT_SECONDS + 5)
+    writes = 0
+    original_write = client.cache.write
+
+    def counted_write(state):
+        nonlocal writes
+        writes += 1
+        return original_write(state)
+
+    monkeypatch.setattr(client.cache, "write", counted_write)
+    result = client.refresh()
+    assert writes == 1
+    assert result["state"] == "running" and result["can_run"]

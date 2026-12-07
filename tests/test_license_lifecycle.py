@@ -1289,3 +1289,36 @@ def test_reopen_accepts_existing_connection_only_processes(tmp_path, monkeypatch
     assert view.state == LifecycleState.WAITING_WECHAT
     assert view.error is None and view.can_start and view.can_stop
     assert world["bridge"] and not world["core"]
+
+
+def test_steady_refresh_reads_license_snapshot_once(tmp_path, monkeypatch):
+    controller, license, world, _ = setup_controller(tmp_path)
+    controller.connect_wechat()
+    world["account"] = license.bound = "wxid_a"
+    controller.start()
+    calls = []
+    original_snapshot = license.snapshot
+
+    def counted_snapshot(account=""):
+        calls.append(account)
+        return original_snapshot(account)
+
+    monkeypatch.setattr(license, "snapshot", counted_snapshot)
+    view = controller.refresh()
+    assert view.state == LifecycleState.RUNNING and view.online
+    assert calls == ["wxid_a"]
+
+    calls.clear()
+    live = controller.fresh_runtime_snapshot()
+    monkeypatch.setattr(controller, "_snapshotter", lambda: replace(
+        live, wechat_identity="", account_status_available=False,
+    ))
+    monkeypatch.setattr(license, "snapshot", lambda account="": (
+        calls.append(account) or {
+            "enabled": True, "authorized": False, "can_connect": False, "can_run": False,
+            "state": "cache_error", "message": "本地授权记录无法验证", "account": "",
+        }
+    ))
+    view = controller.refresh()
+    assert view.state == LifecycleState.VERIFYING_CONNECTION
+    assert calls == [""]

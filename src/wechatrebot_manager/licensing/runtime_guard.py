@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
 import inspect
@@ -12,11 +13,12 @@ import logging
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Callable
 from urllib.request import ProxyHandler, Request, build_opener
 
 from ..port_config import load_runtime_ports
-from .client import LicenseClient, _NoRedirect
+from .client import CLOCK_ROLLBACK_TOLERANCE, LicenseClient, _NoRedirect
 from .config import load_channel
 from .protocol import ACCOUNT_PATTERN, LicenseError, parse_json
 
@@ -41,6 +43,20 @@ _PROVIDER_CALLS = frozenset({
     "text_chat", "text_chat_stream", "get_text", "get_audio", "get_audio_stream",
     "get_embedding", "get_embeddings", "get_embeddings_batch", "rerank",
 })
+_TRANSIENT_AUTH_ERRORS = frozenset({
+    "cache_error", "storage_error", "device_error", "authorization_unavailable",
+})
+_TRANSIENT_CORE_STOP_THRESHOLD = 5
+
+
+@dataclass(frozen=True, slots=True)
+class _VerifiedSession:
+    run_id: str
+    account: str
+    valid_until: int
+    anchor_now: float
+    anchor_monotonic: float
+    anchor_wall: float
 
 
 def resolve_install_root(module_file: str | Path = __file__, environ=None) -> Path | None:
@@ -105,10 +121,65 @@ class RuntimeGuard:
         self._core_block_lock = threading.Lock()
         self._core_blocked = False
         self._core_stop_reason = ""
+        self._verified_session: _VerifiedSession | None = None
 
     @staticmethod
     def _denied(reason: str, message: str) -> dict:
         return {"enabled": True, "can_run": False, "state": reason, "message": message, "run_id": ""}
+
+    def _remember_verified_session(self, state: dict, account: str) -> None:
+        run_id = state.get("run_id")
+        valid_until = state.get("valid_until")
+        remaining = state.get("remaining_seconds")
+        if (
+            not account
+            or not isinstance(run_id, str) or not run_id
+            or type(valid_until) is not int or valid_until <= 0
+            or type(remaining) is not int or remaining < 0
+        ):
+            return
+        clock = getattr(self.client, "clock", time)
+        with self._core_block_lock:
+            self._verified_session = _VerifiedSession(
+                run_id=run_id,
+                account=account,
+                valid_until=valid_until,
+                anchor_now=float(valid_until - remaining),
+                anchor_monotonic=float(clock.monotonic()),
+                anchor_wall=float(clock.time()),
+            )
+
+    def _clear_verified_session(self) -> None:
+        with self._core_block_lock:
+            self._verified_session = None
+
+    def _check_memory_expiry(self) -> dict | None:
+        with self._core_block_lock:
+            session = self._verified_session
+            core_session = self._core_session
+            if session is None or (core_session is not None and session.run_id != core_session):
+                return None
+        clock = getattr(self.client, "clock", time)
+        wall_delta = float(clock.time()) - session.anchor_wall
+        mono_delta = float(clock.monotonic()) - session.anchor_monotonic
+        if wall_delta < -CLOCK_ROLLBACK_TOLERANCE or mono_delta < 0:
+            return self._denied("clock_error", "系统已重启或时间校验异常，自动化已暂停；请校准时间并联网验证。")
+        if session.anchor_now + max(0.0, wall_delta, mono_delta) >= session.valid_until:
+            return self._denied("expired", "订阅已到期，自动化已暂停；数据保留，续期后请手动恢复。")
+        return None
+
+    def _finalize_status(self, state: dict, actual: str = "") -> dict:
+        if state.get("can_run") and actual:
+            self._remember_verified_session(state, actual)
+            return state
+        state_code = str(state.get("state") or "")
+        if state_code in _TRANSIENT_AUTH_ERRORS:
+            if (memory_denial := self._check_memory_expiry()) is not None:
+                return memory_denial
+            return state
+        if state_code != "account_status_unavailable":
+            self._clear_verified_session()
+        return state
 
     def _unavailable_account_status(self) -> dict:
         # The signed bound account is used only to check whether the existing
@@ -128,24 +199,37 @@ class RuntimeGuard:
             if not channel.enabled:
                 return {"enabled": False, "can_run": True, "state": "legacy", "run_id": ""}
             if self.root is None:
-                return self._denied("runtime_root_unavailable", "无法确认安装目录，自动化已暂停。")
+                return self._finalize_status(
+                    self._denied("runtime_root_unavailable", "无法确认安装目录，自动化已暂停。")
+                )
             try:
                 actual = self.account_source()
             except LicenseError as exc:
                 if exc.code != "account_status_unavailable":
                     raise
-                return self._unavailable_account_status()
+                return self._finalize_status(self._unavailable_account_status())
             actual = actual if isinstance(actual, str) and ACCOUNT_PATTERN.fullmatch(actual) else ""
             state = self.client.snapshot(actual)
             if not actual or (expected_account and expected_account != actual):
-                return {**state, "can_run": False, "state": "account_mismatch",
-                        "message": "无法确认当前实际微信账号，自动化已暂停。"}
-            return state
+                mismatch = {**state, "can_run": False, "state": "account_mismatch",
+                            "message": "无法确认当前实际微信账号，自动化已暂停。"}
+                if not actual or (
+                    not state.get("can_run")
+                    and str(state.get("state") or "") not in _TRANSIENT_AUTH_ERRORS
+                ):
+                    return self._finalize_status(mismatch)
+                return mismatch
+            return self._finalize_status(state, actual)
+        except LicenseError as exc:
+            _LOG.debug("Runtime authorization error (%s)", exc.code)
+            return self._finalize_status(self._denied(exc.code, str(exc)))
         except (OSError, ValueError, TypeError) as exc:
             # The client's safe status is authoritative. Never reveal a path,
             # local secret or raw transport error in a runtime failure.
             _LOG.debug("Runtime authorization unavailable (%s)", type(exc).__name__)
-            return self._denied("authorization_unavailable", "授权暂时无法验证，自动化已暂停。")
+            return self._finalize_status(
+                self._denied("authorization_unavailable", "授权暂时无法验证，自动化已暂停。")
+            )
 
     def require(self, expected_account: str = "", *, session: str | None = None) -> dict:
         state = self.status(expected_account)
@@ -160,13 +244,23 @@ class RuntimeGuard:
 
     @staticmethod
     def _require_run(state: dict, *, session: str | None) -> None:
+        state_code = str(state.get("state") or "")
+        if not state.get("can_run") and state_code in _TRANSIENT_AUTH_ERRORS:
+            raise LicenseError(state_code, state.get("message") or "授权暂时无法验证，自动化已暂停。")
         if session is not None and session != state.get("run_id"):
             raise LicenseError("automation_paused", state.get("message") or "自动化已暂停，请在管理器中确认恢复。")
         if not state.get("can_run"):
-            code = "account_status_unavailable" if state.get("state") == "account_status_unavailable" else "automation_paused"
+            code = "account_status_unavailable" if state_code == "account_status_unavailable" else "automation_paused"
             raise LicenseError(code, state.get("message") or "自动化已暂停，请在管理器中确认恢复。")
 
+    def _block_core(self, reason: str) -> None:
+        with self._core_block_lock:
+            if not self._core_blocked:
+                self._core_stop_reason = reason
+                self._core_blocked = True
+
     def claim_core_session(self) -> None:
+        self._clear_verified_session()
         state = self.require()
         with self._core_block_lock:
             self._core_session = state.get("run_id", "")
@@ -187,14 +281,11 @@ class RuntimeGuard:
         except LicenseError as exc:
             # Recovery is a fresh core process/session. A still-unwinding old
             # task must not resume merely because the subscription was renewed.
-            if exc.code != "account_status_unavailable":
-                with self._core_block_lock:
-                    if not self._core_blocked:
-                        self._core_stop_reason = (
-                            "run_session_changed" if state.get("can_run")
-                            else str(state.get("state") or exc.code)
-                        )
-                        self._core_blocked = True
+            if exc.code != "account_status_unavailable" and exc.code not in _TRANSIENT_AUTH_ERRORS:
+                self._block_core(
+                    "run_session_changed" if state.get("can_run")
+                    else str(state.get("state") or exc.code)
+                )
             raise
         if expected_account and expected_account != state.get("account"):
             raise LicenseError("account_mismatch", "微信账号已变化，原账号操作已取消。")
@@ -356,15 +447,30 @@ def guard_provider_class(cls: type) -> None:
 async def watch_core(lifecycle, *, interval: float = 1.0) -> None:
     """Expiry checks never wait behind the independent network refresh thread."""
     guard = runtime_guard()
+    transient_failures = 0
     while True:
         try:
             state = await asyncio.to_thread(guard.require_core)
+            transient_failures = 0
             if not state.get("enabled"):
                 return
         except LicenseError as exc:
             if exc.code == "account_status_unavailable":
+                transient_failures = 0
                 await asyncio.sleep(interval)
                 continue
+            if exc.code in _TRANSIENT_AUTH_ERRORS:
+                transient_failures += 1
+                if transient_failures < _TRANSIENT_CORE_STOP_THRESHOLD:
+                    _LOG.debug(
+                        "Transient runtime authorization check failure (%s, %d/%d)",
+                        exc.code,
+                        transient_failures,
+                        _TRANSIENT_CORE_STOP_THRESHOLD,
+                    )
+                    await asyncio.sleep(interval)
+                    continue
+                guard._block_core(exc.code)
             lifecycle._license_stopping = True
             _LOG.warning(
                 "[%s] Subscription unavailable; stopping automation and retaining WeChat/data. reason=%s",

@@ -28,6 +28,12 @@ from .licensing.protocol import LicenseError
 from .runtime_status import RuntimeSnapshot, runtime_snapshot
 
 
+_TRANSIENT_AUTH_STOP_STATES = frozenset({
+    "cache_error", "storage_error", "device_error", "authorization_unavailable",
+})
+_TRANSIENT_AUTH_STOP_THRESHOLD = 5
+
+
 class LifecycleState(StrEnum):
     STOPPED = "STOPPED"
     CHECKING = "CHECKING"
@@ -169,6 +175,7 @@ class LifecycleController:
         self._start_generation = 0
         self._maintenance_processes: list[ProcessLike] = []
         self._license_pause_failed = False
+        self._transient_auth_failures = 0
         self.events.emit("APP_START", "success")
         runtime_available = self._refresh_runtime_for_view()
         if runtime_available:
@@ -539,6 +546,7 @@ class LifecycleController:
                 supervisor = existing or self._supervisor_factory(self._on_progress)
                 self._supervisor = supervisor
                 self._start_cancel_event.clear()
+                self._transient_auth_failures = 0
                 self._start_in_progress = True
             except (OSError, ServiceLaunchError, ValueError) as exc:
                 self._supervisor = existing
@@ -693,9 +701,10 @@ class LifecycleController:
         ):
             self.cancel_pending_start()
         if not supervisor or not supervisor.running:
+            self._transient_auth_failures = 0
             if self.state != LifecycleState.ERROR:
                 self.state = self._licensed_idle_state(status)
-            return self.view()
+            return self.view(licensing=status)
         by_name = {item.spec.name: item for item in supervisor.running}
         bridge = by_name.get("new-hook-bridge")
         core = by_name.get("astrbot")
@@ -703,6 +712,7 @@ class LifecycleController:
         if status["can_run"]:
             authorization = "running"
         if bridge is not None and (bridge_exit_code := bridge.process.poll()) is not None:
+            self._transient_auth_failures = 0
             self._record_runtime_outcome(bridge, bridge_exit_code, authorization)
             if core is not None and (core_exit_code := core.process.poll()) is not None:
                 self._record_runtime_outcome(core, core_exit_code, authorization)
@@ -712,12 +722,15 @@ class LifecycleController:
         if core is not None and not self._runtime.account_status_available:
             # Check the existing grant without substituting the bound account
             # for a fresh login probe. Explicit authorization denials still win.
-            grant = self.licenses.snapshot(str(status.get("account") or ""))
+            bound_account = str(status.get("account") or "")
+            if bound_account:
+                grant = self.licenses.snapshot(bound_account)
             authorization = (
                 "account_status_unavailable" if grant["can_run"] else grant.get("state", "unknown")
             )
         core_exit_code = core.process.poll() if core is not None else None
         if core_exit_code is not None:
+            self._transient_auth_failures = 0
             self._record_runtime_outcome(core, core_exit_code, authorization)
         if core is not None and core_exit_code is not None and grant["can_run"]:
             details = self._service_exit_details([(core, core_exit_code)])
@@ -725,27 +738,39 @@ class LifecycleController:
             self._stop_services(("astrbot",), timeout_seconds=3)
             self._running_events_emitted = False
             return self._set_error("13004", detail="机器人核心服务意外退出。", details=details)
+        paused = False
         if core is not None and not status["can_run"]:
             if not self._runtime.account_status_available and grant["can_run"]:
                 # An unavailable probe cannot confirm logout or an account
                 # change. Verify only that the existing signed run grant is
                 # still valid; this does not authorize actions for that account.
                 # Runtime guards continue to require a fresh actual identity.
+                self._transient_auth_failures = 0
                 self.state = LifecycleState.VERIFYING_CONNECTION
                 self._error = None
-                return self.view()
+                return self.view(licensing=status)
+            if core_exit_code is None and authorization in _TRANSIENT_AUTH_STOP_STATES:
+                self._transient_auth_failures += 1
+                if self._transient_auth_failures < _TRANSIENT_AUTH_STOP_THRESHOLD:
+                    self.state = LifecycleState.VERIFYING_CONNECTION
+                    self._error = None
+                    return self.view(licensing=grant)
+            self._transient_auth_failures = 0
             # The runtime also enforces this independently when the manager is closed.
             if core_exit_code is None:
                 self._record_runtime_outcome(core, None, authorization)
             self._pause_license()
+            paused = True
             self._stop_services(("astrbot",), timeout_seconds=3)
             self._running_events_emitted = False
             core = None
         if core is None:
+            self._transient_auth_failures = 0
             if self.state == LifecycleState.ERROR:
-                return self.view()
+                return self.view(licensing=None if paused else status)
             if status["can_run"]:
                 self._pause_license()
+                paused = True
             self.state = (
                 LifecycleState.CORE_STARTING if self.pending_start_ready()
                 else LifecycleState.WAITING_WECHAT
@@ -754,10 +779,12 @@ class LifecycleController:
             )
             self._error = None
         elif self._runtime.online:
+            self._transient_auth_failures = 0
             self._mark_running()
         else:
+            self._transient_auth_failures = 0
             self.state = LifecycleState.VERIFYING_CONNECTION
-        return self.view()
+        return self.view(licensing=None if paused else status)
 
     def _licensed_idle_state(self, status: dict) -> LifecycleState:
         """Keep entitlement problems separate from a user choosing not to run."""
@@ -776,6 +803,7 @@ class LifecycleController:
                 # A stale normal-stop request must finish the failed shutdown,
                 # including a surviving bridge, before clearing its error.
                 return self.force_stop()
+            self._transient_auth_failures = 0
             self.cancel_pending_start()
             status = self._license_snapshot()
             if status["enabled"]:
@@ -855,6 +883,7 @@ class LifecycleController:
     def force_stop(self) -> LifecycleView:
         """Stop owned services immediately, without waiting for WeChat."""
         with self._lock:
+            self._transient_auth_failures = 0
             self.cancel_pending_start()
             if self._license_snapshot()["enabled"]:
                 self._pause_license(stop_on_error=False)
@@ -901,6 +930,7 @@ class LifecycleController:
         )
 
     def _finish_stop(self) -> LifecycleView:
+        self._transient_auth_failures = 0
         self.state = LifecycleState.STOPPING
         self._error = None
         self.events.emit("WECHAT_CLOSED", "success")
@@ -918,7 +948,7 @@ class LifecycleController:
         self._refresh_runtime_for_view()
         return self.view()
 
-    def view(self) -> LifecycleView:
+    def view(self, *, licensing: dict | None = None) -> LifecycleView:
         if self._runtime_config_error is not None:
             self.state = LifecycleState.ERROR
         elif self._stop_error is not None:
@@ -983,7 +1013,7 @@ class LifecycleController:
             and not self._start_in_progress
             and not pending_start
         )
-        licensing = self._license_snapshot()
+        licensing = self._license_snapshot() if licensing is None else licensing
         licensed = licensing["enabled"]
         online = self._stop_error is None and self._runtime.online and (not licensed or licensing["can_run"])
         if verification_stop_available:
