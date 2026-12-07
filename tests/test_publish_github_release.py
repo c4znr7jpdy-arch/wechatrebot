@@ -902,3 +902,158 @@ def test_failed_promotion_will_not_restore_over_another_publish(tmp_path, monkey
         module._finish_publication(REPO, release, channel=channel, work_root=tmp_path / "output" / "github",
                                    target="commit", previous=previous, skip_smoke=False, receipt=receipt)
     assert "其他发布" in receipt["rollback_error"]
+
+
+def test_public_asset_retries_ssl_handshake_timeout_but_never_cert_error(monkeypatch) -> None:
+    import ssl
+
+    module = _module()
+    body = b"asset"
+    url = f"https://github.com/{REPO}/releases/download/v1.0.33/asset.zip"
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def urlopen(req, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise urllib.error.URLError(ssl.SSLError("The handshake operation timed out"))
+        return _Response(body if req.get_method() == "GET" else b"", final_url=req.full_url, length=len(body))
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", urlopen)
+    assert module.verify_public_asset(
+        url, expected_size=len(body), expected_sha256=hashlib.sha256(body).hexdigest(),
+        timeout=1, sleep=sleeps.append,
+    ) == url
+    assert calls["n"] == 4 and sleeps == [3.0]
+
+    cert_calls = {"n": 0}
+    sleeps.clear()
+
+    def cert_fail(req, **kwargs):
+        cert_calls["n"] += 1
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("untrusted"))
+
+    monkeypatch.setattr(module.urllib.request, "urlopen", cert_fail)
+    with pytest.raises(ValueError):
+        module.verify_public_asset(
+            url, expected_size=len(body), expected_sha256=hashlib.sha256(body).hexdigest(),
+            timeout=1, sleep=sleeps.append,
+        )
+    assert cert_calls["n"] == 1 and sleeps == []
+
+
+def test_gh_retries_readonly_transient_errors_only(monkeypatch) -> None:
+    module = _module()
+    sleeps: list[float] = []
+    monkeypatch.setattr(module.time, "sleep", sleeps.append)
+
+    cases = [
+        (["release", "download", "v1.0.33", "-R", REPO], "release not found"),
+        (["auth", "status"], "The token in keyring is invalid.\nFailed to log in"),
+        (["api", f"repos/{REPO}/commits/v1.0.33", "--jq", ".sha"], "Post \"https://api.github.com/graphql\": EOF"),
+    ]
+    for argv, stderr in cases:
+        attempts = {"n": 0}
+
+        def run_readonly(cmd, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+        monkeypatch.setattr(module.subprocess, "run", run_readonly)
+        assert module._gh(argv) == "ok\n" and attempts["n"] == 2
+
+    for argv, stderr in [
+        (["release", "view", "v1.0.33", "-R", REPO], "release not found"),
+        (["api", "-X", "DELETE", f"repos/{REPO}/releases/assets/1"], "EOF"),
+        (["api", "--method=POST", f"repos/{REPO}/releases/assets/1"], "TLS timeout"),
+    ]:
+        attempts = {"n": 0}
+
+        def run_once(cmd, **kwargs):
+            attempts["n"] += 1
+            raise subprocess.CalledProcessError(1, cmd, stderr=stderr)
+
+        monkeypatch.setattr(module.subprocess, "run", run_once)
+        with pytest.raises(module.GitHubCommandError):
+            module._gh(argv)
+        assert attempts["n"] == 1
+
+
+def test_fetch_stable_manifest_retries_transient_ssl_eof(monkeypatch) -> None:
+    import ssl
+
+    module = _module()
+    key = Ed25519PrivateKey.generate()
+    channel, key_id = _channel(key)
+    expected = _signed_manifest("1.0.33", key, key_id, module.asset_url(REPO, "v1.0.33", "u.zip"))
+    calls = {"n": 0}
+    sleeps: list[float] = []
+
+    def flaky(_channel):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise urllib.error.URLError(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+        return expected
+
+    monkeypatch.setattr(module.publisher, "_fetch_live_manifest", flaky)
+    assert module.fetch_stable_manifest(channel, sleep=sleeps.append) == expected
+    assert calls["n"] == 2 and sleeps == [3.0]
+
+
+def test_smoke_update_from_github_retries_transient_download_only(tmp_path: Path, monkeypatch) -> None:
+    import ssl
+    from wechatrebot_manager.updates import PreparedUpdate
+
+    module = _module()
+    key = Ed25519PrivateKey.generate()
+    channel, key_id = _channel(key)
+    archive = tmp_path / "u.zip"
+    archive.write_bytes(b"zip")
+    manifest = _signed_manifest("1.0.33", key, key_id, module.asset_url(REPO, "v1.0.33", "u.zip"))
+    digest = hashlib.sha256(b"zip").hexdigest().upper()
+    manifest["package"]["sha256"] = digest
+    manifest["signature"]["value"] = base64.b64encode(key.sign(canonical_manifest_bytes(manifest))).decode("ascii")
+    payload_root = tmp_path / "payload"
+    (payload_root / "manager").mkdir(parents=True)
+    (payload_root / "manager" / "WeChatReBot.exe").write_bytes(b"exe")
+    release = module.full.BuiltFullUpdate("1.0.33", archive, tmp_path / "stable.json",
+                                          manifest["package"]["url"], 3, digest)
+
+    monkeypatch.setattr(module, "fetch_stable_manifest", lambda _c: manifest)
+    attempts = {"n": 0}
+    sleeps: list[float] = []
+
+    def prepare_flaky(parsed, _channel, root):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            try:
+                raise urllib.error.URLError(ssl.SSLEOFError("EOF"))
+            except urllib.error.URLError as exc:
+                raise module.UpdateFailure("UPD-1002", str(exc)) from exc
+        return PreparedUpdate(parsed, root, payload_root, archive)
+
+    monkeypatch.setattr(module, "prepare_update", prepare_flaky)
+    module.smoke_update_from_github(channel, release, tmp_path / "smoke", sleep=sleeps.append)
+    assert attempts["n"] == 2 and sleeps == [3.0]
+
+    def prepare_bad_digest(_parsed, _channel, _root):
+        raise module.UpdateFailure("UPD-1003", "sha mismatch")
+
+    sleeps.clear()
+    monkeypatch.setattr(module, "prepare_update", prepare_bad_digest)
+    with pytest.raises(module.UpdateFailure) as err_info:
+        module.smoke_update_from_github(channel, release, tmp_path / "smoke", sleep=sleeps.append)
+    assert err_info.value.definition.code == "UPD-1003" and sleeps == []
+
+    def prepare_cert_error(_parsed, _channel, _root):
+        try:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("untrusted"))
+        except urllib.error.URLError as exc:
+            raise module.UpdateFailure("UPD-1002", str(exc)) from exc
+
+    monkeypatch.setattr(module, "prepare_update", prepare_cert_error)
+    with pytest.raises(module.UpdateFailure):
+        module.smoke_update_from_github(channel, release, tmp_path / "smoke", sleep=sleeps.append)
+    assert sleeps == []
