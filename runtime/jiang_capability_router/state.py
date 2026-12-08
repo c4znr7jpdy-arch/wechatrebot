@@ -176,12 +176,30 @@ class RecentActionStore:
                 self.path.unlink()
 
 
-_DEFAULT_PATH = (
-    Path(__file__).resolve().parents[2]
-    / "plugin_data"
-    / "jiang_capability_router"
-    / "recent_actions.json"
-)
+def _default_state_path(module_file: str | Path = __file__) -> Path:
+    path = Path(module_file).resolve()
+    if [parent.name.lower() for parent in path.parents[1:5]] == [
+        "plugins", "data", "astrbot", "app",
+    ]:
+        if len(path.parents) >= 8 and path.parents[6].name.lower() == "versions":
+            return (
+                path.parents[7]
+                / "app"
+                / "astrbot"
+                / "data"
+                / "plugin_data"
+                / "jiang_capability_router"
+                / "recent_actions.json"
+            )
+    return (
+        path.parents[2]
+        / "plugin_data"
+        / "jiang_capability_router"
+        / "recent_actions.json"
+    )
+
+
+_DEFAULT_PATH = _default_state_path()
 _STORE = RecentActionStore(_DEFAULT_PATH)
 
 

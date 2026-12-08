@@ -1,0 +1,36 @@
+diff --git a/main.py b/main.py
+index c92976f..e54e262 100644
+--- a/main.py
++++ b/main.py
+@@ -21,11 +21,13 @@ logger = logging.getLogger("jiang_schedule")
+ 
+ 
+ def _apply_content_service_config() -> None:
+-    config_path = (
+-        Path(__file__).resolve().parent.parent.parent
+-        / "config"
+-        / "jiang_commands_config.json"
++    astrbot_root = os.environ.get("ASTRBOT_ROOT", "").strip()
++    data_root = (
++        Path(astrbot_root).expanduser().resolve() / "data"
++        if astrbot_root
++        else Path(__file__).resolve().parent.parent.parent
+     )
++    config_path = data_root / "config" / "jiang_commands_config.json"
+     try:
+         config = json.loads(config_path.read_text("utf-8-sig"))
+     except (OSError, ValueError):
+@@ -85,7 +87,12 @@ format_latest_dynamic = _bilibili_dynamic_module.format_latest_dynamic
+ _CTX = None
+ 
+ # 持久化文件
+-_DATA_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data" / "jiang_schedule"
++_ASTRBOT_ROOT_ENV = os.environ.get("ASTRBOT_ROOT", "").strip()
++_DATA_DIR = (
++    Path(_ASTRBOT_ROOT_ENV).expanduser().resolve()
++    if _ASTRBOT_ROOT_ENV
++    else Path(__file__).resolve().parent.parent.parent.parent
++) / "data" / "jiang_schedule"
+ _TASK_FILE = _DATA_DIR / "tasks.json"
+ _BILI_STATE_FILE = _DATA_DIR / "bili_state.json"
+ _BILI_SEEN_LIMIT = 30

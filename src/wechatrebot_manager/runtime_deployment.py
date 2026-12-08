@@ -15,7 +15,7 @@ from .payload import (
 )
 from .runtime_manifest import (
     ENVIRONMENT_JOURNAL, ENVIRONMENT_MANIFEST, ENVIRONMENT_RECEIPT, RuntimeEnvironment,
-    RuntimePackage, load_environment, runtime_path,
+    RuntimePackage, environment_receipt_matches, load_environment, runtime_path,
 )
 from .update_download import download_verified
 from .update_manifest import UpdateChannel, UpdateError
@@ -51,9 +51,19 @@ def package_installed(package: RuntimePackage, root: Path) -> bool:
     return True
 
 
-def missing_packages(environment: RuntimeEnvironment, root: Path, progress_callback=None) -> tuple[RuntimePackage, ...]:
-    missing = []
+def missing_packages(
+    environment: RuntimeEnvironment,
+    root: Path,
+    progress_callback=None,
+    *,
+    verify_files: bool = False,
+) -> tuple[RuntimePackage, ...]:
     total = len(environment.packages)
+    if not verify_files and environment_receipt_matches(environment.identity, root):
+        if progress_callback:
+            progress_callback("runtime_check", total, total)
+        return ()
+    missing = []
     if progress_callback:
         progress_callback("runtime_check", 0, total)
     for index, package in enumerate(environment.packages, 1):
@@ -121,11 +131,12 @@ def _removals(root: Path, targets: set[str], *, kind: str) -> list[dict]:
 
 def prepare_deployment(payload_root: Path | None, root: Path, working: Path,
                        channel: UpdateChannel, *, progress_callback=None,
-                       verified_payload: VerifiedPayload | None = None) -> Path:
+                       verified_payload: VerifiedPayload | None = None,
+                       environment_root: Path | None = None) -> Path:
     """Stage only changed environment packages; final inventory also removes obsolete files."""
     if (root / ENVIRONMENT_JOURNAL).exists():
         raise UpdateError("上次环境安装未完成，请先在运行中心重试安装。")
-    environment = load_environment(payload_root or root, channel)
+    environment = load_environment(environment_root or payload_root or root, channel)
     if environment is None:
         raise UpdateError("应用缺少签名运行环境清单。")
     missing = missing_packages(environment, root, progress_callback)

@@ -23,8 +23,7 @@ def _tray_icon_path() -> Path | None:
     candidates = [Path(__file__).with_name("app_webui") / "assets" / "app-icon.ico"]
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
-        candidates.insert(
-            0,
+        candidates.append(
             Path(bundle_root) / "wechatrebot_manager" / "app_webui" / "assets" / "app-icon.ico",
         )
     return next((path for path in candidates if path.is_file()), None)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterable
@@ -31,7 +32,20 @@ _LOGGER = logging.getLogger(__name__)
 
 def _private_default_features(policy_path: Path) -> list[str]:
     """Read the installed private-chat default feature set, failing closed."""
-    feature_path = policy_path.parent.parent.parent / "legal" / "feature-set.json"
+    install_root = policy_path.parent.parent.parent
+    candidates: list[Path] = []
+    version_root = os.environ.get("WECHATREBOT_VERSION_ROOT", "").strip()
+    if version_root:
+        candidates.append(Path(version_root) / "legal" / "feature-set.json")
+    try:
+        slot = json.loads((install_root / "current.json").read_text(encoding="utf-8-sig"))
+        active = slot.get("active") if isinstance(slot, dict) else None
+        if isinstance(active, str) and active.strip():
+            candidates.append(install_root / "versions" / active.strip() / "legal" / "feature-set.json")
+    except (OSError, ValueError, TypeError):
+        pass
+    candidates.append(install_root / "legal" / "feature-set.json")
+    feature_path = next((item for item in candidates if item.is_file()), candidates[-1])
     try:
         payload = json.loads(feature_path.read_text(encoding="utf-8-sig"))
         features = payload.get("features")

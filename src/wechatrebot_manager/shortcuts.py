@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 from .installed_entries import START_EXECUTABLE_NAME, ensure_launcher_executable, native_uninstaller
+from .version_slots import SHELL_EXECUTABLE_NAME, active_manager_executable
 
 
 # WScript.Shell can reject non-ANSI target names on English Windows. Use the
@@ -131,14 +132,19 @@ $targets = @(
     (Join-Path $commonPrograms 'WeChat ReBot.lnk'),
     (Join-Path $commonPrograms '卸载微信机器人.lnk')
 )
-$launchPaths = @($env:WECHATREBOT_SHORTCUT_TARGET, (Join-Path $env:WECHATREBOT_SHORTCUT_WORKDIR 'manager\WeChatReBot.exe'))
+$launchPaths = @(
+    $env:WECHATREBOT_SHORTCUT_TARGET,
+    (Join-Path $env:WECHATREBOT_SHORTCUT_WORKDIR '启动机器人.exe'),
+    (Join-Path $env:WECHATREBOT_SHORTCUT_WORKDIR 'manager\WeChatReBot.exe')
+)
+$shellWildcard = Join-Path $env:WECHATREBOT_SHORTCUT_WORKDIR 'shells\*\WeChatReBotShell.exe'
 $uninstallPaths = @($env:WECHATREBOT_UNINSTALL_TARGET, (Join-Path $env:WECHATREBOT_SHORTCUT_WORKDIR '卸载机器人.exe'))
 foreach ($shortcutPath in $targets) {
     if (-not (Test-Path -LiteralPath $shortcutPath)) {
         continue
     }
     $shortcut = $shell.CreateShortcut($shortcutPath)
-    if ($shortcut.TargetPath -in $launchPaths) {
+    if (($shortcut.TargetPath -in $launchPaths) -or ($shortcut.TargetPath -like $shellWildcard)) {
         $shortcut.TargetPath = $env:WECHATREBOT_SHORTCUT_TARGET
     } elseif ($shortcut.TargetPath -in $uninstallPaths) {
         if (-not (Test-Path -LiteralPath $env:WECHATREBOT_UNINSTALL_TARGET)) { continue }
@@ -195,6 +201,7 @@ def _provision_shortcut_icon(root: Path, target: Path) -> Path:
     destination = root / "manager" / f"app-icon-{digest[:12]}.ico"
     if destination.is_file() and _sha256(destination) == digest:
         return destination
+    destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_name(f".{destination.name}.{os.getpid()}.tmp")
     try:
         shutil.copyfile(source, temporary)
@@ -248,6 +255,13 @@ def _run_shortcut_script(script: str, environment: dict[str, str]) -> bool:
     return completed.returncode == 0
 
 
+def _launch_shortcut_target(root: Path) -> Path:
+    active = active_manager_executable(root)
+    if active is not None and active.name == SHELL_EXECUTABLE_NAME:
+        return active
+    return root / START_EXECUTABLE_NAME
+
+
 def create_windows_shortcuts(
     install_root: str | Path,
     *,
@@ -256,9 +270,9 @@ def create_windows_shortcuts(
     if os.name != "nt":
         return False
     root = Path(install_root).expanduser().resolve()
-    target = root / START_EXECUTABLE_NAME
     if not ensure_launcher_executable(root):
         return False
+    target = _launch_shortcut_target(root)
     return _run_shortcut_script(
         _SHORTCUT_SCRIPT,
         _shortcut_environment(root, target, description=description),
@@ -275,10 +289,10 @@ def refresh_windows_shortcuts(
     if os.name != "nt":
         return False
     root = Path(install_root).expanduser().resolve()
-    target = root / START_EXECUTABLE_NAME
     try:
         if not ensure_launcher_executable(root):
             return False
+        target = _launch_shortcut_target(root)
         return _run_shortcut_script(
             _REFRESH_SHORTCUT_SCRIPT,
             _shortcut_environment(root, target, description=description),

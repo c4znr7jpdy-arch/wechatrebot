@@ -64,7 +64,18 @@ def resolve_install_root(module_file: str | Path = __file__, environ=None) -> Pa
     path = Path(module_file).resolve()
     for parent in path.parents:
         if parent.name.casefold() == "python" and [item.name.casefold() for item in list(parent.parents)[:2]] == ["engine", "app"]:
-            return parent.parents[2]
+            parents = list(parent.parents)
+            if len(parents) >= 5 and parents[3].name.casefold() == "versions":
+                return parents[4]
+            return parents[2]
+        if parent.name.casefold() == "src":
+            parents = list(parent.parents)
+            if (
+                len(parents) >= 4
+                and parents[0].name.casefold() == "manager"
+                and parents[2].name.casefold() == "versions"
+            ):
+                return parents[3]
         if parent.name.casefold() != "site-packages":
             continue
         if [item.name.casefold() for item in list(parent.parents)[:3]] == ["lib", "python", "runtime"]:

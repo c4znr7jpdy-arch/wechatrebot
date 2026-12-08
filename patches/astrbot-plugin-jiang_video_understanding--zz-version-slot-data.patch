@@ -1,0 +1,26 @@
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -6,6 +6,7 @@ import asyncio
+ import json
+ import logging
+ import math
++import os
+ import re
+ import shutil
+ import time
+@@ -32,7 +33,13 @@ logger = logging.getLogger("jiang_video_understanding")
+ logger = logging.getLogger("jiang_video_understanding")
+ 
+ _PROJECT_ROOT = Path(__file__).resolve().parents[3]
+-_CACHE_ROOT = _PROJECT_ROOT / "data" / "video_understanding"
++_ASTRBOT_ROOT_ENV = os.environ.get("ASTRBOT_ROOT", "").strip()
++_DATA_ROOT = (
++    Path(_ASTRBOT_ROOT_ENV).expanduser().resolve()
++    if _ASTRBOT_ROOT_ENV
++    else _PROJECT_ROOT
++)
++_CACHE_ROOT = _DATA_ROOT / "data" / "video_understanding"
+ _JOB_ROOT = _CACHE_ROOT / "jobs"
+ _RESULT_ROOT = _CACHE_ROOT / "results"
+ _CONTEXT_HINTS_PATH = Path(__file__).with_name("context_hints.json")

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import zipfile
 
 from .app_shell import run_application
@@ -66,7 +67,9 @@ def find_bundled_payload(
 
 def install_root_from_executable(executable: str | Path | None = None) -> Path | None:
     executable_path = Path(executable or sys.executable).expanduser().resolve()
-    candidates = (executable_path.parent, executable_path.parent.parent)
+    candidates = [executable_path.parent, executable_path.parent.parent]
+    if len(executable_path.parents) > 2:
+        candidates.append(executable_path.parents[2])
     for candidate in candidates:
         try:
             marker = json.loads(
@@ -107,20 +110,45 @@ def _show_startup_notice(message: str, *, close_after_ms: int = 0) -> None:
         root.destroy()
 
 
+def _acquire_relaunch_instance(
+    instance: SingleInstanceLock, *, relaunching: bool,
+) -> bool:
+    if instance.acquire():
+        return True
+    if not relaunching:
+        return False
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        if instance.acquire():
+            return True
+    return False
+
+
 def run_desktop(
     *,
     payload_root: str | Path | None = None,
     install_root: str | Path | None = None,
 ) -> int:
     relaunch_root = os.environ.pop("WECHATREBOT_UPDATE_RELAUNCH_ROOT", "")
+    wait_pid_raw = os.environ.pop("WECHATREBOT_WAIT_PID", "").strip()
+    if wait_pid_raw.isdigit():
+        from .updates import _wait_for_process_exit
+
+        try:
+            _wait_for_process_exit(int(wait_pid_raw), timeout_seconds=15)
+        except Exception:
+            pass
     installed = (
         Path(install_root).expanduser().resolve()
         if install_root is not None
         else install_root_from_executable() or load_install_location()
     )
+    relaunching = False
     if installed is not None:
         installed = installed.resolve()
-        if relaunch_root != str(installed):
+        relaunching = relaunch_root == str(installed)
+        if not relaunching:
             helper = SingleInstanceLock(f"update-helper:{installed}")
             if not helper.acquire():
                 # Do not claim the manager mutex while its updater is still
@@ -132,7 +160,7 @@ def run_desktop(
                 return 4
             helper.release()
     instance = SingleInstanceLock(installed or "setup")
-    if not instance.acquire():
+    if not _acquire_relaunch_instance(instance, relaunching=relaunching):
         _show_startup_notice("管理器已经在运行。")
         return 3
     try:

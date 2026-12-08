@@ -132,8 +132,40 @@ def environment_id(abi: str, files: tuple[RuntimeFile, ...]) -> str:
     return hashlib.sha256(f"windows-x64:{abi}:{content_id(files)}".encode()).hexdigest().upper()
 
 
+def environment_receipt_matches(expected_id: str, root: Path) -> bool:
+    """Confirm an environment installation receipt matches expected_id without scanning files."""
+    if not _valid_digest(expected_id):
+        return False
+    expected_id = expected_id.upper()
+    try:
+        if (root / ENVIRONMENT_JOURNAL).exists():
+            return False
+        receipt_path = _checked_target(root, ENVIRONMENT_RECEIPT)
+        if not receipt_path.is_file() or receipt_path.stat().st_size > 4096:
+            return False
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        return (
+            isinstance(receipt, dict)
+            and type(receipt.get("schema_version")) is int
+            and receipt["schema_version"] == 1
+            and str(receipt.get("id") or "").upper() == expected_id
+            and all(
+                _checked_target(root, Path(path)).is_file()
+                for path in REQUIRED_RUNTIME_FILES
+            )
+        )
+    except (OSError, PayloadError, UnicodeError, json.JSONDecodeError):
+        return False
+
+
 def load_environment(root: Path, channel: UpdateChannel) -> RuntimeEnvironment | None:
     path = _checked_target(root, ENVIRONMENT_MANIFEST)
+    if not path.exists():
+        from .version_slots import active_version_root
+
+        version_root = active_version_root(root)
+        if version_root != root:
+            path = _checked_target(version_root, ENVIRONMENT_MANIFEST)
     if not path.exists():
         return None  # Existing releases keep their original startup/update behavior.
     if path.stat().st_size > MAX_ENVIRONMENT_MANIFEST:

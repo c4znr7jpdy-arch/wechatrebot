@@ -100,11 +100,22 @@ class RuntimeLease:
             self.handle = None
 
 
+def _default_install_root(module_file: str | Path = __file__) -> Path:
+    path = Path(module_file).resolve()
+    if [parent.name.lower() for parent in path.parents[1:5]] == [
+        "plugins", "data", "astrbot", "app",
+    ]:
+        if len(path.parents) >= 8 and path.parents[6].name.lower() == "versions":
+            return path.parents[7]
+        return path.parents[5]
+    return path.parents[5]
+
+
 class UnifiedRuntime:
     def __init__(self, context, *, install_root=None, store=None, content=None,
                  connection=None, sender=None, clock=None):
         self.context = context
-        self.root = Path(install_root) if install_root else Path(__file__).resolve().parents[5]
+        self.root = Path(install_root) if install_root else _default_install_root()
         self.store = store or TaskStore(self.root / "data/manager/scheduled-tasks.db")
         self.content = content or ContentService(context, self.root)
         self.connection = connection or self._connection

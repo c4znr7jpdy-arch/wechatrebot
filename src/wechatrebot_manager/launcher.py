@@ -15,6 +15,7 @@ from typing import Callable, IO, Mapping, Protocol
 from .json_io import write_json_atomic
 from .runtime_config import RuntimePorts, load_runtime_ports
 from .payload import PayloadError, _checked_target, sha256_file
+from .version_slots import active_version_root
 
 
 class ProcessLike(Protocol):
@@ -286,6 +287,7 @@ def build_service_specs(
     ports: RuntimePorts | None = None,
 ) -> tuple[ServiceSpec, ServiceSpec]:
     root = Path(install_root).expanduser().resolve()
+    code_root = active_version_root(root)
     if ports is None:
         ports = load_runtime_ports(root)
     errors = ports.validate()
@@ -293,13 +295,16 @@ def build_service_specs(
         raise ValueError("；".join(errors))
     python_exe = root / "runtime" / "python" / "python.exe"
     astrbot_root = root / "app" / "astrbot"
+    astrbot_plugins_root = code_root / "app" / "astrbot" / "data" / "plugins"
     bridge_root = root / "app" / "bridge"
+    bridge_code_root = code_root / "app" / "bridge"
     logs_root = root / "logs"
     ffmpeg_bin = root / "runtime" / "ffmpeg" / "bin"
     node_bin = python_exe.parent / "Lib/site-packages/playwright/driver"
     inherited_path = os.environ.get("PATH", "")
     common_environment = {
         "WECHATREBOT_INSTALL_ROOT": str(root),
+        "WECHATREBOT_VERSION_ROOT": str(code_root),
         "PYTHONUTF8": "1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -309,8 +314,8 @@ def build_service_specs(
             else f"{ffmpeg_bin}{os.pathsep}{node_bin}"
         ),
     }
-    hook_integrity_files = _hook_integrity_files(root)
-    engine_python = root / "app" / "engine" / "python"
+    hook_integrity_files = _hook_integrity_files(code_root)
+    engine_python = code_root / "app" / "engine" / "python"
     engine_argv = (str(python_exe), "-m", "astrbot.cli.__main__", "run")
     if engine_python.is_dir():
         engine_argv = (str(python_exe), "-c", _RUN_MODULE_FROM_PATH,
@@ -323,7 +328,12 @@ def build_service_specs(
         ready_host="127.0.0.1",
         ready_port=ports.astrbot_ws,
         ready_timeout_seconds=120,
-        environment=common_environment,
+        environment={
+            **common_environment,
+            "ASTRBOT_ROOT": str(astrbot_root),
+            "ASTRBOT_PLUGIN_PATH": str(astrbot_plugins_root),
+            "ASTRBOT_DASHBOARD_DIST_PATH": str(code_root / "app" / "astrbot" / "data" / "dist"),
+        },
         required_files=(
             astrbot_root / ".astrbot",
             astrbot_root / "data" / "cmd_config.json",
@@ -345,7 +355,7 @@ def build_service_specs(
             str(python_exe),
             "-c",
             bridge_runner,
-            str(bridge_root / "src"),
+            str(bridge_code_root / "src"),
             "hook_bridge",
             "--config",
             str(bridge_root / "config.json"),
@@ -357,15 +367,16 @@ def build_service_specs(
         ready_timeout_seconds=45,
         environment={
             **common_environment,
-            "PYTHONPATH": str(bridge_root / "src"),
+            "PYTHONPATH": str(bridge_code_root / "src"),
+            "HOOK_BRIDGE_ASSET_ROOT": str(bridge_code_root),
         },
         required_files=(
-            root / "legal" / "hook-binaries.json",
+            code_root / "legal" / "hook-binaries.json",
             bridge_root / "config.json",
-            bridge_root / "src" / "hook_bridge" / "__init__.py",
-            bridge_root / "src" / "hook_bridge" / "__main__.py",
-            bridge_root / "vendor" / "hook" / "x64 inject.exe",
-            bridge_root
+            bridge_code_root / "src" / "hook_bridge" / "__init__.py",
+            bridge_code_root / "src" / "hook_bridge" / "__main__.py",
+            bridge_code_root / "vendor" / "hook" / "x64 inject.exe",
+            bridge_code_root
             / "vendor"
             / "hook"
             / "libGLESv1-c2c-video-v2.dll",
@@ -422,10 +433,13 @@ def capture_update_wechat_process(
     names = frozenset({"weixin.exe", "wechat.exe"})
     candidates = []
     try:
-        hook_dll = _normalized_executable(_checked_target(
-            Path(install_root).expanduser().resolve(),
-            Path("app/bridge/vendor/hook/libGLESv1-c2c-video-v2.dll"),
-        ))
+        resolved_root = Path(install_root).expanduser().resolve()
+        code_root = active_version_root(resolved_root)
+        hook_dll_rel = Path("app/bridge/vendor/hook/libGLESv1-c2c-video-v2.dll")
+        hook_dll_paths = [_checked_target(code_root, hook_dll_rel)]
+        if code_root != resolved_root and (resolved_root / hook_dll_rel).is_file():
+            hook_dll_paths.append(_checked_target(resolved_root, hook_dll_rel))
+        hook_dlls = {_normalized_executable(path) for path in hook_dll_paths}
         for pid in _iter_windows_process_ids(executable_names=names, strict=True):
             identity = process_identity(pid)
             if identity is None or not identity.executable:
@@ -440,13 +454,13 @@ def capture_update_wechat_process(
                 if pid not in _iter_windows_process_ids(executable_names=names, strict=True):
                     continue
                 raise
-            owns_hook = any(_normalized_executable(path) == hook_dll for path in modules)
+            owns_hook = any(_normalized_executable(path) in hook_dlls for path in modules)
             if owns_hook and process_identity(pid) == identity:
                 candidates.append((pid, identity))
         from .windows_file_holders import file_holders
 
         by_pid = dict(candidates)
-        for pid, identity in file_holders((hook_dll,)):
+        for pid, identity in file_holders(tuple(hook_dll_paths)):
             if Path(identity.executable).name.casefold() not in names:
                 continue
             if pid in by_pid and by_pid[pid] != identity:

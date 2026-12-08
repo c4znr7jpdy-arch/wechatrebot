@@ -7,6 +7,8 @@ import subprocess
 import sys
 import uuid
 
+from .version_slots import active_manager_executable
+
 
 START_EXECUTABLE_NAME = "启动机器人.exe"
 
@@ -45,9 +47,10 @@ def copy_manager_executable(root: Path, name: str, source: Path) -> bool:
 
 def ensure_launcher_executable(install_root: str | Path) -> bool:
     root = Path(install_root).expanduser().resolve()
-    return copy_manager_executable(
-        root, START_EXECUTABLE_NAME, root / "manager" / "WeChatReBot.exe"
-    )
+    legacy = root / "manager" / "WeChatReBot.exe"
+    if legacy.is_file():
+        return copy_manager_executable(root, START_EXECUTABLE_NAME, legacy)
+    return active_manager_executable(root) is not None
 
 
 def is_start_entrypoint(executable: str | Path | None = None) -> bool:
@@ -56,11 +59,12 @@ def is_start_entrypoint(executable: str | Path | None = None) -> bool:
 
 def launch_installed_manager(install_root: str | Path) -> None:
     root = Path(install_root).expanduser().resolve()
-    target = root / "manager" / "WeChatReBot.exe"
-    if not target.is_file():
+    target = active_manager_executable(root)
+    if target is None or not target.is_file():
         raise FileNotFoundError("机器人启动程序缺失，请重新安装软件。")
     environment = os.environ.copy()
     environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    environment["WECHATREBOT_INSTALL_ROOT"] = str(root)
     subprocess.Popen(
         [str(target), "gui", "--install-root", str(root)],
         cwd=root,

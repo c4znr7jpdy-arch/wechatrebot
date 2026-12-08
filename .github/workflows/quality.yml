@@ -132,6 +132,8 @@ jobs:
           if ($installer.ExitCode -ne 0) { throw "Inno Setup installation failed: $($installer.ExitCode)" }
       - name: Build and self-test frozen Windows manager
         run: python scripts/build_manager.py --output artifacts/ci-manager
+      - name: Build and self-test frozen thin shell
+        run: python scripts/build_manager.py --mode shell --output artifacts/ci-shell --build-python artifacts/ci-manager/build-venv/Scripts/python.exe
 
   # Preserve the existing required check name and reject unexpected skipped jobs.
   test:

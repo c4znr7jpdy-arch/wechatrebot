@@ -191,7 +191,11 @@ def _asset_root() -> Path:
 
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
-        candidates.insert(0, Path(bundle_root) / "wechatrebot_manager" / "app_webui")
+        bundled = Path(bundle_root) / "wechatrebot_manager" / "app_webui"
+        if os.environ.get("WECHATREBOT_FROZEN_SHELL") == "1":
+            candidates.append(bundled)
+        else:
+            candidates.insert(0, bundled)
     for candidate in candidates:
         if (candidate / "index.html").is_file():
             return candidate
@@ -253,6 +257,7 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
         self._prepared_update = None
         self._update_confirmation_token = ""
         self._update_installing = False
+        self._update_is_ab = False
         self._update_helper = None
         self._update_close_pending = False
         self._update_close_generation = 0
@@ -425,10 +430,11 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
                     or helper is not self._update_helper
                     or generation != self._update_close_generation):
                 return
-            self._refresh_update_close_helper()
-            if (helper is not self._update_helper
-                    or generation != self._update_close_generation):
-                return
+            if not getattr(self, "_update_is_ab", False):
+                self._refresh_update_close_helper()
+                if (helper is not self._update_helper
+                        or generation != self._update_close_generation):
+                    return
             # Consume this callback before any native side effects. A late or
             # repeated callback must never close a recovered/newer session.
             self._update_close_generation += 1
@@ -1133,6 +1139,33 @@ def run_application(install_root: str | Path, *, development: bool = False) -> i
                     description=f"启动{brand.display_name}",
                 )
             except (OSError, RuntimeError, ValueError):
+                pass
+            try:
+                from .version_slots import migrate_legacy_to_version_slot, read_current_slot
+
+                root_path = Path(install_root).expanduser().resolve()
+                if (
+                    read_current_slot(root_path) is None
+                    and (root_path / "manager" / "src" / "wechatrebot_manager").is_dir()
+                ):
+                    current_ver, current_bld = installed_release_identity(root_path, __version__)
+
+                    def _migrate() -> None:
+                        try:
+                            migrate_legacy_to_version_slot(
+                                root_path,
+                                version=current_ver,
+                                build=current_bld,
+                            )
+                        except Exception:
+                            pass
+
+                    threading.Thread(
+                        target=_migrate,
+                        daemon=True,
+                        name="wechatrebot-slot-migrate",
+                    ).start()
+            except Exception:
                 pass
         api = (
             ApplicationApi(install_root, development=True)

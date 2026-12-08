@@ -343,6 +343,7 @@ def rollback_stable(repo: str, version: str, *, channel: UpdateChannel, work_roo
     for package in manifest_package_releases(manifest, channel):
         verify_public_asset(package.package_url, expected_size=package.package_size,
                             expected_sha256=package.package_sha256, timeout=channel.request_timeout_seconds)
+    _verify_ab_release_assets(manifest, [], channel=channel, remote=True)
     stable_copy = work_root / STABLE_MANIFEST_NAME
     shutil.copyfile(downloaded, stable_copy)
     upload_assets(repo, STABLE_TAG, [stable_copy])
@@ -370,18 +371,24 @@ def _write_checksum(path: Path) -> Path:
 
 
 def _write_notes(path: Path, *, title: str, notes: tuple[str, ...], version: str,
-                 component_only: bool = False) -> Path:
+                 component_only: bool = False, layered_only: bool = False) -> Path:
     lines = [f"# {title.strip() or f'版本 {version}'}", ""]
     lines.extend(f"- {note.strip()}" for note in notes if note.strip())
-    lines.extend([
-        "", "已有安装通过管理器下载匹配安装基线的组件更新包。",
-        "首次安装请使用最近的完整安装版本；此 Release 只提供组件更新。",
-    ] if component_only else [
-        "",
-        "安装：下载 `WeChatReBot-*-online-*.zip`，解压后运行其中的安装程序；"
-        "安装时会从本 Release 下载 `payload.wrb` 并校验 SHA-256。",
-        "已安装的管理器会通过签名清单自动获得本次更新。",
-    ])
+    if layered_only:
+        lines.extend([
+            "",
+            "已安装的客户端通过分层 A/B 更新仅下载发生变化的模块与代码层，秒级切换新版。",
+        ])
+    else:
+        lines.extend([
+            "", "已有安装通过管理器下载匹配安装基线的组件更新包。",
+            "首次安装请使用最近的完整安装版本；此 Release 只提供组件更新。",
+        ] if component_only else [
+            "",
+            "安装：下载 `WeChatReBot-*-online-*.zip`，解压后运行其中的安装程序；"
+            "安装时会从本 Release 下载 `payload.wrb` 并校验 SHA-256。",
+            "已安装的管理器会通过签名清单自动获得本次更新。",
+        ])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -393,6 +400,42 @@ def _transient_smoke_failure(exc: Exception) -> bool:
     return _transient(exc)
 
 
+def _smoke_ab_release(
+    channel: UpdateChannel,
+    live: dict,
+    release,
+    smoke_root: Path,
+    *,
+    attempts: int = 15,
+    delay: float = 3.0,
+    sleep=time.sleep,
+) -> None:
+    from wechatrebot_manager.ab_update import prepare_ab_update
+
+    parsed = parse_update_manifest(live, channel, current_version="0.0.0")
+    if parsed is None or parsed.version != release.version or parsed.ab_release is None:
+        raise ValueError("公网分层清单未指向刚发布的更新版本")
+    if "package" in live:
+        parsed_ab = parsed
+        if parsed_ab.package_sha256 != release.package_sha256:
+            raise ValueError("公网双协议清单的默认包摘要与候选不一致")
+    smoke_dir = smoke_root / f"ab-{time.time_ns()}"
+    prepared = None
+    for attempt in range(attempts):
+        try:
+            prepared = prepare_ab_update(parsed, channel, smoke_dir)
+            break
+        except Exception as exc:
+            if not _transient_smoke_failure(exc) or attempt + 1 >= attempts:
+                raise
+            sleep(delay)
+    assert prepared is not None
+    if not (prepared.version_root / "version-manifest.json").is_file():
+        raise ValueError("从 GitHub 分层下载的槽位缺少 version-manifest.json")
+    if not prepared.shell_executable.is_file():
+        raise ValueError("从 GitHub 分层下载的运行壳缺少可执行文件")
+
+
 def smoke_update_from_github(
     channel: UpdateChannel, release, smoke_root: Path,
     *, attempts: int = 15, delay: float = 3.0, sleep=time.sleep,
@@ -401,6 +444,11 @@ def smoke_update_from_github(
     live = fetch_stable_manifest(channel)
     if live and live.get("component_update_protocol") == 1 and "package" not in live:
         _smoke_components(channel, live, release, smoke_root)
+        return
+    if live and "ab_release" in live and "package" not in live:
+        _smoke_ab_release(
+            channel, live, release, smoke_root, attempts=attempts, delay=delay, sleep=sleep
+        )
         return
     parsed = parse_update_manifest(live or {}, channel, current_version="0.0.0")
     if parsed is None or parsed.version != release.version or parsed.package_sha256 != release.package_sha256:
@@ -419,6 +467,10 @@ def smoke_update_from_github(
         raise ValueError("从 GitHub 下载的更新包摘要不一致")
     if not (prepared.payload_root / "manager" / "WeChatReBot.exe").is_file():
         raise ValueError("从 GitHub 下载的更新包缺少管理器")
+    if live and "ab_release" in live:
+        _smoke_ab_release(
+            channel, live, release, smoke_root, attempts=attempts, delay=delay, sleep=sleep
+        )
 
 
 def _component_context(output: Path, packages) -> dict:
@@ -598,10 +650,12 @@ def _publish_assets(repo: str, tag: str, *, title: str, notes: tuple[str, ...], 
     checksums = [_write_checksum(path) for path in unique
                  if not path.name.endswith(".sha256") and f"{path.name}.sha256" not in names]
     signed = next((p for p in assets if p.name == f"stable-{version}.json"), None)
-    component_only = bool(signed and _load_manifest(signed).get("component_update_protocol") == 1
-                          and "package" not in _load_manifest(signed))
+    signed_data = _load_manifest(signed) if signed else {}
+    component_only = bool(signed_data.get("component_update_protocol") == 1
+                          and "package" not in signed_data)
+    layered_only = bool("ab_release" in signed_data and "package" not in signed_data)
     notes_file = _write_notes(work_root / "release-notes.md", title=title, notes=notes, version=version,
-                              component_only=component_only)
+                              component_only=component_only, layered_only=layered_only)
     all_assets = [*unique, *checksums]
     pending = list(all_assets)
     if exists:
@@ -662,6 +716,8 @@ def _save_candidate(output: Path, release, assets: list[Path], *, repo: str, tar
                  "manifest": artifact(release.manifest_path), "assets": [artifact(p) for p in assets]}
     if (output / "component-context.json").is_file():
         candidate["component_context"] = artifact(output / "component-context.json")
+    if (output / "layered-state.json").is_file():
+        candidate["layered_state"] = artifact(output / "layered-state.json")
     _write_json(output / "publish-candidate.json", candidate)
     return candidate
 
@@ -683,24 +739,44 @@ def _load_candidate(output: Path, *, repo: str, version: str, channel: UpdateCha
     _verify_signed_manifest(manifest, channel, version)
     packages = manifest_package_releases(manifest, channel)
     parsed = packages[0]
-    if "package" not in manifest:
+    ab_only = "ab_release" in manifest and "package" not in manifest and manifest.get("component_update_protocol") != 1
+    if "package" not in manifest and not ab_only:
         if "component_context" not in candidate:
             raise ValueError("恢复组件候选缺少基线快照记录")
         verified_path(candidate["component_context"])
         _component_context(output, packages)
+    if "layered_state" in candidate:
+        verified_path(candidate["layered_state"])
     assets = [verified_path(item) for item in candidate["assets"]]
     expected_url = asset_prefix(repo, release_tag(version)) + "/"
-    for package in packages:
-        if not package.package_url.startswith(expected_url):
-            raise ValueError("恢复候选更新地址不属于该版本 Release")
-        asset = next((p for p in assets if asset_url(repo, release_tag(version), p.name) == package.package_url), None)
-        if (asset is None or asset.stat().st_size != package.package_size
-                or sha256_file(asset) != package.package_sha256):
+    if ab_only:
+        ab = parsed.ab_release
+        assert ab is not None
+        code_layer = next(layer for layer in ab.layers if layer.name == "code")
+        local_assets = {p.name: p for p in assets}
+        for pkg in [ab.shell.package, *(layer.package for layer in ab.layers)]:
+            if pkg.url.startswith(expected_url):
+                asset = local_assets.get(pkg.url.removeprefix(expected_url))
+                if (asset is None or asset.stat().st_size != pkg.size
+                        or sha256_file(asset) != pkg.sha256):
+                    raise ValueError("恢复候选更新包与签名清单不一致")
+        archive = (
+            local_assets.get(code_layer.package.url.removeprefix(expected_url))
+            if code_layer.package.url.startswith(expected_url)
+            else None
+        ) or next((p for p in assets if p.suffix == ".zip"), manifest_path)
+    else:
+        for package in packages:
+            if not package.package_url.startswith(expected_url):
+                raise ValueError("恢复候选更新地址不属于该版本 Release")
+            asset = next((p for p in assets if asset_url(repo, release_tag(version), p.name) == package.package_url), None)
+            if (asset is None or asset.stat().st_size != package.package_size
+                    or sha256_file(asset) != package.package_sha256):
+                raise ValueError("恢复候选更新包与签名清单不一致")
+        archive = next((p for p in assets if asset_url(repo, release_tag(version), p.name) == parsed.package_url), None)
+        if (archive is None or archive.stat().st_size != parsed.package_size
+                or sha256_file(archive) != parsed.package_sha256):
             raise ValueError("恢复候选更新包与签名清单不一致")
-    archive = next((p for p in assets if asset_url(repo, release_tag(version), p.name) == parsed.package_url), None)
-    if (archive is None or archive.stat().st_size != parsed.package_size
-            or sha256_file(archive) != parsed.package_sha256):
-        raise ValueError("恢复候选更新包与签名清单不一致")
     _verify_runtime_assets(manifest, assets, channel=channel, remote=False)
     previous = candidate.get("previous_manifest")
     if previous:
@@ -711,7 +787,41 @@ def _load_candidate(output: Path, *, repo: str, version: str, channel: UpdateCha
     return candidate, release, assets
 
 
+def _verify_ab_release_assets(manifest: dict, assets: list[Path], *, channel: UpdateChannel, remote: bool) -> None:
+    if manifest.get("ab_release") is None:
+        return
+    packages = manifest_package_releases(manifest, channel)
+    ab = packages[0].ab_release
+    if ab is None:
+        return
+    local_assets = {path.name: path for path in assets}
+    historical = []
+    for pkg in [ab.shell.package, *(layer.package for layer in ab.layers)]:
+        name = pkg.url.rsplit("/", 1)[-1]
+        local = local_assets.get(name)
+        if local is not None:
+            if local.stat().st_size != pkg.size or sha256_file(local) != pkg.sha256:
+                raise ValueError(f"分层资产与签名发布清单不一致：{name}")
+        else:
+            historical.append(pkg)
+    if remote and historical:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(historical))) as pool:
+            futures = [
+                pool.submit(
+                    verify_public_asset,
+                    pkg.url,
+                    expected_size=pkg.size,
+                    expected_sha256=pkg.sha256,
+                    timeout=channel.request_timeout_seconds,
+                )
+                for pkg in historical
+            ]
+            for future in futures:
+                future.result()
+
+
 def _verify_runtime_assets(manifest: dict, assets: list[Path], *, channel: UpdateChannel, remote: bool) -> None:
+    _verify_ab_release_assets(manifest, assets, channel=channel, remote=remote)
     reference = manifest.get("runtime_environment")
     if reference is None:
         return
@@ -726,13 +836,18 @@ def _verify_runtime_assets(manifest: dict, assets: list[Path], *, channel: Updat
     environment = parse_environment(_load_manifest(asset), channel)
     if sum(package.size for package in environment.packages) != manifest.get("environment_size"):
         raise ValueError("环境下载总大小不一致")
-    application = next((path for path in assets if path.name == manifest["package"]["url"].rsplit("/", 1)[-1]), None)
-    if application is None:
-        raise ValueError("缺少完整应用包")
-    with zipfile.ZipFile(application) as bundle:
-        embedded = json.loads(bundle.read("payload/" + ENVIRONMENT_MANIFEST.as_posix()))
-    if embedded != environment.manifest:
-        raise ValueError("应用内的环境清单与发布清单不一致")
+    if "package" in manifest:
+        application = next((path for path in assets if path.name == manifest["package"]["url"].rsplit("/", 1)[-1]), None)
+        if application is None:
+            raise ValueError("缺少完整应用包")
+        with zipfile.ZipFile(application) as bundle:
+            embedded = json.loads(bundle.read("payload/" + ENVIRONMENT_MANIFEST.as_posix()))
+        if embedded != environment.manifest:
+            raise ValueError("应用内的环境清单与发布清单不一致")
+    elif isinstance(manifest.get("ab_release"), dict):
+        expected_env_id = str(manifest["ab_release"].get("runtime_environment_id") or "").upper()
+        if expected_env_id and expected_env_id != environment.identity:
+            raise ValueError("分层清单的环境指纹与签名环境清单不一致")
     prefix = reference["url"].rsplit("/", 1)[0]
     local_assets = {f"{prefix}/{path.name}": path for path in assets}
     for package in environment.packages:
@@ -835,6 +950,11 @@ def _parser() -> argparse.ArgumentParser:
     modes.add_argument("--manager-only", action="store_true", help="只发布管理器增量包")
     modes.add_argument("--component-only", action="store_true", help="兼容旧发布流程的组件小包")
     modes.add_argument("--application", action="store_true", help="完整应用包 + 独立复用的运行环境")
+    modes.add_argument("--layered", action="store_true", help="快速分层 A/B 更新发布（仅打包变化层，跳过 EXE 与完整包）")
+    modes.add_argument("--dual-protocol", action="store_true", help="过渡双协议发布（同时包含分层 A/B 与旧版全量支持）")
+    parser.add_argument("--shell-build", type=Path, help="复用已完成的固定运行壳构建目录（--mode shell）")
+    parser.add_argument("--refresh-shell", action="store_true", help="强制重建固定运行壳 WeChatReBotShell")
+    parser.add_argument("--layered-state", type=Path, help="复用历史分层状态文件 layered-state.json")
     parser.add_argument("--runtime-root", type=Path, help="显式拆分已验证的运行环境构建；不自动重建")
     parser.add_argument("--refresh-environment", action="store_true", help="显式重建变更的运行环境并生成独立包")
     parser.add_argument("--environment-manifest", type=Path, help="复用已发布的签名运行环境清单")
@@ -864,6 +984,21 @@ def _build_candidate(args, *, version: str, channel: UpdateChannel, live_version
     publisher._signing_key(private_key, channel)
     tag = release_tag(version)
     repo = _repo(urllib.parse.urlsplit(prefix).path.strip("/").split("/releases/")[0])
+    if args.layered or args.dual_protocol:
+        if args.refresh_environment and not args.yes:
+            if input("本次将重建 Python 依赖和 FFmpeg 环境，可能耗时数十分钟并占用数 GB 空间。输入 重建环境 确认：").strip() != "重建环境":
+                raise ValueError("未确认环境重建，已取消。")
+        from build_layered_release import build_layered_application
+        return build_layered_application(
+            args,
+            root=COMMERCIAL_ROOT,
+            output=output,
+            version=version,
+            channel=channel,
+            prefix=prefix,
+            live_version=live_version,
+            dual_protocol=bool(args.dual_protocol),
+        )
     if args.application:
         if args.refresh_environment and not args.yes:
             if input("本次将重建 Python 依赖和 FFmpeg 环境，可能耗时数十分钟并占用数 GB 空间。输入 重建环境 确认：").strip() != "重建环境":
@@ -940,15 +1075,18 @@ def _build_candidate(args, *, version: str, channel: UpdateChannel, live_version
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if not (args.manager_only or args.full or args.application or args.component_only):
+    if not (args.manager_only or args.full or args.application or args.component_only or args.layered or args.dual_protocol):
         args.component_only = bool(args.baseline or args.register_baseline or args.plan)
         args.application = not args.component_only
-    if (args.runtime_root or args.environment_manifest or args.refresh_environment) and not args.application:
-        parser.error("环境参数只适用于 --application")
+    app_like = bool(args.application or args.layered or args.dual_protocol)
+    if (args.runtime_root or args.environment_manifest or args.refresh_environment) and not app_like:
+        parser.error("环境参数只适用于 --application / --layered / --dual-protocol")
     if args.refresh_environment and args.runtime_root:
         parser.error("重建环境和复用已有环境目录不能同时选择")
-    if args.application and args.incremental_payload:
-        parser.error("完整应用模式不附加组件增量包")
+    if (args.shell_build or args.refresh_shell or args.layered_state) and not (args.layered or args.dual_protocol):
+        parser.error("运行壳与分层状态参数只适用于 --layered / --dual-protocol")
+    if app_like and args.incremental_payload:
+        parser.error("应用与分层发布模式不附加组件增量包")
     if args.baseline and not args.component_only:
         parser.error("--baseline 只适用于组件更新")
     if args.component_only and args.incremental_payload:
@@ -1098,6 +1236,10 @@ def main(argv: list[str] | None = None) -> int:
             _write_json(COMMERCIAL_ROOT / "artifacts/runtime-environment/latest.json",
                         _load_manifest(output / "runtime-environment.json"))
             receipt["environment_cache"] = "saved"
+            if (output / "layered-state.json").is_file():
+                _write_json(COMMERCIAL_ROOT / "artifacts/layered-release/latest.json",
+                            _load_manifest(output / "layered-state.json"))
+                receipt["layered_cache"] = "saved"
         else:
             _cache_component_baselines(output, channel)
             receipt["baseline_cache"] = "saved"

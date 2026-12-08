@@ -1,12 +1,14 @@
 """Background update checks, progress and installation lifecycle."""
 from __future__ import annotations
 
+import os
 import secrets
 import sys
 import threading
 from pathlib import Path
 
 from . import __version__
+from .ab_update import PreparedABUpdate, apply_ab_update, prepare_ab_update
 from .json_io import write_json_atomic
 from .payload import PayloadError
 from .update_cache import update_release_id
@@ -27,6 +29,15 @@ from .updates import (
     assert_update_runtime_stopped,
 )
 from .update_errors import UpdateFailure
+from .version_slots import (
+    VERSION_MANIFEST_FILE,
+    cleanup_old_version_slots,
+    confirm_slot_startup,
+)
+
+
+def _update_runtime_allowed() -> bool:
+    return bool(getattr(sys, "frozen", False)) or os.environ.get("WECHATREBOT_FROZEN_SHELL") == "1"
 
 
 class UpdateApiMixin:
@@ -182,6 +193,7 @@ class UpdateApiMixin:
             "download": "正在下载新版本",
             "extract": "正在解压更新包",
             "verify": "正在校验更新文件",
+            "assemble": "正在校验并组装新版本槽位",
             "prepare": "正在准备安装文件",
             "install": "正在替换软件文件",
         }
@@ -213,12 +225,42 @@ class UpdateApiMixin:
         update_id = self._startup_update_id
         if len(update_id) != 32 or not self._startup_update_to:
             return
-        flag_path = (
-            self._install_root
-            / "updates"
-            / f"startup-success-{update_id}.json"
-        )
         try:
+            committed = confirm_slot_startup(self._install_root, update_id=update_id)
+            if committed is not None:
+                self._update_result = {
+                    "schema_version": 1,
+                    "ok": True,
+                    "status": "success",
+                    "from_version": str(
+                        committed.get("previous_version")
+                        or self._startup_update_from
+                        or ""
+                    ),
+                    "version": str(
+                        committed.get("active_version")
+                        or committed.get("active")
+                        or self._startup_update_to
+                    ),
+                    "message": "更新已完成。",
+                }
+                self._update_logger.write(
+                    "ab_startup_confirmed",
+                    state="success",
+                    version=self._startup_update_to,
+                )
+                threading.Thread(
+                    target=cleanup_old_version_slots,
+                    args=(self._install_root,),
+                    daemon=True,
+                    name="wechatrebot-slot-cleanup",
+                ).start()
+                return
+            flag_path = (
+                self._install_root
+                / "updates"
+                / f"startup-success-{update_id}.json"
+            )
             write_json_atomic(
                 flag_path,
                 {
@@ -269,16 +311,18 @@ class UpdateApiMixin:
         try:
             if helper is None or helper.poll() is None:
                 return
-            # A one-file bootloader may have exited while its application still
-            # maps the copied helper EXE. Only an empty verified holder list
-            # proves that launching another installer cannot overlap it.
-            from .windows_file_holders import file_holders
-            if file_holders((Path(helper.args[0]),)):
-                return
+            if not getattr(self, "_update_is_ab", False):
+                # A one-file bootloader may have exited while its application still
+                # maps the copied helper EXE. Only an empty verified holder list
+                # proves that launching another installer cannot overlap it.
+                from .windows_file_holders import file_holders
+                if file_holders((Path(helper.args[0]),)):
+                    return
         except OSError:
             # An unverified helper must still block another installation.
             return
         self._update_helper = None
+        self._update_is_ab = False
         self._update_close_generation += 1
         self._update_close_pending = False
         self._update_installing = False
@@ -315,10 +359,20 @@ class UpdateApiMixin:
 
     def _prepared_matches(self, release: UpdateRelease) -> bool:
         prepared = self._prepared_update
+        if prepared is None or self._release_id(prepared.release) != self._release_id(release):
+            return False
+        if isinstance(prepared, PreparedABUpdate) or (
+            hasattr(prepared, "version_root")
+            and hasattr(prepared, "shell_executable")
+            and not hasattr(prepared, "archive_path")
+        ):
+            return bool(
+                prepared.version_root.is_dir()
+                and (prepared.version_root / VERSION_MANIFEST_FILE).is_file()
+                and prepared.shell_executable.is_file()
+            )
         return bool(
-            prepared is not None
-            and self._release_id(prepared.release) == self._release_id(release)
-            and prepared.archive_path.is_file()
+            prepared.archive_path.is_file()
             and prepared.payload_root.is_dir()
             and not (prepared.payload_root.parent / "payload-consumed.json").exists()
         )
@@ -335,10 +389,16 @@ class UpdateApiMixin:
 
     def _run_update_download(self, release: UpdateRelease, channel: UpdateChannel) -> None:
         try:
-            self._prepared_update = prepare_update(
-                release, channel, self._install_root,
-                progress_callback=self._update_progress,
-            )
+            if release.ab_release is not None:
+                self._prepared_update = prepare_ab_update(
+                    release, channel, self._install_root,
+                    progress_callback=self._update_progress,
+                )
+            else:
+                self._prepared_update = prepare_update(
+                    release, channel, self._install_root,
+                    progress_callback=self._update_progress,
+                )
             self._mark_update_ready(release)
             self._update_logger.write(
                 "download_ready", state="ready_to_install", version=release.version,
@@ -360,7 +420,7 @@ class UpdateApiMixin:
         finally:
             self._update_lock.release()
 
-    def _run_update_install(self, prepared: PreparedUpdate) -> None:
+    def _run_update_install(self, prepared: PreparedUpdate | PreparedABUpdate) -> None:
         succeeded = False
         plan = None
         keep_helper_guard = False
@@ -372,6 +432,53 @@ class UpdateApiMixin:
             ):
                 self._prepared_update = None
                 raise UpdateFailure("UPD-1003", "待安装更新不高于当前安装版本，请重新检查更新。")
+
+            if isinstance(prepared, PreparedABUpdate):
+                self._update_is_ab = True
+                self._set_update_status(
+                    state="running", phase="stopping_services", percent=100,
+                    message="正在关闭机器人程序及当前连接的微信", error=None,
+                )
+                try:
+                    self._lifecycle.force_stop_for_update()
+                except UpdateFailure:
+                    raise
+                except Exception as exc:
+                    name = str(getattr(exc, "service_name", ""))
+                    code = "UPD-1014" if name == "wechat" else (
+                        "UPD-1006" if "bridge" in name.casefold() else "UPD-1011"
+                    )
+                    raise UpdateFailure(code, str(exc)) from exc
+                self._set_update_status(
+                    state="running", phase="launching", percent=100,
+                    message="正在切换版本槽位并启动新版客户端", error=None,
+                )
+                try:
+                    applied = apply_ab_update(
+                        prepared,
+                        self._install_root,
+                        current_version=current_version,
+                    )
+                except UpdateFailure:
+                    raise
+                except (PayloadError, UpdateError) as exc:
+                    raise UpdateFailure("UPD-1003", str(exc)) from exc
+                except (OSError, ValueError) as exc:
+                    raise UpdateFailure(
+                        "UPD-1007", str(exc),
+                        public_message="新版本启动器未能启动，原版本文件未更改。机器人和当前连接的微信已停止；可重试更新，或回到运行中心手动启动机器人。",
+                    ) from exc
+                self._update_helper = applied.process
+                self._set_update_status(
+                    state="restarting", phase="restarting", completed=1, total=1,
+                    percent=100, message="更新已准备完成，客户端正在重启", error=None,
+                )
+                succeeded = True
+                if self._window is not None:
+                    self._schedule_update_close()
+                return
+
+            self._update_is_ab = False
             # Verify the staged files and installation baseline before closing anything.
             plan = create_update_plan(
                 prepared, self._install_root, current_version=current_version,
@@ -448,6 +555,7 @@ class UpdateApiMixin:
         finally:
             if not succeeded and not keep_helper_guard:
                 self._update_installing = False
+                self._update_is_ab = False
             self._action_lock.release()
             self._update_lock.release()
 
@@ -461,7 +569,7 @@ class UpdateApiMixin:
             closing_retry = getattr(self, "_update_close_pending", False)
             if getattr(self, "_update_installing", False) and not closing_retry:
                 return self._ok({"accepted": False, "busy": True}, message="更新正在安装，请稍候。")
-            if not getattr(sys, "frozen", False):
+            if not _update_runtime_allowed():
                 raise UpdateFailure("UPD-1013", "开发运行方式不执行自更新。")
             release = self._available_update
             token = getattr(self, "_update_confirmation_token", "")
@@ -529,7 +637,7 @@ class UpdateApiMixin:
         started = False
         try:
             self._refresh_update_close_helper()
-            if not getattr(sys, "frozen", False):
+            if not _update_runtime_allowed():
                 raise UpdateFailure("UPD-1013", "开发运行方式不执行自更新。")
             if getattr(self, "_update_installing", False):
                 return self._ok({"accepted": False, "busy": True})
