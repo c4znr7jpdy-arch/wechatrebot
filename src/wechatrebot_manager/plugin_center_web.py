@@ -164,7 +164,7 @@ def _asset_root() -> Path:
     candidates = [Path(__file__).with_name("plugin_webui")]
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
-        candidates.insert(0, Path(bundle_root) / "wechatrebot_manager" / "plugin_webui")
+        candidates.append(Path(bundle_root) / "wechatrebot_manager" / "plugin_webui")
     for candidate in candidates:
         if (candidate / "index.html").is_file():
             return candidate

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 
+from .version_slots import active_version_root
+
 
 FEATURE_CONFIGURATION_MODES = frozenset(
     {
@@ -52,7 +54,11 @@ def load_delivery_features(
     install_root: str | Path,
 ) -> tuple[DeliveryFeature, ...] | None:
     """Load the installed, signed delivery allowlist when one is present."""
-    path = Path(install_root).expanduser().resolve() / "legal" / "feature-set.json"
+    root = Path(install_root).expanduser().resolve()
+    version_root = active_version_root(root)
+    path = version_root / "legal" / "feature-set.json"
+    if not path.is_file() and version_root != root:
+        path = root / "legal" / "feature-set.json"
     try:
         payload = json.loads(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:

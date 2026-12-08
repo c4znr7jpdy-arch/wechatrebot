@@ -1,0 +1,23 @@
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -36,10 +36,16 @@ _PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+ _PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+ _MYSTOOL_SRC = _PLUGIN_ROOT / "nonebot-plugin-mystool" / "src" / "nonebot_plugin_mystool"
+ _PLUGINS_DIR = Path(__file__).resolve().parent.parent
+-_LOGIN_STATE_PATH = _PLUGIN_ROOT / "data" / "nonebot-plugin-mystool" / "login_state.json"
+-_MISSION_CACHE_PATH = _PLUGIN_ROOT / "data" / "nonebot-plugin-mystool" / "mission_cache.json"
++_ASTRBOT_ROOT_ENV = os.environ.get("ASTRBOT_ROOT", "").strip()
++_DATA_ROOT = (
++    Path(_ASTRBOT_ROOT_ENV).expanduser().resolve()
++    if _ASTRBOT_ROOT_ENV
++    else _PLUGIN_ROOT
++)
++_LOGIN_STATE_PATH = _DATA_ROOT / "data" / "nonebot-plugin-mystool" / "login_state.json"
++_MISSION_CACHE_PATH = _DATA_ROOT / "data" / "nonebot-plugin-mystool" / "mission_cache.json"
+ _MISSION_SCHEDULE_PATH = (
+-    _PLUGIN_ROOT / "data" / "nonebot-plugin-mystool" / "mission_schedule.json"
++    _DATA_ROOT / "data" / "nonebot-plugin-mystool" / "mission_schedule.json"
+ )
+ _MISSION_DAILY_TIME = datetime_time(hour=0, minute=1)
+ _MISSION_TIMEZONE = ZoneInfo("Asia/Shanghai")

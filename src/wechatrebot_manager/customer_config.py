@@ -27,6 +27,7 @@ from .provider import (
 )
 from .config_lock import CONFIG_FILE_LOCK
 from .runtime_config import normalize_admin_id, normalize_admin_ids, write_runtime_configs
+from .version_slots import active_version_root
 
 
 _UI_PREFERENCES_LOCK = threading.Lock()
@@ -813,7 +814,7 @@ def _plugin_display_name(module_name: str) -> str:
 
 
 def installed_plugin_modules(install: Path) -> tuple[str, ...]:
-    plugin_root = install / "app" / "astrbot" / "data" / "plugins"
+    plugin_root = active_version_root(install) / "app" / "astrbot" / "data" / "plugins"
     if not plugin_root.is_dir():
         return ()
     modules: list[str] = []
@@ -857,7 +858,7 @@ def set_plugin_enabled(root: str | Path, module_name: str, enabled: bool) -> Non
         configured = engine.get("plugin_set", ["*"])
         names = {str(item) for item in configured} if isinstance(configured, list) else {"*"}
         if "*" in names:
-            plugin_root = install / "app" / "astrbot" / "data" / "plugins"
+            plugin_root = active_version_root(install) / "app" / "astrbot" / "data" / "plugins"
             names = {
                 path.name
                 for path in plugin_root.iterdir()

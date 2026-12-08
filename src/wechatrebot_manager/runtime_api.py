@@ -8,9 +8,11 @@ import threading
 from .payload import _checked_target
 from .runtime_install import ENVIRONMENT_JOURNAL, install_environment
 from .runtime_manifest import (
-    ENGINE_PATH, ENVIRONMENT_MANIFEST, ENVIRONMENT_RECEIPT, REQUIRED_RUNTIME_FILES, load_environment,
+    ENGINE_PATH, ENVIRONMENT_MANIFEST, ENVIRONMENT_RECEIPT, REQUIRED_RUNTIME_FILES,
+    environment_receipt_matches, load_environment,
 )
 from .update_manifest import UpdateError
+from .version_slots import active_version_root
 
 
 class RuntimeApiMixin:
@@ -36,7 +38,16 @@ class RuntimeApiMixin:
         try:
             if (self._install_root / ENVIRONMENT_JOURNAL).exists():
                 raise UpdateError("上次环境安装中断，请点击重试恢复。")
-            if not (self._install_root / ENVIRONMENT_MANIFEST).exists() and not (self._install_root / ENGINE_PATH).exists():
+            version_root = active_version_root(self._install_root)
+            has_manifest = (
+                (self._install_root / ENVIRONMENT_MANIFEST).exists()
+                or (version_root / ENVIRONMENT_MANIFEST).exists()
+            )
+            has_engine = (
+                (self._install_root / ENGINE_PATH).exists()
+                or (version_root / ENGINE_PATH).exists()
+            )
+            if not has_manifest and not has_engine:
                 self._set_runtime_status(state="legacy", ready=True)
                 return
             environment = load_environment(self._install_root, self._runtime_channel())
@@ -44,17 +55,7 @@ class RuntimeApiMixin:
                 raise UpdateError("运行环境清单缺失，请修复安装。")
             # The install transaction writes this receipt after verifying files.
             # Opening the manager or refreshing a license must not hash them again.
-            receipt_path = _checked_target(self._install_root, ENVIRONMENT_RECEIPT)
-            try:
-                if receipt_path.stat().st_size > 4096:
-                    raise UpdateError("运行环境安装记录无效，请重新安装运行环境。")
-                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
-                receipt = None
-            ready = (isinstance(receipt, dict) and type(receipt.get("schema_version")) is int
-                     and receipt["schema_version"] == 1 and receipt.get("id") == environment.identity
-                     and all(_checked_target(self._install_root, Path(path)).is_file()
-                             for path in REQUIRED_RUNTIME_FILES))
+            ready = environment_receipt_matches(environment.identity, self._install_root)
             self._set_runtime_status(state="ready" if ready else "missing", ready=ready,
                                      download_size=0, percent=0,
                                      message="运行环境已就绪。" if ready else "请安装运行环境，已有环境会自动复用。")

@@ -10,6 +10,7 @@ from typing import Any
 
 from .plugin_errors import PluginCenterError
 from .provider import DEFAULT_PROVIDER_MODEL, DEFAULT_PROVIDER_SOURCE_ID
+from .version_slots import active_version_root
 
 
 _SECRET_FIELD = re.compile(
@@ -780,7 +781,7 @@ def _dashboard_path(install_root: Path) -> Path:
 
 
 def _plugin_root(install_root: Path) -> Path:
-    return install_root / "app" / "astrbot" / "data" / "plugins"
+    return active_version_root(install_root) / "app" / "astrbot" / "data" / "plugins"
 
 
 def _config_path(install_root: Path, module_name: str) -> Path:

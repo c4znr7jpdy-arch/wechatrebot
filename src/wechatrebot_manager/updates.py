@@ -63,9 +63,13 @@ from .update_rollback import (
 )
 # Re-export manifest contracts for existing callers; installation I/O stays here.
 from .update_manifest import (
+    ABLayerSpec as ABLayerSpec,
+    ABReleaseSpec as ABReleaseSpec,
+    ABShellSpec as ABShellSpec,
     PRODUCT_ID as PRODUCT_ID,
     MAX_UNCOMPRESSED_BYTES as MAX_UNCOMPRESSED_BYTES,
     MAX_INCREMENTAL_PACKAGES as MAX_INCREMENTAL_PACKAGES,
+    PackageSource as PackageSource,
     UpdateError as UpdateError,
     MandatoryUpdateUnavailable as MandatoryUpdateUnavailable,
     UpdateChannel as UpdateChannel,
@@ -192,8 +196,20 @@ def installed_release_identity(
 ) -> tuple[str, int]:
     """Read the installed component release without letting stale records downgrade the manager."""
     fallback = (manager_version, 0)
+    root = Path(install_root).expanduser().resolve()
+    from .version_slots import active_release_identity
+
+    slot_identity = active_release_identity(root)
+    if slot_identity is not None:
+        recorded, slot_build = slot_identity
+        try:
+            version = Version(recorded)
+            if str(version) == recorded and version >= Version(manager_version):
+                return recorded, slot_build
+        except (TypeError, ValueError, InvalidVersion):
+            pass
     try:
-        manifest = _read_installed_manifest_for_merge(Path(install_root).expanduser().resolve())
+        manifest = _read_installed_manifest_for_merge(root)
         recorded = manifest.get("release_version")
         if not isinstance(recorded, str):
             return fallback
@@ -247,6 +263,24 @@ def parse_update_manifest(
     else:
         if component_only:
             raise UpdateError("当前安装基线没有匹配的组件更新包，请联系技术支持获取适配当前安装的更新；未下载任何更新包。")
+    if selected.ab_release is not None and install_root is not None:
+        from .ab_update import estimate_ab_download_size
+        from .runtime_manifest import environment_receipt_matches
+
+        delta_size = estimate_ab_download_size(selected.ab_release, install_root)
+        env_id = selected.ab_release.runtime_environment_id
+        env_size = (
+            0
+            if env_id and environment_receipt_matches(env_id, install_root)
+            else selected.environment_size
+        )
+        return replace(
+            selected,
+            package_kind="ab_layered",
+            package_size=delta_size,
+            environment_size=env_size,
+            mandatory=selected.mandatory or current < minimum,
+        )
     return replace(selected, mandatory=selected.mandatory or current < minimum)
 
 
@@ -585,7 +619,8 @@ def prepare_update(
             logger.write("download_started", state="downloading", version=release.version)
             download_verified(release.package_url, final_archive, size=release.package_size,
                               sha256=release.package_sha256, channel=channel,
-                              progress_callback=progress_callback)
+                              progress_callback=progress_callback,
+                              mirrors=release.package_mirrors)
         else:
             logger.write("download_restored", state="verified", version=release.version)
         try:
@@ -1725,6 +1760,10 @@ def consume_update_result(install_root: str | Path) -> dict[str, object] | None:
 
 
 __all__ = [
+    "ABLayerSpec",
+    "ABReleaseSpec",
+    "ABShellSpec",
+    "PackageSource",
     "PreparedUpdate",
     "PRODUCT_ID",
     "UpdateChannel",

@@ -224,7 +224,11 @@ def create_uninstall_plan(
     temp_root: str | Path | None = None,
 ) -> UninstallPlan:
     root = validate_uninstall_root(install_root)
-    if executable is None and not getattr(sys, "frozen", False):
+    if (
+        executable is None
+        and not getattr(sys, "frozen", False)
+        and os.environ.get("WECHATREBOT_FROZEN_SHELL") != "1"
+    ):
         raise UninstallError("开发运行方式不执行卸载，请使用正式安装版。")
     source = Path(executable or sys.executable).expanduser().resolve()
     if not source.is_file() or source.suffix.casefold() != ".exe":
@@ -235,7 +239,12 @@ def create_uninstall_plan(
     working.mkdir()
     helper = working / "WeChatReBot-Uninstall-Helper.exe"
     try:
-        shutil.copy2(source, helper)
+        if (source.parent / "_internal").is_dir():
+            shell_copy = working / "shell"
+            shutil.copytree(source.parent, shell_copy)
+            helper = shell_copy / source.name
+        else:
+            shutil.copy2(source, helper)
         application_pid = int(parent_pid if parent_pid is not None else os.getpid())
         wait_pids = _update_wait_pids(
             source,

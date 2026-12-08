@@ -30,10 +30,13 @@ class PluginControlError(RuntimeError):
 
 def _install_root() -> Path:
     path = Path(__file__).resolve()
-    # Installed payload: <root>/app/astrbot/data/plugins/<plugin>/file.py.
+    # Installed payload: <root>/app/astrbot/data/plugins/<plugin>/file.py
+    # or <root>/versions/<ver>/app/astrbot/data/plugins/<plugin>/file.py.
     if [parent.name.lower() for parent in path.parents[1:5]] == [
         "plugins", "data", "astrbot", "app",
     ]:
+        if len(path.parents) >= 8 and path.parents[6].name.lower() == "versions":
+            return path.parents[7]
         return path.parents[5]
     # Source checkout tests and development runs.
     return path.parents[2]

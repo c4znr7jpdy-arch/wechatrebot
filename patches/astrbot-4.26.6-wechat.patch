@@ -1743,3 +1743,34 @@ new file mode 100644
 +        if status not in _STATUSES - {"pending"}:
 +            status = "failed"
 +        _emit(state, stage, "end", status, operation=operation, started=started)
+diff --git a/official/astrbot/core/utils/astrbot_path.py b/expected/astrbot/core/utils/astrbot_path.py
+--- a/official/astrbot/core/utils/astrbot_path.py
++++ b/expected/astrbot/core/utils/astrbot_path.py
+@@ -47,6 +47,8 @@
+ 
+ def get_astrbot_plugin_path() -> str:
+     """Return the AstrBot plugin directory path."""
++    if path := os.environ.get("ASTRBOT_PLUGIN_PATH"):
++        return os.path.realpath(path)
+     return os.path.realpath(os.path.join(get_astrbot_data_path(), "plugins"))
+ 
+ 
+diff --git a/official/astrbot/dashboard/server.py b/expected/astrbot/dashboard/server.py
+--- a/official/astrbot/dashboard/server.py
++++ b/expected/astrbot/dashboard/server.py
+@@ -189,7 +189,12 @@
+         if webui_dir and os.path.exists(webui_dir):
+             self.data_path = os.path.abspath(webui_dir)
+         else:
+-            user_dist = os.path.join(get_astrbot_data_path(), "dist")
++            env_dist = os.environ.get("ASTRBOT_DASHBOARD_DIST_PATH", "").strip()
++            user_dist = (
++                os.path.realpath(env_dist)
++                if env_dist and os.path.exists(env_dist)
++                else os.path.join(get_astrbot_data_path(), "dist")
++            )
+             bundled_dist = get_bundled_dashboard_dist_path()
+             user_version = get_dashboard_dist_version(user_dist)
+             if os.path.exists(user_dist) and is_dashboard_dist_compatible(
+
+

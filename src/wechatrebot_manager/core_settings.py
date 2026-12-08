@@ -17,6 +17,7 @@ from .plugin_center import (
     _validate_config,
 )
 from .runtime_config import normalize_admin_id, normalize_admin_ids
+from .version_slots import active_version_root
 
 
 _READ_ENDPOINTS = frozenset({"profiles", "chats", "chat_status"})
@@ -229,7 +230,8 @@ class RobotCoreSettingsService:
         # Read the installed store's actual whitelist, rather than silently
         # accepting controls that the runtime discards on template save.
         path = (
-            self.features.install_root / "app" / "astrbot" / "data" / "plugins"
+            active_version_root(self.features.install_root)
+            / "app" / "astrbot" / "data" / "plugins"
             / "astrbot_plugin_angel_heart" / "core" / "chat_profile.py"
         )
         try:

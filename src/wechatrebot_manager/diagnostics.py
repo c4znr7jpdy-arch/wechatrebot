@@ -10,6 +10,7 @@ from .feature_policy import RETIRED_PLUGIN_MODULES
 from .install_paths import INSTALL_MARKER
 from .launcher import port_accepting
 from .payload import sha256_file
+from .version_slots import active_version_root
 from .wechat_path import validate_wechat_executable
 
 
@@ -195,7 +196,11 @@ def collect_diagnostics(install_root: str | Path) -> dict[str, Any]:
                 else redact_sensitive(payload)
             )
 
-    feature_set, feature_error = _load_json(root / "legal" / "feature-set.json")
+    code_root = active_version_root(root)
+    feature_set_path = code_root / "legal" / "feature-set.json"
+    if not feature_set_path.is_file() and code_root != root:
+        feature_set_path = root / "legal" / "feature-set.json"
+    feature_set, feature_error = _load_json(feature_set_path)
     feature_items = feature_set.get("features") if feature_set is not None else None
     active_feature_items = (
         [
@@ -208,7 +213,7 @@ def collect_diagnostics(install_root: str | Path) -> dict[str, Any]:
     )
     feature_issues: list[str] = []
     if isinstance(active_feature_items, list):
-        plugin_root = root / "app" / "astrbot" / "data" / "plugins"
+        plugin_root = code_root / "app" / "astrbot" / "data" / "plugins"
         for feature in active_feature_items:
             if not isinstance(feature, dict):
                 feature_issues.append("功能清单条目格式错误")
@@ -242,17 +247,17 @@ def collect_diagnostics(install_root: str | Path) -> dict[str, Any]:
     required_files = (
         ("python-runtime", root / "runtime" / "python" / "python.exe"),
         ("engine-runtime", root / "app" / "astrbot" / ".astrbot"),
-        ("wechat-connection-launcher", root / "app" / "bridge" / "vendor" / "hook" / "x64 inject.exe"),
+        ("wechat-connection-launcher", code_root / "app" / "bridge" / "vendor" / "hook" / "x64 inject.exe"),
         (
             "wechat-connection-library",
-            root
+            code_root
             / "app"
             / "bridge"
             / "vendor"
             / "hook"
             / "libGLESv1-c2c-video-v2.dll",
         ),
-        ("wechat-connection-integrity", root / "legal" / "hook-binaries.json"),
+        ("wechat-connection-integrity", code_root / "legal" / "hook-binaries.json"),
     )
     for name, path in required_files:
         exists = path.is_file()

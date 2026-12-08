@@ -15,6 +15,8 @@ if ($interactive) {
     Write-Host "6. 检查组件基线兼容性（不构建）"
     Write-Host "7. 只发布管理器更新"
     Write-Host "8. 发布旧模式组件更新"
+    Write-Host "9. 快速分层 A/B 更新（日常推荐：仅传改动层）"
+    Write-Host "10. 过渡双协议发布（1.0.33 老版本 + 分层 A/B）"
     Write-Host "0. 退出"
     $choice = Read-Host "请选择"
     switch ($choice) {
@@ -49,6 +51,14 @@ if ($interactive) {
             $releaseTitle = Read-Host "更新标题"
             $releaseNote = Read-Host "给用户看的更新说明"
             $args = @("--component-only", "--title", $releaseTitle, "--note", $releaseNote)
+        }
+        { $_ -in "9", "10" } {
+            $releaseTitle = Read-Host "更新标题"
+            $releaseNote = Read-Host "给用户看的更新说明"
+            $modeFlag = if ($choice -eq "10") { "--dual-protocol" } else { "--layered" }
+            $args = @($modeFlag, "--title", $releaseTitle, "--note", $releaseNote)
+            $shellAnswer = Read-Host "日常直接回车复用固定壳；需要重建运行壳输入 重建壳"
+            if ($shellAnswer.Trim() -eq "重建壳") { $args += "--refresh-shell" }
         }
         default { exit 0 }
     }

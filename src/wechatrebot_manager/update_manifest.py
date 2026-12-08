@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import json
+import os
+import re
 import urllib.parse
 
 from cryptography.exceptions import InvalidSignature
@@ -16,6 +18,9 @@ from .payload import _valid_digest
 PRODUCT_ID = "wechatrebot-desktop"
 MAX_UNCOMPRESSED_BYTES = 8 * 1024**3
 MAX_INCREMENTAL_PACKAGES = 64
+MAX_PACKAGE_MIRRORS = 8
+LAYER_NAMES = ("code", "assets", "native")
+_SHELL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class UpdateError(RuntimeError):
@@ -42,6 +47,41 @@ class UpdateChannel:
 
 
 @dataclass(frozen=True, slots=True)
+class PackageSource:
+    url: str
+    size: int
+    sha256: str
+    uncompressed_size: int = 0
+    format: str = "zip"
+    mirrors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ABLayerSpec:
+    name: str
+    id: str
+    file_count: int
+    package: PackageSource
+
+
+@dataclass(frozen=True, slots=True)
+class ABShellSpec:
+    shell_id: str
+    id: str
+    package: PackageSource
+    inputs_sha256: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ABReleaseSpec:
+    protocol: int
+    shell: ABShellSpec
+    layers: tuple[ABLayerSpec, ...]
+    runtime_environment: PackageSource | None = None
+    runtime_environment_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class UpdateRelease:
     version: str
     title: str
@@ -57,6 +97,8 @@ class UpdateRelease:
     package_kind: str = "default"
     base_fingerprint: str = ""
     environment_size: int = 0
+    package_mirrors: tuple[str, ...] = ()
+    ab_release: ABReleaseSpec | None = None
 
 
 def _safe_https_url(value: object, *, allow_empty: bool = False) -> str:
@@ -161,13 +203,51 @@ def _manifest_release_metadata(
     }
 
 
-def _manifest_package_fields(
-    package: object, channel: UpdateChannel
-) -> dict[str, object]:
+def _safe_mirrors(value: object) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list) or len(value) > MAX_PACKAGE_MIRRORS:
+        raise UpdateError("更新镜像地址列表格式错误或数量超限。")
+    mirrors: list[str] = []
+    for item in value:
+        validated = _safe_https_url(item)
+        if validated not in mirrors:
+            mirrors.append(validated)
+    return tuple(mirrors)
+
+
+def _safe_shell_id(value: object) -> str:
+    if not isinstance(value, str):
+        raise UpdateError("运行壳标识格式错误。")
+    shell_id = value.strip()
+    if (
+        not shell_id
+        or len(shell_id) > 64
+        or ".." in shell_id
+        or not _SHELL_ID_RE.fullmatch(shell_id)
+        or os.path.isreserved(shell_id)
+    ):
+        raise UpdateError(f"运行壳标识无效：{value}")
+    return shell_id
+
+
+def _parse_package_source(
+    package: object,
+    channel: UpdateChannel,
+    *,
+    expected_format: str = "zip",
+) -> PackageSource:
     if not isinstance(package, dict):
         raise UpdateError("更新清单缺少安装包信息。")
-    if package.get("format") not in (None, "zip"):
-        raise UpdateError("更新包格式不受支持。")
+    fmt = package.get("format")
+    if expected_format == "json":
+        if fmt not in (None, "json"):
+            raise UpdateError("环境清单格式不受支持。")
+        resolved_format = "json"
+    else:
+        if fmt not in (None, "zip"):
+            raise UpdateError("更新包格式不受支持。")
+        resolved_format = "zip"
     if (
         type(package.get("size")) is not int
         or type(package.get("uncompressed_size", 0)) is not int
@@ -185,21 +265,152 @@ def _manifest_package_fields(
         raise UpdateError("更新包 SHA-256 格式错误。")
     if not (0 <= uncompressed_size <= MAX_UNCOMPRESSED_BYTES):
         raise UpdateError("更新包展开体积无效。")
+    return PackageSource(
+        url=_safe_https_url(package.get("url")),
+        size=package_size,
+        sha256=package_sha256.upper(),
+        uncompressed_size=uncompressed_size,
+        format=resolved_format,
+        mirrors=_safe_mirrors(package.get("mirrors")),
+    )
+
+
+def _manifest_package_fields(
+    package: object, channel: UpdateChannel
+) -> dict[str, object]:
+    source = _parse_package_source(package, channel, expected_format="zip")
     return {
-        "package_url": _safe_https_url(package.get("url")),
-        "package_size": package_size,
-        "package_sha256": package_sha256.upper(),
-        "uncompressed_size": uncompressed_size,
+        "package_url": source.url,
+        "package_size": source.size,
+        "package_sha256": source.sha256,
+        "uncompressed_size": source.uncompressed_size,
+        "package_mirrors": source.mirrors,
     }
+
+
+def _parse_ab_release(
+    payload: dict[str, object], channel: UpdateChannel
+) -> ABReleaseSpec | None:
+    if "ab_release" not in payload or payload["ab_release"] is None:
+        return None
+    raw = payload["ab_release"]
+    if not isinstance(raw, dict):
+        raise UpdateError("分层更新清单格式错误。")
+    protocol = raw.get("protocol")
+    if type(protocol) is not int or protocol != 1:
+        raise UpdateError("分层更新协议版本不受支持。")
+
+    shell_raw = raw.get("shell")
+    if not isinstance(shell_raw, dict):
+        raise UpdateError("分层更新清单缺少运行壳信息。")
+    shell_id = _safe_shell_id(shell_raw.get("shell_id"))
+    shell_digest = shell_raw.get("id")
+    if not _valid_digest(shell_digest):
+        raise UpdateError("运行壳内容校验标识无效。")
+    inputs_sha = shell_raw.get("inputs_sha256", "")
+    if inputs_sha not in (None, "") and not _valid_digest(inputs_sha):
+        raise UpdateError("运行壳输入指纹无效。")
+    shell_package = _parse_package_source(
+        shell_raw.get("package"), channel, expected_format="zip"
+    )
+    shell_spec = ABShellSpec(
+        shell_id=shell_id,
+        id=str(shell_digest).upper(),
+        package=shell_package,
+        inputs_sha256=str(inputs_sha or "").upper(),
+    )
+
+    layers_raw = raw.get("layers")
+    if not isinstance(layers_raw, dict) or not layers_raw:
+        raise UpdateError("分层更新清单缺少应用层定义。")
+    unknown_layers = set(layers_raw) - set(LAYER_NAMES)
+    if unknown_layers:
+        raise UpdateError(f"分层更新清单包含未知层级：{', '.join(sorted(unknown_layers))}")
+    if "code" not in layers_raw:
+        raise UpdateError("分层更新清单缺少必需的 code 层。")
+    layers: list[ABLayerSpec] = []
+    for name in LAYER_NAMES:
+        if name not in layers_raw:
+            continue
+        entry = layers_raw[name]
+        if not isinstance(entry, dict):
+            raise UpdateError(f"应用层定义格式错误：{name}")
+        layer_id = entry.get("id")
+        file_count = entry.get("file_count", 0)
+        if not _valid_digest(layer_id):
+            raise UpdateError(f"应用层内容标识无效：{name}")
+        if type(file_count) is not int or file_count < 0:
+            raise UpdateError(f"应用层文件数量无效：{name}")
+        pkg = _parse_package_source(entry.get("package"), channel, expected_format="zip")
+        layers.append(
+            ABLayerSpec(
+                name=name,
+                id=str(layer_id).upper(),
+                file_count=file_count,
+                package=pkg,
+            )
+        )
+
+    runtime_env_raw = raw.get("runtime_environment")
+    if runtime_env_raw is None:
+        runtime_env_raw = payload.get("runtime_environment")
+    runtime_env = (
+        _parse_package_source(runtime_env_raw, channel, expected_format="json")
+        if runtime_env_raw is not None
+        else None
+    )
+    runtime_env_id = raw.get("runtime_environment_id")
+    if runtime_env_id in (None, ""):
+        runtime_env_id = payload.get("runtime_environment_id", "")
+    if runtime_env_id not in (None, "") and not _valid_digest(runtime_env_id):
+        raise UpdateError("运行环境指纹格式错误。")
+
+    return ABReleaseSpec(
+        protocol=1,
+        shell=shell_spec,
+        layers=tuple(layers),
+        runtime_environment=runtime_env,
+        runtime_environment_id=str(runtime_env_id or "").upper(),
+    )
 
 
 def _manifest_package_releases(
     payload: dict[str, object], channel: UpdateChannel, metadata: dict[str, object]
 ) -> tuple[UpdateRelease, ...]:
     component_only = _component_only_manifest(payload)
-    releases = [] if component_only else [UpdateRelease(
-        **metadata, **_manifest_package_fields(payload.get("package"), channel)
-    )]
+    ab_release = _parse_ab_release(payload, channel)
+    ab_only = ab_release is not None and not component_only and "package" not in payload
+    if ab_only:
+        assert ab_release is not None
+        code_layer = next(layer for layer in ab_release.layers if layer.name == "code")
+        total_size = ab_release.shell.package.size + sum(
+            layer.package.size for layer in ab_release.layers
+        )
+        total_uncompressed = ab_release.shell.package.uncompressed_size + sum(
+            layer.package.uncompressed_size for layer in ab_release.layers
+        )
+        releases = [
+            UpdateRelease(
+                **metadata,
+                package_url=code_layer.package.url,
+                package_size=total_size,
+                package_sha256=code_layer.package.sha256,
+                uncompressed_size=total_uncompressed,
+                package_kind="ab_layered",
+                package_mirrors=code_layer.package.mirrors,
+                ab_release=ab_release,
+            )
+        ]
+    elif component_only:
+        releases = []
+    else:
+        releases = [
+            UpdateRelease(
+                **metadata,
+                **_manifest_package_fields(payload.get("package"), channel),
+                ab_release=ab_release,
+            )
+        ]
     candidates = payload.get("incremental_packages", [])
     if not isinstance(candidates, list) or len(candidates) > MAX_INCREMENTAL_PACKAGES:
         raise UpdateError("增量更新包列表格式错误或数量超限。")

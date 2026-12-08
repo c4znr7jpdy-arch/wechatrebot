@@ -9,6 +9,7 @@ from typing import Any, Callable
 from .config_lock import CONFIG_FILE_LOCK
 from .json_io import write_json_atomic
 from .plugin_center import EngineApiClient, EngineUnavailableError, PluginCenterError
+from .version_slots import active_version_root
 
 
 class ExperienceError(ValueError):
@@ -114,7 +115,7 @@ class ExperienceService:
 
     def _plugin_exists(self, module_name: str) -> bool:
         return (
-            self.install_root / "app" / "astrbot" / "data" / "plugins" / module_name
+            active_version_root(self.install_root) / "app" / "astrbot" / "data" / "plugins" / module_name
         ).is_dir() or self._plugin_path(module_name).is_file()
 
     def _state(self) -> dict[str, Any]:

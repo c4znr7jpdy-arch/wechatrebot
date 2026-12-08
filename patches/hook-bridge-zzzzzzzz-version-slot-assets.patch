@@ -1,0 +1,39 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/config.py b/hook_41827_astrbot_bridge/src/hook_bridge/config.py
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/config.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/config.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ from dataclasses import dataclass
+ import ipaddress
+ import json
++import os
+ from pathlib import Path
+ from typing import Any
+ from urllib.parse import urlsplit
+@@ -92,10 +93,16 @@ class Settings:
+             raise SettingsError("config root must be a JSON object")
+ 
+         root = config_path.parent
++        asset_env = os.environ.get("HOOK_BRIDGE_ASSET_ROOT", "").strip()
++        asset_root = Path(asset_env).expanduser().resolve() if asset_env else root
+ 
+         def resolved(key: str, default: str) -> Path:
+             candidate = Path(str(raw.get(key, default))).expanduser()
+             return candidate.resolve() if candidate.is_absolute() else (root / candidate).resolve()
+ 
++        def resolved_asset(key: str, default: str) -> Path:
++            candidate = Path(str(raw.get(key, default))).expanduser()
++            return candidate.resolve() if candidate.is_absolute() else (asset_root / candidate).resolve()
++
+         configured_wechat = str(raw.get("wechat_exe_path", "")).strip()
+         wechat_path = Path(configured_wechat).expanduser() if configured_wechat else None
+@@ -145,8 +152,8 @@ class Settings:
+         return cls(
+             project_root=root,
+             wechat_exe_path=wechat_path,
+-            injector_path=resolved("injector_path", "vendor/hook/x64 inject.exe"),
+-            hook_dll_path=resolved("hook_dll_path", "vendor/hook/libGLESv1.dll"),
++            injector_path=resolved_asset("injector_path", "vendor/hook/x64 inject.exe"),
++            hook_dll_path=resolved_asset("hook_dll_path", "vendor/hook/libGLESv1.dll"),
+             hook_api_host=hook_api_host,
+             hook_api_port=hook_api_port,
+             callback_host=callback_host,

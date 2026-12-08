@@ -127,6 +127,20 @@ def perform_install(
             provider_profile=request.provider,
             admin_id=None if existing_engine else request.admin_id,
         )
+        if verified is not None and (root / "manager" / "src" / "wechatrebot_manager").is_dir():
+            from . import __version__
+            from .version_slots import migrate_legacy_to_version_slot
+
+            release_version = str(verified.manifest.get("release_version") or __version__)
+            release_build = verified.manifest.get("release_build", 0)
+            if type(release_build) is not int or release_build < 0:
+                release_build = 0
+            migrate_legacy_to_version_slot(
+                root,
+                version=release_version,
+                build=release_build,
+                force=True,
+            )
         write_json_atomic(
             root / INSTALL_MARKER,
             {

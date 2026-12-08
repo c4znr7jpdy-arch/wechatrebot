@@ -24,11 +24,20 @@ UPDATE_CACHE_MAX_COPY_ATTEMPTS = 3
 
 def update_release_id(release: UpdateRelease) -> str:
     """Bind UI confirmation and disk-cache lookup to the same signed package."""
-    identity = (
+    identity: list[object] = [
         release.version, release.build, release.package_url,
         release.package_sha256, release.package_size, release.package_kind,
         release.base_fingerprint, release.uncompressed_size,
-    )
+    ]
+    if release.ab_release is not None:
+        ab = release.ab_release
+        identity.append([
+            ab.protocol,
+            ab.shell.shell_id,
+            ab.shell.id,
+            [[layer.name, layer.id, layer.package.sha256] for layer in ab.layers],
+            ab.runtime_environment_id,
+        ])
     return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
