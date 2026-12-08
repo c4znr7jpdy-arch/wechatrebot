@@ -406,3 +406,16 @@ def test_version_slot_path_resolution_helpers(monkeypatch, tmp_path: Path) -> No
     refreshed = migrate_legacy_to_version_slot(root, version="1.0.36", force=True)
     assert refreshed is not None and refreshed["active"] == "1.0.36"
     assert refreshed["shell_id"] == "shell-abcdef0123456789"
+
+    # Thin shell keeps slot app_webui ahead of _MEIPASS, while legacy frozen keeps _MEIPASS first.
+    from wechatrebot_manager import app_shell
+
+    meipass = tmp_path / "meipass"
+    bundled_ui = meipass / "wechatrebot_manager" / "app_webui"
+    bundled_ui.mkdir(parents=True)
+    (bundled_ui / "index.html").write_text("<html>bundled</html>", encoding="utf-8")
+    monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
+    monkeypatch.delenv("WECHATREBOT_FROZEN_SHELL", raising=False)
+    assert app_shell._asset_root() == bundled_ui
+    monkeypatch.setenv("WECHATREBOT_FROZEN_SHELL", "1")
+    assert app_shell._asset_root() == Path(app_shell.__file__).with_name("app_webui")

@@ -191,7 +191,11 @@ def _asset_root() -> Path:
 
     bundle_root = getattr(sys, "_MEIPASS", None)
     if bundle_root:
-        candidates.append(Path(bundle_root) / "wechatrebot_manager" / "app_webui")
+        bundled = Path(bundle_root) / "wechatrebot_manager" / "app_webui"
+        if os.environ.get("WECHATREBOT_FROZEN_SHELL") == "1":
+            candidates.append(bundled)
+        else:
+            candidates.insert(0, bundled)
     for candidate in candidates:
         if (candidate / "index.html").is_file():
             return candidate
