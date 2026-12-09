@@ -482,7 +482,8 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
     channel, private = _channel_and_key()
     root = tmp_path / "install"
     root.mkdir()
-    manifest_35, _ = _make_ab_release_bundle(tmp_path, channel, private, version="1.0.35")
+    target_version = "9.9.9"
+    manifest_35, _ = _make_ab_release_bundle(tmp_path, channel, private, version=target_version)
     rel_35 = manifest_package_releases(manifest_35, channel)[0]
 
     api = _api(root)
@@ -491,7 +492,7 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
     api._lifecycle.force_stop_for_update = lambda: None
     api._window = SimpleNamespace(destroy=lambda: None)
 
-    v35 = root / "versions" / "1.0.35"
+    v35 = root / "versions" / target_version
     v35.mkdir(parents=True)
     (v35 / VERSION_MANIFEST_FILE).write_text("{}", encoding="utf-8")
     shell_exe = root / "shells" / "shell-1111111111111111" / SHELL_EXECUTABLE_NAME
@@ -507,7 +508,7 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
         "prepare_ab_update",
         lambda r, c, rt, progress_callback=None: PreparedABUpdate(
             release=r,
-            slot_name="1.0.35",
+            slot_name=target_version,
             shell_id="shell-1111111111111111",
             version_root=v35,
             shell_executable=shell_exe,
@@ -529,11 +530,11 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
         lambda _f: (_ for _ in ()).throw(AssertionError("AB mode must not check legacy EXE holders")),
     )
 
-    assert api.download_update("1.0.35")["data"]["accepted"] is True
+    assert api.download_update(target_version)["data"]["accepted"] is True
     ready = _wait_update_worker(api)
     assert ready["state"] == "ready"
 
-    assert api.install_update("1.0.35", ready["confirmation_token"])["data"]["accepted"] is True
+    assert api.install_update(target_version, ready["confirmation_token"])["data"]["accepted"] is True
     done = _wait_update_worker(api)
     assert done["state"] == "restarting"
     assert getattr(api, "_update_is_ab") is True
@@ -546,7 +547,7 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
 
     # Confirm startup commits A/B slot without writing legacy startup-success flag or reading update-journal.
     monkeypatch.setattr(update_api, "confirm_slot_startup", lambda rt, update_id="": {
-        "active": "1.0.35", "active_version": "1.0.35", "previous_version": "1.0.34", "pending_update_id": "",
+        "active": target_version, "active_version": target_version, "previous_version": "1.0.34", "pending_update_id": "",
     })
     cleaned = []
     monkeypatch.setattr(update_api, "cleanup_old_version_slots", lambda rt: cleaned.append(rt) or ())
@@ -557,11 +558,11 @@ def test_update_api_ab_download_install_and_confirm(monkeypatch, tmp_path: Path)
     )
     api._startup_update_id = "e" * 32
     api._startup_update_from = "1.0.34"
-    api._startup_update_to = "1.0.35"
+    api._startup_update_to = target_version
     api.confirm_update_startup()
     assert cleaned == [root.resolve()]
     assert not (root / "updates" / f"startup-success-{'e' * 32}.json").exists()
-    assert api._update_result["ok"] is True and api._update_result["version"] == "1.0.35"
+    assert api._update_result["ok"] is True and api._update_result["version"] == target_version
 
 
 def test_ab_manifest_rejects_invalid_structures() -> None:
