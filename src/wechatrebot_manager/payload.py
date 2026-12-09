@@ -13,7 +13,12 @@ from typing import BinaryIO, Callable, Mapping
 import uuid
 import zipfile
 
-from .install_paths import INSTALL_MARKER, extended_windows_path, validate_install_path
+from .install_paths import (
+    INSTALL_MARKER,
+    WINDOWS_LEGACY_MAX_PATH_CHARS,
+    extended_windows_path,
+    validate_install_path,
+)
 from .json_io import write_json_atomic
 
 
@@ -444,8 +449,8 @@ def payload_requires_runtime_stop(payload_root: str | Path) -> bool:
 
 
 def _extended_unresolved_path(path: Path) -> Path:
-    """Return a Win32 extended path without resolving symlinks or junctions."""
-    if os.name != "nt":
+    """Return a Win32 extended path only when exceeding legacy MAX_PATH, without resolving links."""
+    if os.name != "nt" or len(str(path)) < WINDOWS_LEGACY_MAX_PATH_CHARS:
         return path
     raw = os.path.abspath(os.path.expanduser(str(path)))
     if raw.startswith("\\\\?\\"):
