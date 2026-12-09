@@ -580,3 +580,38 @@ def test_ab_manifest_rejects_invalid_structures() -> None:
     )
     with pytest.raises(UpdateError, match="协议"):
         manifest_package_releases(bad, channel)
+
+
+def test_ab_layered_extract_and_link_handles_windows_long_paths(tmp_path: Path) -> None:
+    import shutil
+    from wechatrebot_manager.install_paths import extended_windows_path
+
+    # Create a deeply nested destination so target path exceeds Windows 260-char MAX_PATH.
+    base = tmp_path / ("deep_" + "x" * 60) / ("nest_" + "y" * 60)
+    deep_rel = (
+        "app/astrbot/data/plugins/astrbot_plugin_office_assistant/"
+        "word_renderer_js/dist/renderers/structured/"
+        + ("subdir_" + "z" * 35 + "/")
+        + "header-footer-content.js"
+    )
+    archive_info = _build_layer_zip(
+        tmp_path / "long-code.zip",
+        "code",
+        {deep_rel: b"console.log('long-path-ok');"},
+    )
+    dest = base / "versions" / ".staging-12345678"
+    assert len(str(dest / deep_rel)) > 270
+    try:
+        extended_windows_path(dest).mkdir(parents=True, exist_ok=True)
+        records = extract_verified_layer(
+            archive_info["archive"],
+            dest,
+            expected_layer="code",
+            expected_id=archive_info["id"],
+        )
+        assert len(records) == 1
+        fs_extracted = extended_windows_path(dest / deep_rel)
+        assert fs_extracted.read_bytes() == b"console.log('long-path-ok');"
+        assert sha256_file(dest / deep_rel) == records[0]["sha256"]
+    finally:
+        shutil.rmtree(extended_windows_path(base), ignore_errors=True)

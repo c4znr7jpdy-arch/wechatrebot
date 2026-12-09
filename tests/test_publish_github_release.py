@@ -1057,3 +1057,43 @@ def test_smoke_update_from_github_retries_transient_download_only(tmp_path: Path
     with pytest.raises(module.UpdateFailure):
         module.smoke_update_from_github(channel, release, tmp_path / "smoke", sleep=sleeps.append)
     assert sleeps == []
+
+
+def test_publisher_smoke_cache_seed_and_title_dedup(tmp_path: Path, monkeypatch) -> None:
+    module = _module()
+    incomplete = module.UpdateFailure("UPD-1002", "更新包下载不完整。")
+    assert module._transient_smoke_failure(incomplete) is True
+
+    smoke_root = tmp_path / "smoke"
+    src_cache = smoke_root / "cache" / "runtime-packages"
+    src_cache.mkdir(parents=True)
+    (src_cache / "pkg1.zip").write_bytes(b"runtime-pkg-1")
+    target_ab = smoke_root / "ab"
+    module._seed_smoke_runtime_cache(smoke_root, target_ab)
+    assert (target_ab / "cache" / "runtime-packages" / "pkg1.zip").read_bytes() == b"runtime-pkg-1"
+
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(b"zip")
+    created_titles: list[str] = []
+    monkeypatch.setattr(module, "release_exists", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        module,
+        "create_release",
+        lambda _repo, _tag, *, title, **_k: created_titles.append(title),
+    )
+    monkeypatch.setattr(module, "upload_assets", lambda *_a, **_k: None)
+    monkeypatch.setattr(module, "publish_release", lambda *_a, **_k: None)
+    monkeypatch.setattr(module, "_verify_release_target", lambda *_a, **_k: None)
+    monkeypatch.setattr(module, "verify_public_asset", lambda *_a, **_k: None)
+    module._publish_assets(
+        REPO,
+        "v1.0.34",
+        title="1.0.34 极速分层 A/B 更新架构过渡版",
+        notes=(),
+        version="1.0.34",
+        assets=[archive],
+        work_root=tmp_path / "work",
+        timeout=1,
+        target="commit",
+    )
+    assert created_titles == ["1.0.34 极速分层 A/B 更新架构过渡版"]

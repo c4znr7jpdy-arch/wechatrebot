@@ -9,6 +9,7 @@ import stat
 from typing import Callable, Iterable
 import zipfile
 
+from .install_paths import extended_windows_path
 from .payload import (
     PayloadError,
     _checked_target,
@@ -137,7 +138,7 @@ def extract_verified_layer(
         raise PayloadError(f"分层更新包不存在：{archive}")
     if root.is_symlink() or (hasattr(root, "is_junction") and root.is_junction()):
         raise PayloadError("分层安装目录不能是链接。")
-    root.mkdir(parents=True, exist_ok=True)
+    extended_windows_path(root).mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(archive) as bundle:
         members: dict[str, zipfile.ZipInfo] = {}
@@ -226,9 +227,10 @@ def extract_verified_layer(
         total_files = len(planned)
         for index, (relative, info, expected_sha, expected_size) in enumerate(planned, start=1):
             target = _checked_target(root, relative)
+            fs_target = extended_windows_path(target)
             with bundle.open(info) as reader:
-                actual_sha = _copy_stream_and_hash(reader, target, max_bytes=expected_size)
-            if target.stat().st_size != expected_size or actual_sha != expected_sha:
+                actual_sha = _copy_stream_and_hash(reader, fs_target, max_bytes=expected_size)
+            if fs_target.stat().st_size != expected_size or actual_sha != expected_sha:
                 raise PayloadError(f"分层文件校验失败：{relative.as_posix()}")
             extracted_records.append({
                 "path": relative.as_posix(),

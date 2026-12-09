@@ -397,7 +397,27 @@ def _write_notes(path: Path, *, title: str, notes: tuple[str, ...], version: str
 def _transient_smoke_failure(exc: Exception) -> bool:
     if isinstance(exc, UpdateFailure) and exc.definition.code == "UPD-1002":
         return exc.__cause__ is None or _transient(exc.__cause__)
+    if "更新包下载不完整" in str(exc) or "IncompleteRead" in type(exc).__name__:
+        return True
     return _transient(exc)
+
+
+def _seed_smoke_runtime_cache(source_root: Path, target_root: Path) -> None:
+    src_cache = source_root / "cache" / "runtime-packages"
+    if not src_cache.is_dir():
+        return
+    dst_cache = target_root / "cache" / "runtime-packages"
+    dst_cache.mkdir(parents=True, exist_ok=True)
+    for item in src_cache.glob("*.zip"):
+        if not item.is_file():
+            continue
+        dest = dst_cache / item.name
+        if dest.exists():
+            continue
+        try:
+            os.link(item, dest)
+        except OSError:
+            shutil.copy2(item, dest)
 
 
 def _smoke_ab_release(
@@ -419,7 +439,8 @@ def _smoke_ab_release(
         parsed_ab = parsed
         if parsed_ab.package_sha256 != release.package_sha256:
             raise ValueError("公网双协议清单的默认包摘要与候选不一致")
-    smoke_dir = smoke_root / f"ab-{time.time_ns()}"
+    smoke_dir = smoke_root / "ab"
+    _seed_smoke_runtime_cache(smoke_root, smoke_dir)
     prepared = None
     for attempt in range(attempts):
         try:
@@ -685,7 +706,14 @@ def _publish_assets(repo: str, tag: str, *, title: str, notes: tuple[str, ...], 
                 raise ValueError(f"远端同名资产 SHA-256 不同，拒绝覆盖：{path.name}")
             pending.remove(path)
     else:
-        create_release(repo, tag, title=f"{Version(version)} {title.strip()}".strip(), notes_file=notes_file,
+        ver_str = str(Version(version))
+        clean_title = title.strip()
+        release_title = (
+            clean_title
+            if clean_title == ver_str or clean_title.startswith(f"{ver_str} ")
+            else f"{ver_str} {clean_title}".strip()
+        )
+        create_release(repo, tag, title=release_title, notes_file=notes_file,
                        target=target or _git_head(), latest=latest)
     # An interrupted upload is recovered by re-reading the remote inventory, never by blindly replacing it.
     upload_assets(repo, tag, pending, clobber=False)
