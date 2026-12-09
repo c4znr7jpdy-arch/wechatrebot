@@ -172,13 +172,14 @@ def _verify_reusable_layer(
         for entry in raw_files:
             rel = _safe_relative_path(entry.get("path"))
             source = _checked_target(active_root, rel)
+            fs_source = extended_windows_path(source)
             expected_size = int(entry["size"])
             expected_sha = str(entry["sha256"]).upper()
             if (
-                not source.is_file()
-                or _is_link(source)
-                or source.stat().st_size != expected_size
-                or sha256_file(source) != expected_sha
+                not fs_source.is_file()
+                or _is_link(fs_source)
+                or fs_source.stat().st_size != expected_size
+                or sha256_file(fs_source) != expected_sha
             ):
                 return None
             verified_records.append({
@@ -192,11 +193,13 @@ def _verify_reusable_layer(
 
 
 def _link_or_copy_file(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
+    fs_source = extended_windows_path(source)
+    fs_target = extended_windows_path(target)
+    fs_target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.link(source, target)
+        os.link(fs_source, fs_target)
     except OSError:
-        shutil.copy2(source, target)
+        shutil.copy2(fs_source, fs_target)
 
 
 def _download_source(
@@ -233,7 +236,7 @@ def _install_shell_from_archive(
     shells_root = _checked_target(root, Path(SHELLS_DIR), allow_directory=True)
     shells_root.mkdir(parents=True, exist_ok=True)
     target_dir = shell_dir(root, shell_spec.shell_id)
-    staging = shells_root / f".staging-{shell_spec.shell_id}-{uuid.uuid4().hex}"
+    staging = shells_root / f".staging-{uuid.uuid4().hex[:8]}"
     staging.mkdir(parents=True, exist_ok=False)
     try:
         records = extract_verified_layer(
@@ -354,8 +357,8 @@ def _prepare_runtime_for_ab(
     if not missing:
         return None, None
 
-    runtime_working = root / "updates" / f".ab-runtime-{release.version}-{uuid.uuid4().hex}"
-    runtime_working.mkdir(parents=True, exist_ok=True)
+    runtime_working = root / "updates" / f".ab-rt-{uuid.uuid4().hex[:8]}"
+    extended_windows_path(runtime_working).mkdir(parents=True, exist_ok=True)
     try:
         runtime_staging = prepare_deployment(
             None,
@@ -430,7 +433,7 @@ def prepare_ab_update(
     versions_root = _checked_target(root, Path(VERSIONS_DIR), allow_directory=True)
     versions_root.mkdir(parents=True, exist_ok=True)
     target_version_dir = version_dir(root, slot_name)
-    staging = versions_root / f".staging-{slot_name}-{uuid.uuid4().hex}"
+    staging = versions_root / f".staging-{uuid.uuid4().hex[:8]}"
     staging.mkdir(parents=True, exist_ok=False)
     runtime_working: Path | None = None
 
@@ -613,13 +616,15 @@ def _seed_missing_default_configs(version_root: Path, install_root: Path) -> Non
     if not src_dir.is_dir() or _is_link(src_dir):
         return
     for source in sorted(src_dir.rglob("*")):
-        if not source.is_file() or _is_link(source):
+        fs_source = extended_windows_path(source)
+        if not fs_source.is_file() or _is_link(fs_source):
             continue
         rel = source.relative_to(version_root)
         target = _checked_target(install_root, rel)
-        if not target.exists() and not _is_link(target):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, target)
+        fs_target = extended_windows_path(target)
+        if not fs_target.exists() and not _is_link(fs_target):
+            fs_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(fs_source, fs_target)
 
 
 def apply_ab_update(

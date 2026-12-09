@@ -13,7 +13,12 @@ from typing import BinaryIO, Callable, Mapping
 import uuid
 import zipfile
 
-from .install_paths import INSTALL_MARKER, extended_windows_path, validate_install_path
+from .install_paths import (
+    INSTALL_MARKER,
+    WINDOWS_LEGACY_MAX_PATH_CHARS,
+    extended_windows_path,
+    validate_install_path,
+)
 from .json_io import write_json_atomic
 
 
@@ -59,7 +64,7 @@ class VerifiedPayload:
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with extended_windows_path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest().upper()
@@ -443,13 +448,25 @@ def payload_requires_runtime_stop(payload_root: str | Path) -> bool:
     return any(path.parts[0].casefold() in {"app", "runtime"} for path in paths)
 
 
+def _extended_unresolved_path(path: Path) -> Path:
+    """Return a Win32 extended path only when exceeding legacy MAX_PATH, without resolving links."""
+    if os.name != "nt" or len(str(path)) < WINDOWS_LEGACY_MAX_PATH_CHARS:
+        return path
+    raw = os.path.abspath(os.path.expanduser(str(path)))
+    if raw.startswith("\\\\?\\"):
+        return Path(raw)
+    if raw.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + raw[2:])
+    return Path("\\\\?\\" + raw)
+
+
 def _checked_target(root: Path, relative: Path, *, allow_directory: bool = False) -> Path:
     candidate = root / relative
     for component in (candidate, *candidate.parents):
         if component == root.parent:
             break
         try:
-            info = component.lstat()
+            info = _extended_unresolved_path(component).lstat()
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(info.st_mode) or getattr(info, "st_reparse_tag", 0) == getattr(
@@ -462,7 +479,7 @@ def _checked_target(root: Path, relative: Path, *, allow_directory: bool = False
     except ValueError as exc:
         raise PayloadError(f"安装目标越过根目录：{relative.as_posix()}") from exc
     try:
-        mode = target.stat().st_mode
+        mode = _extended_unresolved_path(target).stat().st_mode
     except FileNotFoundError:
         return target
     if not stat.S_ISREG(mode) and not (allow_directory and stat.S_ISDIR(mode)):
@@ -510,10 +527,11 @@ def _copy_stream_and_hash(
     reader: BinaryIO, target: Path | None, *, max_bytes: int | None = None,
 ) -> str:
     digest = hashlib.sha256()
-    if target is not None:
-        target.parent.mkdir(parents=True, exist_ok=True)
+    fs_target = extended_windows_path(target) if target is not None else None
+    if fs_target is not None:
+        fs_target.parent.mkdir(parents=True, exist_ok=True)
     copied = 0
-    with target.open("wb") if target is not None else nullcontext() as writer:
+    with fs_target.open("wb") if fs_target is not None else nullcontext() as writer:
         for chunk in iter(lambda: reader.read(1024 * 1024), b""):
             copied += len(chunk)
             if max_bytes is not None and copied > max_bytes:
@@ -526,9 +544,11 @@ def _copy_stream_and_hash(
 
 def _copy_and_hash(source: Path, target: Path) -> str:
     """Copy once while hashing the same byte stream."""
-    with source.open("rb") as reader:
-        result = _copy_stream_and_hash(reader, target)
-    shutil.copystat(source, target, follow_symlinks=False)
+    fs_source = extended_windows_path(source)
+    fs_target = extended_windows_path(target)
+    with fs_source.open("rb") as reader:
+        result = _copy_stream_and_hash(reader, fs_target)
+    shutil.copystat(fs_source, fs_target, follow_symlinks=False)
     return result
 
 

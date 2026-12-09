@@ -482,11 +482,13 @@ def cleanup_old_version_slots(
 
 
 def _link_or_copy(source: Path, destination: Path) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    fs_source = extended_windows_path(source)
+    fs_dest = extended_windows_path(destination)
+    fs_dest.parent.mkdir(parents=True, exist_ok=True)
     try:
-        os.link(source, destination)
+        os.link(fs_source, fs_dest)
     except OSError:
-        shutil.copy2(source, destination)
+        shutil.copy2(fs_source, fs_dest)
 
 
 def _iter_legacy_managed_files(root: Path) -> list[tuple[Path, str]]:
@@ -497,13 +499,13 @@ def _iter_legacy_managed_files(root: Path) -> list[tuple[Path, str]]:
             continue
         items = [candidate] if candidate.is_file() else [
             item for item in sorted(candidate.rglob("*"))
-            if item.is_file() and not _is_link(item)
+            if extended_windows_path(item).is_file() and not _is_link(extended_windows_path(item))
         ]
         for item in items:
             if "__pycache__" in item.parts or item.suffix.casefold() == ".pyc":
                 continue
             rel_posix = item.relative_to(root).as_posix()
-            layer = classify_application_path(rel_posix, size=item.stat().st_size)
+            layer = classify_application_path(rel_posix, size=extended_windows_path(item).stat().st_size)
             if layer is not None:
                 collected[rel_posix.casefold()] = (item, layer)
     return [collected[key] for key in sorted(collected)]
@@ -567,15 +569,16 @@ def migrate_legacy_to_version_slot(
             },
         )
 
-    staging = versions_root / f".staging-migrate-{target_slot}-{uuid.uuid4().hex}"
+    staging = versions_root / f".staging-m-{uuid.uuid4().hex[:8]}"
     staging.mkdir(parents=True, exist_ok=False)
     try:
         layer_files: dict[str, list[dict[str, object]]] = {name: [] for name in LAYER_NAMES}
         for source, layer in files:
             relative = source.relative_to(root)
             rel_posix = relative.as_posix()
-            size = source.stat().st_size
-            digest = sha256_file(source)
+            fs_source = extended_windows_path(source)
+            size = fs_source.stat().st_size
+            digest = sha256_file(fs_source)
             _link_or_copy(source, staging / relative)
             layer_files[layer].append({
                 "path": rel_posix,

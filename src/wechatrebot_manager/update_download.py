@@ -58,7 +58,7 @@ def download_verified(
                     if progress_callback:
                         progress_callback("download", received, size)
             if received != size:
-                raise UpdateError("更新包下载不完整。")
+                raise UpdateFailure("UPD-1002", "更新包下载不完整。")
             if digest.hexdigest().upper() != sha256:
                 raise UpdateFailure("UPD-1003", "下载文件摘要和签名清单不一致。")
             os.replace(temporary, target)
