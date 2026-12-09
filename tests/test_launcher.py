@@ -794,3 +794,94 @@ def test_force_stop_retains_service_ownership_if_process_survives(tmp_path, monk
     process.code = 0
     supervisor.force_stop()
     assert not supervisor.running
+
+
+def test_port_accepting_fast_path_on_closed_and_open_loopback_ports() -> None:
+    import socket
+    import time
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        assert launcher.port_accepting("127.0.0.1", port, timeout_seconds=3, strict=True) is True
+    finally:
+        listener.close()
+
+    started = time.perf_counter()
+    assert launcher.port_accepting("127.0.0.1", port, timeout_seconds=3, strict=True) is False
+    elapsed = time.perf_counter() - started
+    if os.name == "nt":
+        assert elapsed < 0.5, f"closed loopback port check took {elapsed:.3f}s"
+
+
+def test_force_stop_kills_all_services_before_waiting(tmp_path, monkeypatch) -> None:
+    _layout(tmp_path)
+    order: list[str] = []
+
+    class TrackingProcess(_FakeProcess):
+        def kill(self) -> None:
+            order.append(f"kill:{self.name}")
+
+        def wait(self, timeout: float | None = None) -> int:
+            order.append(f"wait:{self.name}")
+            self.code = 0
+            return 0
+
+    monkeypatch.setattr("wechatrebot_manager.launcher.port_accepting", lambda *a: False)
+    specs = build_service_specs(tmp_path)
+    names = iter(("astrbot", "new-hook-bridge"))
+    supervisor = ProcessSupervisor(
+        specs,
+        popen_factory=lambda *a, **kw: TrackingProcess(next(names), order),
+        readiness_waiter=lambda *a: True,
+    )
+    supervisor.start()
+    supervisor.force_stop()
+    assert order == [
+        "kill:new-hook-bridge",
+        "kill:astrbot",
+        "wait:new-hook-bridge",
+        "wait:astrbot",
+    ]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process tree termination test")
+def test_terminate_windows_process_kills_parent_and_child_tree(tmp_path: Path) -> None:
+    import sys
+    import time
+
+    child_pid_file = tmp_path / "child.pid"
+    script = (
+        "import pathlib, subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"pathlib.Path({str(child_pid_file)!r}).write_text(str(p.pid), encoding='utf-8')\n"
+        "time.sleep(60)\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        deadline = time.monotonic() + 10.0
+        while not child_pid_file.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert child_pid_file.is_file()
+        child_pid = int(child_pid_file.read_text(encoding="utf-8").strip())
+        parent_identity = launcher.process_identity(parent.pid)
+        child_identity = launcher.process_identity(child_pid)
+        assert parent_identity is not None and child_identity is not None
+
+        started = time.perf_counter()
+        assert uninstaller._terminate_windows_process(
+            parent.pid, expected_creation_time=parent_identity.creation_time
+        ) is True
+        elapsed = time.perf_counter() - started
+        assert elapsed < 3.0
+        assert parent.wait(timeout=3) is not None
+        assert launcher.process_identity(child_pid) != child_identity
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait(timeout=3)
+        if child_pid_file.is_file():
+            cid = int(child_pid_file.read_text(encoding="utf-8").strip())
+            uninstaller._terminate_windows_process(cid)

@@ -452,6 +452,140 @@ def _process_module_paths(pid: int, *, strict: bool = False) -> tuple[Path, ...]
     return tuple(values)
 
 
+def _process_creation_time(handle) -> int | None:
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (
+            ctypes.POINTER(wintypes.FILETIME),
+        ) * 4
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if not kernel32.GetProcessTimes(
+            handle, ctypes.byref(created), ctypes.byref(exited),
+            ctypes.byref(kernel), ctypes.byref(user),
+        ):
+            return None
+        return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+    except (OSError, AttributeError):
+        return None
+
+
+def _iter_descendant_process_ids(
+    root_pid: int, *, min_creation_time: int | None = None,
+) -> tuple[int, ...]:
+    """Snapshot direct and nested child PIDs of root_pid on Windows."""
+    if os.name != "nt" or root_pid <= 0:
+        return ()
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = (
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        )
+
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W))
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        invalid_handle = ctypes.c_void_p(-1).value
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x00000002, 0)
+        if not snapshot or snapshot == invalid_handle:
+            return ()
+        children_by_parent: dict[int, list[int]] = {}
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        try:
+            if kernel32.Process32FirstW(snapshot, ctypes.byref(entry)):
+                while True:
+                    pid = int(entry.th32ProcessID)
+                    ppid = int(entry.th32ParentProcessID)
+                    if pid > 0 and pid != os.getpid():
+                        children_by_parent.setdefault(ppid, []).append(pid)
+                    if not kernel32.Process32NextW(snapshot, ctypes.byref(entry)):
+                        break
+        finally:
+            kernel32.CloseHandle(snapshot)
+    except (OSError, AttributeError):
+        return ()
+
+    descendants: list[int] = []
+    seen = {root_pid, 0, os.getpid()}
+    queue = list(children_by_parent.get(root_pid, ()))
+    while queue:
+        child = queue.pop(0)
+        if child in seen:
+            continue
+        seen.add(child)
+        descendants.append(child)
+        queue.extend(children_by_parent.get(child, ()))
+    return tuple(descendants)
+
+
+def _terminate_process_descendants(
+    root_pid: int, *, min_creation_time: int | None = None,
+) -> None:
+    """Force-terminate verified descendants spawned at or after min_creation_time."""
+    if os.name != "nt" or root_pid <= 0:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    descendants = _iter_descendant_process_ids(root_pid, min_creation_time=min_creation_time)
+    if not descendants:
+        return
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        kernel32.TerminateProcess.restype = wintypes.BOOL
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.WaitForSingleObject.restype = wintypes.DWORD
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        rights = 0x0001 | 0x00100000 | 0x1000
+        handles = []
+        for child_pid in descendants:
+            handle = kernel32.OpenProcess(rights, False, child_pid)
+            if not handle:
+                continue
+            if min_creation_time is not None:
+                child_created = _process_creation_time(handle)
+                if child_created is None or child_created < min_creation_time:
+                    kernel32.CloseHandle(handle)
+                    continue
+            if kernel32.TerminateProcess(handle, 0):
+                handles.append(handle)
+            else:
+                kernel32.CloseHandle(handle)
+        for handle in handles:
+            try:
+                kernel32.WaitForSingleObject(handle, 2_000)
+            finally:
+                kernel32.CloseHandle(handle)
+    except (OSError, AttributeError):
+        return
+
+
 def _terminate_windows_process(pid: int, *, expected_creation_time: int | None = None) -> bool:
     if os.name != "nt" or pid <= 0 or pid == os.getpid():
         return False
@@ -467,30 +601,43 @@ def _terminate_windows_process(pid: int, *, expected_creation_time: int | None =
     kernel32.WaitForSingleObject.restype = wintypes.DWORD
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
     kernel32.CloseHandle.restype = wintypes.BOOL
-    rights = 0x0001 | 0x00100000
-    if expected_creation_time is not None:
-        rights |= 0x1000  # PROCESS_QUERY_LIMITED_INFORMATION
+    rights = 0x0001 | 0x00100000 | 0x1000  # TERMINATE | SYNCHRONIZE | QUERY_LIMITED_INFORMATION
     handle = kernel32.OpenProcess(rights, False, pid)
+    if not handle and expected_creation_time is None:
+        handle = kernel32.OpenProcess(0x0001 | 0x00100000, False, pid)
     if not handle:
         return False
     try:
+        actual = _process_creation_time(handle)
         if expected_creation_time is not None:
-            kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (
-                ctypes.POINTER(wintypes.FILETIME),
-            ) * 4
-            kernel32.GetProcessTimes.restype = wintypes.BOOL
-            created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
-            if not kernel32.GetProcessTimes(
-                handle, ctypes.byref(created), ctypes.byref(exited),
-                ctypes.byref(kernel), ctypes.byref(user),
-            ):
+            if actual is None or actual != expected_creation_time:
                 return False
-            actual = (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
-            if actual != expected_creation_time:
-                return False
+        descendants = _iter_descendant_process_ids(pid, min_creation_time=actual)
         if not kernel32.TerminateProcess(handle, 0):
             return False
-        return kernel32.WaitForSingleObject(handle, 10_000) == 0
+        child_handles = []
+        for child_pid in descendants:
+            child_handle = kernel32.OpenProcess(rights, False, child_pid)
+            if not child_handle:
+                continue
+            if actual is not None:
+                child_created = _process_creation_time(child_handle)
+                if child_created is None or child_created < actual:
+                    kernel32.CloseHandle(child_handle)
+                    continue
+            if kernel32.TerminateProcess(child_handle, 0):
+                child_handles.append(child_handle)
+            else:
+                kernel32.CloseHandle(child_handle)
+        try:
+            exited = kernel32.WaitForSingleObject(handle, 10_000) == 0
+        finally:
+            for child_handle in child_handles:
+                try:
+                    kernel32.WaitForSingleObject(child_handle, 2_000)
+                finally:
+                    kernel32.CloseHandle(child_handle)
+        return exited
     finally:
         kernel32.CloseHandle(handle)
 
