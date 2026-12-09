@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -215,9 +216,73 @@ class AdoptedProcess:
         raise OSError("已接管进程不支持安全发送控制台信号。")
 
 
+_DEFAULT_CREATE_CONNECTION = socket.create_connection
+
+
+def _ipv4_loopback_listener_exists(port: int) -> bool | None:
+    """Query Windows tcpip.sys IPv4 listener table in sub-millisecond time.
+
+    Avoids Windows' ~2s loopback SYN retransmission delay on closed ports while
+    returning None on any query failure so callers fall back to TCP connect.
+    """
+    if os.name != "nt" or not (0 < port <= 65535):
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        iphlpapi = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        get_tcp_table = iphlpapi.GetExtendedTcpTable
+        get_tcp_table.argtypes = (
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.ULONG),
+            wintypes.BOOL,
+            wintypes.ULONG,
+            ctypes.c_int,
+            wintypes.ULONG,
+        )
+        get_tcp_table.restype = wintypes.DWORD
+        size = wintypes.ULONG(4096)
+        target_port = socket.htons(port)
+        for _ in range(4):
+            buf = ctypes.create_string_buffer(size.value)
+            rc = get_tcp_table(buf, ctypes.byref(size), False, 2, 0, 0)
+            if rc == 122:  # ERROR_INSUFFICIENT_BUFFER
+                continue
+            if rc != 0:
+                return None
+            raw = buf.raw
+            if len(raw) < 4:
+                return None
+            count = struct.unpack_from("<I", raw, 0)[0]
+            if len(raw) < 4 + count * 20:
+                return None
+            offset = 4
+            for _ in range(count):
+                state, local_addr, local_port = struct.unpack_from("<III", raw, offset)
+                offset += 20
+                if (
+                    state == 2  # MIB_TCP_STATE_LISTEN
+                    and (local_port & 0xFFFF) == target_port
+                    and local_addr in (0, 0x0100007F)  # 0.0.0.0 or 127.0.0.1
+                ):
+                    return True
+            return False
+    except OSError:
+        return None
+    return None
+
+
 def port_accepting(
     host: str, port: int, timeout_seconds: float = 0.3, *, strict: bool = False,
 ) -> bool:
+    if (
+        os.name == "nt"
+        and host == "127.0.0.1"
+        and socket.create_connection is _DEFAULT_CREATE_CONNECTION
+        and _ipv4_loopback_listener_exists(port) is False
+    ):
+        return False
     try:
         with socket.create_connection((host, port), timeout=timeout_seconds):
             return True
@@ -866,20 +931,35 @@ class ProcessSupervisor:
             self._clear_state()
 
     def force_stop(self) -> None:
-        """Terminate every managed service immediately, without a grace period."""
-        remaining: list[RunningService] = []
+        """Terminate every managed service and its child processes immediately."""
+        from .uninstaller import _terminate_process_descendants
+
+        targets: list[RunningService] = []
         for running in reversed(self.running):
             process = running.process
             if process.poll() is None:
+                pid = getattr(process, "pid", None)
+                if os.name == "nt" and isinstance(pid, int) and not isinstance(process, AdoptedProcess):
+                    identity = process_identity(pid)
+                    _terminate_process_descendants(
+                        pid,
+                        min_creation_time=identity.creation_time if identity else None,
+                    )
                 try:
                     process.kill()
                 except Exception:
                     pass
+                targets.append(running)
+        for running in targets:
+            process = running.process
+            if process.poll() is None:
                 try:
                     process.wait(timeout=5)
                 except Exception:
                     pass
-            if process.poll() is None:
+        remaining: list[RunningService] = []
+        for running in reversed(self.running):
+            if running.process.poll() is None:
                 remaining.append(running)
             else:
                 running.log_handle.close()

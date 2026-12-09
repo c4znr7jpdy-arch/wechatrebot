@@ -464,7 +464,6 @@ def test_ab_update_prepare_incremental_reuse_and_apply_flow(monkeypatch, tmp_pat
     assert (prep_35.version_root / "app/bridge/vendor/hook/libGLESv1-c2c-video-v2.dll").read_bytes() == b"hook-dll"
 
     launches: list[tuple[list[str], dict[str, str]]] = []
-    monkeypatch.setattr("wechatrebot_manager.ab_update.refresh_windows_shortcuts", lambda *a, **k: True)
     monkeypatch.setattr(
         "wechatrebot_manager.ab_update.subprocess.Popen",
         lambda argv, **kw: launches.append((list(argv), dict(kw["env"]))) or SimpleNamespace(poll=lambda: None),

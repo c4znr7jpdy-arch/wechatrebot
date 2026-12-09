@@ -24,7 +24,7 @@
     "astrbot_plugin_angel_heart 2.2.2",
     "astrbot_plugin_livingmemory 2.6.1",
     "astrbot_plugin_self_learning 3.4.5",
-    "astrbot_plugin_bittorrent 1.3.0 # 鎻掍欢鐗堟湰鍙枫€傛牸寮忥細v1.1.1 鎴栬€?v1.1",
+    "astrbot_plugin_bittorrent 1.3.0 # 插件版本号。格式：v1.1.1 或者 v1.1",
     "astrbot_plugin_twitter 1.12.0",
     "astrbot_plugin_proactive_chat 1.2.4",
     "astrbot_plugin_self_iterative_core 1.1.1"
@@ -37,7 +37,7 @@
   "artifacts": {
     "sbom": {
       "path": "release/sbom.cdx.json",
-      "sha256": "11983092B3A5A0C7D25BDCEB69098CD753B20DD8B6870E8366BDD942C9DDAE00"
+      "sha256": "DFD6A39ACCC1C0C143CA2AB4C245E8A4C1A9075B6843217BE46B5F4E60837D1B"
     },
     "notices": {
       "path": "legal/THIRD-PARTY-NOTICES.md",

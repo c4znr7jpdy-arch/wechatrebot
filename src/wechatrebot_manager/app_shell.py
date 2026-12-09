@@ -563,7 +563,11 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
 
     def _status_data(self, view=None) -> dict:
         if view is None:
-            view = self._lifecycle.refresh()
+            view = (
+                self._lifecycle.view()
+                if getattr(self, "_update_installing", False)
+                else self._lifecycle.refresh()
+            )
         resume_ready = getattr(self._lifecycle, "pending_start_ready", None)
         if callable(resume_ready) and resume_ready():
             self._queue_robot_action("resume_pending_start", "正在继续启动机器人。", "13001")
@@ -1128,18 +1132,25 @@ def run_application(install_root: str | Path, *, development: bool = False) -> i
 
         brand = load_robot_settings(install_root).profile
         if not development:
-            try:
-                ensure_launcher_executable(install_root)
-                provision_uninstaller(
-                    install_root,
-                    display_name=brand.display_name,
-                )
-                refresh_windows_shortcuts(
-                    install_root,
-                    description=f"启动{brand.display_name}",
-                )
-            except (OSError, RuntimeError, ValueError):
-                pass
+            def _provision_entries_background() -> None:
+                try:
+                    ensure_launcher_executable(install_root)
+                    provision_uninstaller(
+                        install_root,
+                        display_name=brand.display_name,
+                    )
+                    refresh_windows_shortcuts(
+                        install_root,
+                        description=f"启动{brand.display_name}",
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+            threading.Thread(
+                target=_provision_entries_background,
+                daemon=True,
+                name="wechatrebot-provision-entries",
+            ).start()
             try:
                 from .version_slots import migrate_legacy_to_version_slot, read_current_slot
 

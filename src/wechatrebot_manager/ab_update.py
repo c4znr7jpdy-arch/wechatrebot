@@ -32,7 +32,6 @@ from .runtime_manifest import (
     environment_receipt_matches,
     load_environment,
 )
-from .shortcuts import refresh_windows_shortcuts
 from .update_download import download_verified
 from .update_errors import UpdateFailure
 from .update_logger import UpdateLogger
@@ -721,13 +720,6 @@ def apply_ab_update(
             close_fds=True,
             creationflags=flags,
         )
-        try:
-            from .customer_config import load_robot_settings
-
-            display_name = load_robot_settings(root).profile.display_name
-            refresh_windows_shortcuts(root, description=f"启动{display_name}")
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            pass
 
     return AppliedABUpdate(
         update_id=update_id,
