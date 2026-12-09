@@ -46,7 +46,8 @@ def validate_deployment_path(relative: Path, *, kind: str, removing: bool = Fals
 def package_installed(package: RuntimePackage, root: Path) -> bool:
     for item in package.files:
         path = _checked_target(root, Path(item.path))
-        if not path.is_file() or path.stat().st_size != item.size or sha256_file(path) != item.sha256:
+        fs_path = extended_windows_path(path)
+        if not fs_path.is_file() or fs_path.stat().st_size != item.size or sha256_file(fs_path) != item.sha256:
             return False
     return True
 
@@ -192,15 +193,22 @@ def prepare_deployment(payload_root: Path | None, root: Path, working: Path,
     write_json_atomic(staging / PAYLOAD_MANIFEST, manifest)
     verify_deployment_environment(staging, root, channel,
                                   verified_payload=VerifiedPayload(staging, manifest, tuple(staged_files)),
-                                  check_installed=False)
+                                  check_installed=False,
+                                  environment_root=environment_root)
     return staging
 
 
 def verify_deployment_environment(staging: Path, root: Path, channel: UpdateChannel, *,
                                   verified_payload: VerifiedPayload | None = None,
-                                  check_installed: bool = True) -> None:
+                                  check_installed: bool = True,
+                                  environment_root: Path | None = None) -> None:
     """Bind the staged and reused inventories to the signed environment."""
-    environment = load_environment(staging if (staging / ENVIRONMENT_MANIFEST).exists() else root, channel)
+    env_source = (
+        staging
+        if (staging / ENVIRONMENT_MANIFEST).exists()
+        else (environment_root or root)
+    )
+    environment = load_environment(env_source, channel)
     if environment is None:
         raise UpdateError("安装事务缺少签名环境清单。")
     verified = verified_payload or verify_payload(staging)
@@ -210,11 +218,13 @@ def verify_deployment_environment(staging: Path, root: Path, channel: UpdateChan
     for item in environment.files:
         staged = staged_files.get(item.path.casefold())
         if staged is not None:
-            if staged.sha256 != item.sha256 or staged.source_path.stat().st_size != item.size:
+            fs_staged = extended_windows_path(staged.source_path)
+            if staged.sha256 != item.sha256 or fs_staged.stat().st_size != item.size:
                 raise UpdateError(f"运行环境文件在准备后改变：{item.path}")
         elif check_installed:
             source = _checked_target(root, Path(item.path))
-            if not source.is_file() or source.stat().st_size != item.size or sha256_file(source) != item.sha256:
+            fs_source = extended_windows_path(source)
+            if not fs_source.is_file() or fs_source.stat().st_size != item.size or sha256_file(fs_source) != item.sha256:
                 raise UpdateError(f"运行环境文件在准备后改变：{item.path}")
     expected = {item.path.casefold() for item in environment.files}
     expected_reuse = {item.path.casefold(): item.sha256 for item in environment.files if item.path.casefold() not in staged_files}

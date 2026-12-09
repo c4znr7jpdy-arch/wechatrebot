@@ -615,3 +615,90 @@ def test_ab_layered_extract_and_link_handles_windows_long_paths(tmp_path: Path) 
         assert sha256_file(dest / deep_rel) == records[0]["sha256"]
     finally:
         shutil.rmtree(extended_windows_path(base), ignore_errors=True)
+
+
+def test_ab_prepare_and_apply_installs_missing_runtime_on_fresh_root(monkeypatch, tmp_path: Path) -> None:
+    """Fresh or upgraded A/B roots without top-level legal/runtime-environment.json must stage runtime cleanly."""
+    channel, private = _channel_and_key()
+    rt_files = {
+        "runtime/python/python.exe": b"MZ-python-313",
+        "runtime/ffmpeg/bin/ffmpeg.exe": b"MZ-ffmpeg",
+        "runtime/ffmpeg/bin/ffprobe.exe": b"MZ-ffprobe",
+    }
+    pkg_zip = tmp_path / "rt-pkg.zip"
+    manifest_files = []
+    runtime_entries = []
+    with zipfile.ZipFile(pkg_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel, content in sorted(rt_files.items()):
+            digest = hashlib.sha256(content).hexdigest().upper()
+            zf.writestr(f"payload/{rel}", content)
+            manifest_files.append({"path": rel, "sha256": digest})
+            runtime_entries.append(RuntimeFile(rel, digest, len(content)))
+        zf.writestr(
+            "payload/release-manifest.json",
+            manifest_raw := json.dumps(
+                {"schema_version": 1, "status": "ready", "files": manifest_files}
+            ).encode("utf-8"),
+        )
+    pkg_bytes = pkg_zip.read_bytes()
+    pkg_sha = hashlib.sha256(pkg_bytes).hexdigest().upper()
+    pkg_url = "https://updates.example.test/runtime-real-pkg.zip"
+    rt_tuple = tuple(runtime_entries)
+    pkg_id = runtime_content_id(rt_tuple)
+    env_id = calc_environment_id("cp313", rt_tuple)
+    env_doc = _sign(
+        {
+            "schema_version": 1,
+            "product": "wechatrebot-runtime",
+            "platform": "windows-x64",
+            "channel": channel.channel,
+            "python_abi": "cp313",
+            "id": env_id,
+            "packages": [
+                {
+                    "id": pkg_id,
+                    "package": {
+                        "url": pkg_url,
+                        "format": "zip",
+                        "size": len(pkg_bytes),
+                        "sha256": pkg_sha,
+                        "uncompressed_size": sum(len(v) for v in rt_files.values()) + len(manifest_raw),
+                    },
+                    "files": [item.as_dict() for item in rt_tuple],
+                }
+            ],
+        },
+        channel,
+        private,
+    )
+    env_raw = json.dumps(env_doc).encode("utf-8")
+    env_bundle = (env_raw, hashlib.sha256(env_raw).hexdigest().upper(), env_id)
+
+    manifest, blobs = _make_ab_release_bundle(
+        tmp_path,
+        channel,
+        private,
+        version="1.0.34",
+        env_bundle=env_bundle,
+    )
+    blobs[pkg_url] = pkg_bytes
+
+    def fake_download(url, target, *, size, sha256, channel, progress_callback=None, mirrors=()):
+        data = blobs[url]
+        assert len(data) == size
+        assert hashlib.sha256(data).hexdigest().upper() == sha256
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    monkeypatch.setattr("wechatrebot_manager.ab_update.download_verified", fake_download)
+    monkeypatch.setattr("wechatrebot_manager.runtime_deployment.download_verified", fake_download)
+
+    fresh_root = tmp_path / "fresh-ab-root"
+    parsed = parse_update_manifest(manifest, channel, current_version="0.0.0")
+    assert parsed is not None
+    prepared = prepare_ab_update(parsed, channel, fresh_root)
+    assert prepared.runtime_staging is not None
+    applied = apply_ab_update(prepared, fresh_root, current_version="0.0.0", launch=False)
+    assert (fresh_root / "runtime/python/python.exe").read_bytes() == b"MZ-python-313"
+    assert (fresh_root / ENVIRONMENT_RECEIPT).is_file()
+    assert applied.shell_executable.is_file()
