@@ -73,7 +73,11 @@ class GroupDirectoryService:
         except (OSError, ValueError, AttributeError):
             raise GroupDirectoryError("微信连接设置无法读取，请检查安装或重新选择微信。") from None
         health = probe_bridge_health(port=port)
-        if not getattr(health, "status_available", True) and not health.wechat_identity:
+        if (
+            not getattr(health, "status_available", True)
+            or getattr(health, "hook_ready", None) is False
+        ) and not health.wechat_identity:
+            # A transient HOOK probe failure is not a confirmed logout.
             raise GroupDirectoryUnavailable("微信账号状态暂时不可用，请稍后重试。")
         account = health.wechat_identity if health.wechat_logged_in else ""
         if not account:
@@ -110,7 +114,11 @@ class GroupDirectoryService:
 
     def _verify_current_account(self, port: int, account: str, *, state_locked: bool) -> None:
         after = probe_bridge_health(port=port)
-        if not getattr(after, "status_available", True) and not after.wechat_identity:
+        if (
+            not getattr(after, "status_available", True)
+            or getattr(after, "hook_ready", None) is False
+        ) and not after.wechat_identity:
+            # A transient HOOK probe failure is not a confirmed logout.
             raise GroupDirectoryUnavailable("微信账号状态暂时不可用，请稍后重试。")
         if not after.wechat_logged_in or after.wechat_identity != account:
             self._clear_current_account(account, state_locked=state_locked)
