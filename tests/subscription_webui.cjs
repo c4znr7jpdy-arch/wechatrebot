@@ -226,10 +226,14 @@ async function validSubscriptionStaysActiveWhenStoppedOrDisconnected() {
   await running.ui.initialize();
   assert.match(running.element('#licenseStateMessage').textContent, /可继续运行.*停止机器人或重启电脑后.*联网/);
   assert.doesNotMatch(running.element('#licenseStateMessage').textContent, /可照常启动/);
-  const expiring = harness({state: 'ready', authorized: true, plan: 'trial', remaining_seconds: 1800});
+  const expiring = harness({state: 'ready', authorized: true, license_id: 'trial', plan: 'trial', remaining_seconds: 1800});
   await expiring.ui.initialize();
   assert.match(expiring.element('#homeLicenseTitle').textContent, /免费试用即将结束/);
   assert.match(expiring.element('#homeLicenseMessage').textContent, /30 分/);
+  await expiring.ui.onNavigate('subscription');
+  assert.equal(expiring.toasts.filter(item => item.message.includes('免费试用还剩')).length, 1);
+  assert.equal(expiring.element('#licenseOptionsTitle').textContent, '转为付费订阅');
+  assert.equal(expiring.element('#licenseRebindRefresh').hidden, true);
 }
 
 async function revokedSubscriptionCanConfirmNewPaidActivationWithoutStarting() {

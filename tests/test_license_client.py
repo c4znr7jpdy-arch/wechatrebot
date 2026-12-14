@@ -509,11 +509,14 @@ def test_network_failure_keeps_valid_lease_but_never_extends_offline_window(setu
         client.refresh()
     assert "server-key" not in str(error.value)
     assert client.snapshot("wxid_customer")["can_run"]
+    assert client.snapshot("wxid_customer")["can_restart_offline"]
     # An already-running session keeps running offline past 24h until valid_until.
     clock.advance(86400)
     clock.advance(86400)
     still_running = client.snapshot("wxid_customer")
     assert still_running["state"] == "running" and still_running["can_run"]
+    assert not still_running["can_restart_offline"]
+    assert "停止后须联网验证" in still_running["message"]
     assert still_running["remaining_seconds"] > 0
     service.offline = False
     refreshed = client.refresh()

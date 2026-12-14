@@ -81,6 +81,44 @@ def test_preview_free_trial_connects_and_activates_without_start(browser, manage
         page.close()
 
 
+def test_free_model_loading_empty_error_and_retry_preserve_existing_settings(browser, manager_url):
+    page = browser.new_page(viewport={"width": 980, "height": 740})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    try:
+        page.goto(manager_url + "&demo=subscription&license=trial-active")
+        page.locator("#licenseModels").click()
+        button = page.locator("#addFreeModel")
+        expect(button).to_be_enabled()
+        page.evaluate("""() => {
+          const api = window.pywebview.api;
+          const original = api.get_free_models;
+          window.catalogRequests = 0;
+          api.get_free_models = async () => {
+            window.catalogRequests++;
+            if (catalogRequests === 1) return new Promise(resolve => { window.returnCatalog = resolve });
+            if (catalogRequests === 2) return {ok:false, error:{code:'LIC-models_unavailable',message:'免费模型列表暂时不可用'}};
+            return original();
+          };
+        }""")
+        button.click()
+        expect(button).to_be_disabled()
+        expect(button).to_have_text("读取免费模型…")
+        page.evaluate("() => window.returnCatalog({ok:true, data:{items:[]}})")
+        expect(page.locator("#toastRegion")).to_contain_text("暂无免费模型")
+        button.click()
+        expect(page.locator("#toastRegion")).to_contain_text("免费模型列表暂时不可用")
+        button.click()
+        expect(page.locator("#modalTitle")).to_have_text("添加免费模型")
+        page.locator("#modalCancel").click()
+        expect(button).to_be_enabled()
+        assert page.evaluate("window.catalogRequests") == 3
+        expect(page.locator('[data-provider-card^="free/"]')).to_have_count(0)
+        assert not errors, errors
+    finally:
+        page.close()
+
+
 def test_renewal_refreshes_both_balances_including_same_plan_and_replay(browser, manager_url):
     page = browser.new_page(viewport={"width": 1080, "height": 750})
     try:
