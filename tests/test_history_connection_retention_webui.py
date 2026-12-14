@@ -299,11 +299,12 @@ def test_late_older_page_denial_after_same_account_recovery_keeps_reading_window
       historyTest.hold = 'get_messages';
       historyTest.lateDenied = true;
       const list = document.querySelector('#messageList');
+      // Changing scrollTop already queues a native scroll. A synthetic event can
+      // leave the native one to start a second read after account recovery.
       list.scrollTop = 0;
       historyTest.retained.messageScroll = list.scrollTop;
-      list.dispatchEvent(new Event('scroll'));
     }""")
-    page.wait_for_function("typeof historyTest.finishRead === 'function'")
+    expect(page.locator("#messageList")).to_have_attribute("aria-busy", "true")
     assert page.evaluate("historyTest.calls.at(-1).args[1].before.id") == 61
     page.evaluate("historyTestStatus('unknown')")
     page.evaluate("historyTestStatus('online')")
@@ -313,6 +314,8 @@ def test_late_older_page_denial_after_same_account_recovery_keeps_reading_window
       await historyTestSettled();
     }""")
     expect(page.locator("#olderMessagesStatus")).to_be_hidden()
+    assert page.evaluate("""historyTest.calls.filter(call =>
+      call.name === 'get_messages' && call.args[1]?.before?.id === 61).length""") == 1
     assert_retained_history(page)
     expect(page.locator("#messageList article")).to_have_count(60)
 
