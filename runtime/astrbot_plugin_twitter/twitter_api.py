@@ -75,6 +75,7 @@ class TwitterAPI:
     ):
         self.proxy = proxy
         self.nitter_url = nitter_url
+        self.nitter_check_error = ""
         self.image_quality = image_quality if image_quality in IMAGE_QUALITY_OPTIONS else "orig"
         provider = str(provider or DATA_PROVIDER_NITTER).strip().lower()
         self.provider = (
@@ -379,21 +380,29 @@ class TwitterAPI:
         if self.provider != DATA_PROVIDER_NITTER:
             return None
 
+        self.nitter_check_error = ""
+        failures = []
         client = await self._get_client()
         for url in website_list:
             try:
                 test_url = f"{url}/elonmusk"
                 resp = await client.get(test_url, timeout=15.0)
                 if resp.status_code == 200:
-                    logger.info(f"Nitter 镜像站可用: {url}")
+                    logger.info("Nitter 镜像站可用")
                     self.nitter_url = url
                     self.provider_ready = True
                     return url
-                logger.debug(f"Nitter 镜像站不可用: {url}, 状态码: {resp.status_code}")
-            except Exception as e:
-                logger.debug(f"Nitter 镜像站检测异常: {url}, 错误: {e}")
-                continue
-        logger.warning("所有 Nitter 镜像站均不可用")
+                failures.append(f"HTTP {resp.status_code}")
+            except httpx.ConnectTimeout:
+                failures.append("连接超时")
+            except httpx.TimeoutException:
+                failures.append("请求超时")
+            except Exception as exc:
+                # 异常正文可能包含代理凭据或私有镜像地址。
+                failures.append(type(exc).__name__)
+        self.nitter_check_error = "、".join(failures) or "未配置镜像站"
+        logger.debug(f"Nitter 镜像站检查失败（{self.nitter_check_error}）")
+        self.nitter_url = ""
         self.provider_ready = False
         return None
 

@@ -525,6 +525,15 @@
       "retryable": false,
       "level": "info"
     },
+    "17007": {
+      "title": "推特推送数据源暂不可用",
+      "message": "Nitter 检查失败，插件会自动重试。未使用推特功能可忽略。需要使用时，请在“功能中心 → 推特推送”核对数据源和代理，点击“保存并检查”。",
+      "solutions": [
+        "检查 Nitter 镜像地址和网络代理，或选择可用的 FxTwitter API。"
+      ],
+      "retryable": true,
+      "level": "warning"
+    },
     "18001": {
       "title": "定时任务配置无效",
       "message": "请检查任务时间、时区、目标和动作参数。",

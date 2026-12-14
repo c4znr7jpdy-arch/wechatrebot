@@ -396,7 +396,7 @@ class TweetDeliveryService:
         delivery_failed = False
         retweet_dedup_dirty = False
         for umo, sub_config in subscribers.items():
-            if not sub_config.get("status", True):
+            if not SubscriptionService.is_enabled(sub_config):
                 continue
 
             is_r18 = tweet_info.get("is_r18", False)
@@ -606,9 +606,7 @@ class TweetDeliveryService:
                         else {}
                     )
                     sub_config = subscribers.get(umo)
-                    if isinstance(sub_config, dict) and sub_config.get(
-                        "status", True
-                    ):
+                    if SubscriptionService.is_enabled(sub_config):
                         cached_tweet.sub_config = sub_config
                         valid_tweets.append(cached_tweet)
                     elif sub_config is not None:

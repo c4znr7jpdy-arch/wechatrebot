@@ -48,6 +48,11 @@ def sanitize_log_text(text: str) -> str:
     text = strip_log_ansi(text)
     text = re.sub(r"(?im)(\b(?:Authorization|Cookie|Set-Cookie)\s*:\s*)[^\r\n]*", r"\1***", text)
     text = re.sub(r"(?im)(\[[^\]\n]*event_bus:\d+\]\s*:?).*", r"\1 <聊天内容已脱敏>", text)
+    # Capture diagnostics end with identifiers and a repr preview that may contain commas and quotes.
+    text = re.sub(
+        r"(?i)(\[消息采集\][^\r\n]*?)\b(?:group|sender|preview)[ \t]*=[^\r\n]*",
+        r"\1<聊天标识和内容已脱敏>", text,
+    )
     text = re.sub(r"(?im)(?:Tool `[^`]+` Result:|completion:|genai result:|保存打断消息:|语音转文本[^:\n]*结果:|已合并消息，提示:).*", "<消息或工具正文已脱敏>", text)
     # Nested payload arrays/objects cannot be safely redacted using a scalar
     # value regex. Remove their remainder within this bounded log block.

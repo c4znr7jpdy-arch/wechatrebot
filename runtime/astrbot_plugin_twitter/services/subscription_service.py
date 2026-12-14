@@ -54,6 +54,19 @@ class SubscriptionService:
         """保存全部订阅数据。"""
         await self._put_kv_data(KV_SUBS_KEY, data)
 
+    @staticmethod
+    def is_enabled(subscriber: object) -> bool:
+        """旧订阅缺少 status 时按已开启处理。"""
+        return isinstance(subscriber, dict) and bool(subscriber.get("status", True))
+
+    async def has_active_subscriptions(self) -> bool:
+        """检查是否有会话需要接收推送。"""
+        for author in (await self.get_all()).values():
+            subscribers = author.get("subscribers") if isinstance(author, dict) else None
+            if isinstance(subscribers, dict) and any(map(self.is_enabled, subscribers.values())):
+                return True
+        return False
+
     async def get_snapshot(self) -> dict:
         """获取不会被并发写入影响的订阅快照。"""
         async with self._lock:

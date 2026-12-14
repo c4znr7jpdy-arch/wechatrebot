@@ -78,7 +78,9 @@ class NetworkSettings:
                        else p.twitter_api.check_website_available(p.website_list))
             ready = bool(await asyncio.wait_for(request, timeout=self.timeout))
             if not ready:
-                self.error = "数据源检查失败，请检查代理出口或数据源地址"
+                reason = p.twitter_api.nitter_check_error if p.data_provider == "nitter" else ""
+                detail = f"（{reason}）" if reason else ""
+                self.error = f"数据源检查失败{detail}，请检查代理出口或数据源地址"
             p._provider_ready = ready
             return ready
         except TimeoutError:
