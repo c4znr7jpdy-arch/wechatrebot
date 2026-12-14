@@ -94,7 +94,7 @@ def create_app(
             if action == "redeem":
                 record = await asyncio.to_thread(store.redeem, device, value["public_key"], body, now)
             elif action == "trial-claim":
-                # Pre-1.0.37 managers reject longer claims after the server has already committed.
+                # Managers without a duration declaration reject claims over one hour after commit.
                 legacy = "trial_seconds" not in body
                 if not legacy:
                     seconds = body.pop("trial_seconds")
