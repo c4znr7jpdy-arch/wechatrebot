@@ -159,13 +159,14 @@ def environment_receipt_matches(expected_id: str, root: Path) -> bool:
 
 
 def load_environment(root: Path, channel: UpdateChannel) -> RuntimeEnvironment | None:
-    path = _checked_target(root, ENVIRONMENT_MANIFEST)
-    if not path.exists():
-        from .version_slots import active_version_root
+    from .version_slots import active_version_root
 
-        version_root = active_version_root(root)
-        if version_root != root:
-            path = _checked_target(version_root, ENVIRONMENT_MANIFEST)
+    # Migration leaves the legacy manifest in place. Only a slot without
+    # its own manifest may fall back to that older layout.
+    version_root = active_version_root(root)
+    path = _checked_target(version_root, ENVIRONMENT_MANIFEST)
+    if version_root != root and not path.exists():
+        path = _checked_target(root, ENVIRONMENT_MANIFEST)
     if not path.exists():
         return None  # Existing releases keep their original startup/update behavior.
     if path.stat().st_size > MAX_ENVIRONMENT_MANIFEST:

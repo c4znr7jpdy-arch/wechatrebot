@@ -1,18 +1,12 @@
 """Reuse completed environment installations; verify files only during installation."""
 from __future__ import annotations
 
-import json
-from pathlib import Path
 import threading
 
-from .payload import _checked_target
-from .runtime_install import ENVIRONMENT_JOURNAL, install_environment
-from .runtime_manifest import (
-    ENGINE_PATH, ENVIRONMENT_MANIFEST, ENVIRONMENT_RECEIPT, REQUIRED_RUNTIME_FILES,
-    environment_receipt_matches, load_environment,
-)
+from .runtime_install import ENVIRONMENT_JOURNAL, install_environment, reconcile_slot_environment
+from .runtime_manifest import ENGINE_PATH, ENVIRONMENT_MANIFEST, environment_receipt_matches, load_environment
 from .update_manifest import UpdateError
-from .version_slots import active_version_root
+from .version_slots import active_version_root, read_current_slot
 
 
 class RuntimeApiMixin:
@@ -24,7 +18,9 @@ class RuntimeApiMixin:
     def _runtime_environment_status(self):
         lock = self.__dict__.setdefault("_runtime_status_lock", threading.RLock())
         with lock:
-            if not hasattr(self, "_runtime_status"):
+            cached = getattr(self, "_runtime_status", {})
+            if (not cached or cached.get("state") == "checking"
+                    or (cached.get("ready") and (self._install_root / ENVIRONMENT_JOURNAL).exists())):
                 self._check_runtime_environment()
             return dict(self._runtime_status)
 
@@ -37,7 +33,14 @@ class RuntimeApiMixin:
     def _check_runtime_environment(self):
         try:
             if (self._install_root / ENVIRONMENT_JOURNAL).exists():
-                raise UpdateError("上次环境安装中断，请点击重试恢复。")
+                slot = read_current_slot(self._install_root)
+                if slot and slot.get("pending_update_id"):
+                    self._set_runtime_status(state="checking", ready=False, message="正在确认新版本启动。")
+                    return
+                # The fixed shell can roll back current.json before importing this manager.
+                reconcile_slot_environment(self._install_root)
+                if (self._install_root / ENVIRONMENT_JOURNAL).exists():
+                    raise UpdateError("上次环境安装中断，请点击重试恢复。")
             version_root = active_version_root(self._install_root)
             has_manifest = (
                 (self._install_root / ENVIRONMENT_MANIFEST).exists()
@@ -70,7 +73,7 @@ class RuntimeApiMixin:
             return self._ok({"accepted": False}, message="正在处理机器人操作，请稍后重试。")
         try:
             status = self._runtime_environment_status()
-            if (getattr(self, "_update_installing", False) or status["state"] == "installing"
+            if (getattr(self, "_update_installing", False) or status["state"] in {"checking", "installing"}
                     or status["ready"]):
                 raise UpdateError("正在安装或环境已就绪，请稍后重试。")
             if not self._lifecycle.maintenance_stopped():

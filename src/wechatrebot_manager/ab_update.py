@@ -22,13 +22,13 @@ from .payload import (
     PayloadError,
     _checked_target,
     _safe_relative_path,
-    install_payload,
     sha256_file,
 )
-from .runtime_deployment import missing_packages, prepare_deployment
+from .runtime_deployment import prepare_deployment
+from .runtime_install import apply_environment_transaction, environment_lock, recover_environment
 from .runtime_manifest import (
+    ENVIRONMENT_JOURNAL,
     ENVIRONMENT_MANIFEST,
-    ENVIRONMENT_RECEIPT,
     environment_receipt_matches,
     load_environment,
 )
@@ -354,10 +354,10 @@ def _prepare_runtime_for_ab(
         raise UpdateError("运行环境清单无法读取。")
     if env_id and environment.identity != env_id:
         raise PayloadError("运行环境清单指纹与发布清单不一致。")
-    missing = missing_packages(environment, root, progress_callback)
-    if not missing:
+    if environment_receipt_matches(environment.identity, root):
         return None, None
 
+    # Even a removal-only change needs a new receipt and a reversible inventory.
     runtime_working = root / "updates" / f".ab-rt-{uuid.uuid4().hex[:8]}"
     extended_windows_path(runtime_working).mkdir(parents=True, exist_ok=True)
     try:
@@ -633,6 +633,43 @@ def _seed_missing_default_configs(version_root: Path, install_root: Path) -> Non
             shutil.copy2(fs_source, fs_target)
 
 
+def _switch_with_environment(
+    prepared: PreparedABUpdate, root: Path, update_id: str, current_version: str,
+) -> None:
+    from .updates import assert_update_runtime_stopped
+
+    with environment_lock(root):
+        if (root / ENVIRONMENT_JOURNAL).exists():
+            raise UpdateError("上次环境安装未完成，请先在运行中心重试安装。")
+        staging = prepared.runtime_staging
+        if staging is not None:
+            previous = read_current_slot(root)
+            if previous is None and (root / "manager/src/wechatrebot_manager").is_dir():
+                raise UpdateError("未能保留当前版本，已取消运行环境更新。")
+            if previous and (previous.get("pending_update_id") or previous["active"] == prepared.slot_name):
+                raise UpdateError("当前版本尚未确认或已发生变化，请重新检查更新。")
+            assert_update_runtime_stopped(staging, root)
+            apply_environment_transaction(staging, root, identifier=update_id, ab_slot=prepared.slot_name)
+        else:
+            ab = prepared.release.ab_release
+            if ab and ab.runtime_environment_id and not environment_receipt_matches(ab.runtime_environment_id, root):
+                raise UpdateError("运行环境在更新准备后已改变，请重新下载更新。")
+        try:
+            switch_active_slot(
+                root,
+                version=prepared.slot_name,
+                active_version=prepared.release.version,
+                build=prepared.release.build or 0,
+                shell_id=prepared.shell_id,
+                update_id=update_id,
+                from_version=current_version,
+            )
+        except Exception:
+            if staging is not None:
+                recover_environment(root, slot_update_id=update_id)
+            raise
+
+
 def apply_ab_update(
     prepared: PreparedABUpdate,
     install_root: str | Path,
@@ -642,8 +679,6 @@ def apply_ab_update(
     launch: bool = True,
 ) -> AppliedABUpdate:
     """Install any missing runtime deltas, atomically flip current.json, and launch the shell."""
-    from . import updates as updates_module
-
     root = Path(install_root).expanduser().resolve()
     version_manifest = prepared.version_root / VERSION_MANIFEST_FILE
     if (
@@ -656,26 +691,6 @@ def apply_ab_update(
     if not prepared.shell_executable.is_file() or _is_link(prepared.shell_executable):
         raise PayloadError("目标运行壳可执行文件缺失。")
 
-    if prepared.runtime_staging is not None:
-        updates_module.assert_update_runtime_stopped(prepared.runtime_staging, root)
-        install_payload(prepared.runtime_staging, root)
-        if prepared.runtime_working is not None:
-            shutil.rmtree(
-                extended_windows_path(prepared.runtime_working), ignore_errors=True
-            )
-    else:
-        ab = prepared.release.ab_release
-        if (
-            ab is not None
-            and ab.runtime_environment_id
-            and not environment_receipt_matches(ab.runtime_environment_id, root)
-        ):
-            receipt = _checked_target(root, ENVIRONMENT_RECEIPT)
-            write_json_atomic(
-                receipt,
-                {"schema_version": 1, "id": ab.runtime_environment_id},
-            )
-
     _seed_missing_default_configs(prepared.version_root, root)
     from .domain_migration import migrate_service_domains
 
@@ -685,15 +700,7 @@ def apply_ab_update(
         pass
 
     update_id = uuid.uuid4().hex
-    switch_active_slot(
-        root,
-        version=prepared.slot_name,
-        active_version=prepared.release.version,
-        build=prepared.release.build or 0,
-        shell_id=prepared.shell_id,
-        update_id=update_id,
-        from_version=current_version,
-    )
+    _switch_with_environment(prepared, root, update_id, current_version)
     Logger = UpdateLogger(root)
     Logger.write(
         "ab_slot_switched",
@@ -738,12 +745,11 @@ def apply_ab_update(
         except Exception:
             from .version_slots import rollback_pending_slot
 
-            try:
-                rollback_pending_slot(root, reason="新版本进程未能启动，已自动切回原版本。")
-            except Exception:
-                pass
+            rollback_pending_slot(root, reason="新版本进程未能启动，已自动切回原版本。")
             raise
 
+    if prepared.runtime_working is not None:
+        shutil.rmtree(extended_windows_path(prepared.runtime_working), ignore_errors=True)
     return AppliedABUpdate(
         update_id=update_id,
         process=process,
