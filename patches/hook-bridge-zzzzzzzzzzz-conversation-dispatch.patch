@@ -17,7 +17,7 @@
  
  
  logger = logging.getLogger(__name__)
-@@ -94,6 +95,66 @@
+@@ -94,6 +95,67 @@
      package_logger.addHandler(rotating)
  
  
@@ -73,6 +73,7 @@
 +            async with media, self.slots:
 +                ensure_current_account()
 +                state = await asyncio.to_thread(runtime_guard().status)
++                ensure_current_account()
 +                if state.get("can_run") and state.get("run_id", "") == run_id:
 +                    await self.app._deliver_message(event)
 +        except AccountChangedError:
@@ -84,7 +85,7 @@
  class BridgeApplication:
      def __init__(
          self,
-@@ -417,11 +478,78 @@
+@@ -417,11 +479,78 @@
              )
              self.settings = replace(self.settings, hook_api_port=new_port)
  
@@ -163,7 +164,7 @@
                  callback_account = event.account_id or scalar(payload.get("account_wxid"))
                  if (event.kind != "login" and callback_account
                          and callback_account != self.state.bot_wxid):
-@@ -439,68 +567,17 @@
+@@ -439,68 +568,19 @@
                      await self.onebot.set_identity(
                          event.account_id, event.sender_name
                      )
@@ -172,7 +173,9 @@
                      continue
 -                elif event.kind == "message":
 +                if event.kind in {"message", "group_member_update", "group_increase", "group_decrease"}:
-+                    status = await asyncio.to_thread(runtime_guard().status)
++                    with account_scope(self.state):
++                        status = await asyncio.to_thread(runtime_guard().status)
++                        ensure_current_account()
 +                    if not status.get("can_run"):
 +                        continue
 +                if event.kind == "message":
@@ -239,7 +242,7 @@
                  elif event.kind == "history":
                      if not self.state.accept_message(event.message_id):
                          logger.debug("ignored duplicate history callback %s", event.message_id)
-@@ -627,7 +704,8 @@
+@@ -627,7 +707,8 @@
              except Exception:
                  logger.exception("failed to process one HOOK callback")
              finally:
@@ -249,7 +252,7 @@
  
      @account_bound
      async def _record_inbound_history(self, event: NormalizedEvent) -> None:
-@@ -1618,7 +1696,7 @@
+@@ -1618,7 +1699,7 @@
  
      @account_bound
      async def _prepare_inbound_media(self, event):
