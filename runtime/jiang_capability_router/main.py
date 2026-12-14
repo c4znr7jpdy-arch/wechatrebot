@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import logging
 from pathlib import Path
@@ -628,23 +629,16 @@ class Main(star.Star):
             finally:
                 if result.image_path:
                     Path(result.image_path).unlink(missing_ok=True)
-            record_action(
-                session,
-                capability.capability_id,
-                capability.name,
-                "llm_tool",
-                details=record_details,
-            )
-            return None
 
-        record_action(
+        await asyncio.to_thread(
+            record_action,
             session,
             capability.capability_id,
             capability.name,
             "llm_tool",
             details=record_details,
         )
-        return str(result)
+        return None if isinstance(result, CapabilityMediaResult) else str(result)
 
     async def _invoke_plugin_bridge(
         self,

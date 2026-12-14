@@ -784,7 +784,7 @@ def _load_candidate(output: Path, *, repo: str, version: str, channel: UpdateCha
         assert ab is not None
         code_layer = next(layer for layer in ab.layers if layer.name == "code")
         local_assets = {p.name: p for p in assets}
-        for pkg in [ab.shell.package, *(layer.package for layer in ab.layers)]:
+        for pkg in ab.layer_packages:
             if pkg.url.startswith(expected_url):
                 asset = local_assets.get(pkg.url.removeprefix(expected_url))
                 if (asset is None or asset.stat().st_size != pkg.size
@@ -826,7 +826,7 @@ def _verify_ab_release_assets(manifest: dict, assets: list[Path], *, channel: Up
         return
     local_assets = {path.name: path for path in assets}
     historical = []
-    for pkg in [ab.shell.package, *(layer.package for layer in ab.layers)]:
+    for pkg in ab.layer_packages:
         name = pkg.url.rsplit("/", 1)[-1]
         local = local_assets.get(name)
         if local is not None:

@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -155,7 +158,12 @@ class RecentActionStore:
                 self._actions[session] = self._actions[session][
                     -self.max_per_session :
                 ]
-            self._save_locked()
+            try:
+                self._save_locked()
+            except (OSError, TypeError, ValueError) as exc:
+                # The action already succeeded. Keep it in memory and retry persistence
+                # on the next write without turning a sent response into a failed call.
+                logger.warning("近期操作记录暂未持久化 (%s)", type(exc).__name__)
         return action
 
     def list_recent(self, session: str) -> list[RecentAction]:

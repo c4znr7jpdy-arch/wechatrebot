@@ -546,6 +546,15 @@ index a69cb91..f60f2b7 100644
  
          coro = self.bot.run_task(
              host=self.host,
+@@ -507,7 +507,7 @@
+         )
+ 
+     async def handle_msg(self, message: AstrBotMessage) -> None:
+-        self.commit_event(self.create_event(message))
++        await self._event_queue.put(self.create_event(message))
+ 
+     def get_client(self) -> CQHttp:
+         return self.bot
 diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/astrbot/dashboard/services/config_service.py
 --- a/official/astrbot/dashboard/services/config_service.py
 +++ b/expected/astrbot/dashboard/services/config_service.py
@@ -1540,25 +1549,72 @@ diff --git a/official/astrbot/core/platform/sources/aiocqhttp/aiocqhttp_message_
 diff --git a/official/astrbot/core/event_bus.py b/expected/astrbot/core/event_bus.py
 --- a/official/astrbot/core/event_bus.py
 +++ b/expected/astrbot/core/event_bus.py
-@@ -42,6 +42,9 @@
+@@ -23,6 +23,10 @@
+ class EventBus:
+     """用于处理事件的分发和处理"""
+ 
++    # Bound pipeline work before spawning tasks, even when providers are slow.
++    MAX_IN_FLIGHT = 32
++    QUEUE_CAPACITY = 256
++
+     def __init__(
+         self,
+         event_queue: Queue,
+@@ -37,25 +41,41 @@
+         self._pending_tasks: set[asyncio.Task] = set()
+ 
+     async def dispatch(self) -> None:
++        try:
++            await self._dispatch_events()
++        finally:
++            pending = tuple(self._pending_tasks)
++            for task in pending:
++                task.cancel()
++            await asyncio.gather(*pending, return_exceptions=True)
++
++    async def _dispatch_events(self) -> None:
++        from astrbot.core.wechat_reply_trace import trace_pipeline, trace_received
++
+         while True:
++            if len(self._pending_tasks) >= self.MAX_IN_FLIGHT:
++                await asyncio.wait(self._pending_tasks, return_when=asyncio.FIRST_COMPLETED)
+             event: AstrMessageEvent = await self.event_queue.get()
              conf_info = self.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)
              conf_id = conf_info["id"]
              conf_name = conf_info.get("name") or conf_id
-+            from astrbot.core.wechat_reply_trace import trace_pipeline, trace_received
-+
 +            trace_received(event)
              self._print_event(event, conf_name)
              scheduler = self.pipeline_scheduler_mapping.get(conf_id)
              if not scheduler:
-@@ -49,7 +52,7 @@
+                 logger.error(
                      f"PipelineScheduler not found for id: {conf_id}, event ignored."
                  )
++                self.event_queue.task_done()
                  continue
 -            task = asyncio.create_task(scheduler.execute(event))
 +            task = asyncio.create_task(trace_pipeline(scheduler, event))
              self._pending_tasks.add(task)
              task.add_done_callback(self._on_task_done)
  
+     def _on_task_done(self, task: asyncio.Task) -> None:
+         """pipeline 任务结束回调: 移除强引用并暴露未捕获的异常"""
+         self._pending_tasks.discard(task)
++        self.event_queue.task_done()
+         if task.cancelled():
+             return
+         exc = task.exception()
+diff --git a/official/astrbot/core/core_lifecycle.py b/expected/astrbot/core/core_lifecycle.py
+--- a/official/astrbot/core/core_lifecycle.py
++++ b/expected/astrbot/core/core_lifecycle.py
+@@ -192,7 +192,7 @@
+             logger.error(traceback.format_exc())
+ 
+         # 初始化事件队列
+-        self.event_queue = Queue()
++        self.event_queue = Queue(maxsize=EventBus.QUEUE_CAPACITY)
+ 
+         # 初始化人格管理器
+         self.persona_mgr = PersonaManager(self.db, self.astrbot_config_mgr)
 diff --git a/official/astrbot/core/wechat_reply_trace.py b/expected/astrbot/core/wechat_reply_trace.py
 new file mode 100644
 --- /dev/null
