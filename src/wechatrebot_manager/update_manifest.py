@@ -80,6 +80,11 @@ class ABReleaseSpec:
     runtime_environment: PackageSource | None = None
     runtime_environment_id: str = ""
 
+    @property
+    def layer_packages(self) -> tuple[PackageSource, ...]:
+        """Individual archives, including reused layers from previous releases."""
+        return (self.shell.package, *(layer.package for layer in self.layers))
+
 
 @dataclass(frozen=True, slots=True)
 class UpdateRelease:
@@ -383,12 +388,9 @@ def _manifest_package_releases(
     if ab_only:
         assert ab_release is not None
         code_layer = next(layer for layer in ab_release.layers if layer.name == "code")
-        total_size = ab_release.shell.package.size + sum(
-            layer.package.size for layer in ab_release.layers
-        )
-        total_uncompressed = ab_release.shell.package.uncompressed_size + sum(
-            layer.package.uncompressed_size for layer in ab_release.layers
-        )
+        archives = ab_release.layer_packages
+        total_size = sum(pkg.size for pkg in archives)
+        total_uncompressed = sum(pkg.uncompressed_size for pkg in archives)
         releases = [
             UpdateRelease(
                 **metadata,

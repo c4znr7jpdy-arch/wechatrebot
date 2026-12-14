@@ -316,6 +316,8 @@ def build_full_update_artifacts(
     build_env = os.environ.copy()
     build_env["PYTHONPATH"] = str(SOURCE_ROOT)
     if not options.skip_tests:
+        from quality_ci import restore_tests
+        restore_tests()
         _run([sys.executable, "-m", "pytest", "-q"], env=build_env)
         _run([sys.executable, str(SCRIPTS_ROOT / "validate_release_metadata.py"), "--root", str(COMMERCIAL_ROOT)],
              env=build_env)

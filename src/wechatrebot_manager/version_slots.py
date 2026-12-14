@@ -18,6 +18,7 @@ from .ab_layers import (
 from .install_paths import extended_windows_path
 from .json_io import write_json_atomic
 from .payload import PayloadError, _checked_target, sha256_file
+from .runtime_install import reconcile_slot_environment
 from .runtime_manifest import ENVIRONMENT_MANIFEST
 
 CURRENT_SLOT_FILE = "current.json"
@@ -324,6 +325,7 @@ def _rollback_slot_state(
             "pending_attempts": 0,
         },
     )
+    reconcile_slot_environment(root, pending_id)
     message = reason.strip() or "新版本启动未确认，已自动切回原版本。"
     updates_root = root / "updates"
     updates_root.mkdir(parents=True, exist_ok=True)
@@ -412,6 +414,7 @@ def confirm_slot_startup(
             "pending_attempts": 0,
         },
     )
+    reconcile_slot_environment(root, pending_id)
     updates_root = root / "updates"
     updates_root.mkdir(parents=True, exist_ok=True)
     write_json_atomic(

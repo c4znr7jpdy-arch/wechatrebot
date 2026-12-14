@@ -299,7 +299,12 @@
         $("#coreNote").textContent = '正在保存并确认生效…';
         const result = state.view === 'template'
           ? await request('POST', 'profiles/update', {id: state.templateId, updated_at: currentTemplate().updated_at, description: $("#coreForm").elements.template_description.value, config})
-          : await save(config, state.detail.revision, state.identity);
+          : await save(config, state.detail.revision, state.identity).catch((error) => {
+            // Retry against our own committed revision. Reading a newer
+            // revision here would hide edits made by another window.
+            if (error.product?.saved_revision) state.detail.revision = error.product.saved_revision;
+            throw error;
+          });
         if (result?.brand) applyBrand(result.brand);
         if (state.view === 'template') { acceptTemplate(result); state.config = clone(result.config); }
         else state.config = clone(config);

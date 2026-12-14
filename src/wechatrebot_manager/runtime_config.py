@@ -333,7 +333,7 @@ def _apply_provider_to_astrbot(
         model_payload,
         updated_fields=updated_model_fields,
     )
-    if make_default:
+    if make_default and normalized.service_kind == "chat":
         provider_settings = payload.get("provider_settings")
         if not isinstance(provider_settings, dict):
             provider_settings = {}
@@ -644,7 +644,6 @@ def _write_runtime_configs_locked(
     generated_astrbot = astrbot_config_payload(
         ports=ports,
         brand_profile=brand_profile,
-        provider_profile=provider_profile,
         admin_id=admin_id,
         admin_ids=normalized_admins,
     )
@@ -680,17 +679,17 @@ def _write_runtime_configs_locked(
             astrbot_payload[key] = generated_astrbot[key]
         if brand_profile is not None and apply_brand_persona:
             _apply_brand_to_astrbot(astrbot_payload, brand_profile)
-        if provider_profile is not None:
-            provider_profile = _apply_provider_to_astrbot(
-                astrbot_payload,
-                provider_profile,
-                make_default=provider_make_default,
-                create_new=provider_create_new,
-            )
         if normalized_admins is not None:
             astrbot_payload["admins_id"] = list(normalized_admins)
     else:
         astrbot_payload = generated_astrbot
+    if provider_profile is not None:
+        provider_profile = _apply_provider_to_astrbot(
+            astrbot_payload,
+            provider_profile,
+            make_default=provider_make_default,
+            create_new=provider_create_new,
+        )
     from .provider import repair_embedding_provider_types
     repair_embedding_provider_types(astrbot_payload)
     _sync_delivery_plugins(root, astrbot_payload)

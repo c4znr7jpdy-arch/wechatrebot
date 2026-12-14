@@ -783,17 +783,23 @@ def prepare_provider_save(
         source_records.get(existing_model.get("provider_source_id"))
         if existing_model is not None else None
     )
-    if create_new and existing_model is not None and _provider_source_matches(previous_source, normalized):
+    # A second purpose for the same model needs its own ID. Updating the
+    # original card in place would also change its existing reply bindings.
+    creating_duplicate = create_new and existing_model is not None
+    new_identity = creating_duplicate and (
+        not _provider_source_matches(previous_source, normalized)
+        or normalize_service_kind(
+            existing_model.get("service_kind") or existing_model.get("type")
+            or existing_model.get("provider_type")
+        ) != normalized.service_kind
+    )
+    if creating_duplicate and not new_identity:
         normalized = replace(
             normalized, source_id=str(previous_source["id"]),
             provider_id=str(existing_model["id"]),
         )
         source = previous_source
     template = source if source is not None else previous_source
-    new_identity = (
-        create_new and existing_model is not None
-        and not _provider_source_matches(previous_source, normalized)
-    )
     edited_id = existing_model.get("id") if existing_model is not None and not new_identity else None
     shared = any(
         isinstance(item, dict)

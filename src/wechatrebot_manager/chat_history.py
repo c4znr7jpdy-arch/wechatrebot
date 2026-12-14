@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from html import unescape
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -324,8 +325,16 @@ class ChatHistoryService:
             / "var"
             / "message-history.db"
         )
+        self._legacy_unavailable = False
         self._migrate_legacy_history()
-        self._initialize()
+        try:
+            self._initialize()
+        except (OSError, sqlite3.Error):
+            if local_app_data is None or self.path != self.legacy_path:
+                raise
+            # A damaged or locked legacy database must not block the manager.
+            self._legacy_unavailable = True
+            logging.getLogger(__name__).warning("旧聊天记录暂时无法打开，下次启动时重试迁移。")
         self._sync_lock = threading.Lock()
         self._query_cache = HistoryQueryCache(self.path)
         self.sync_pending = False
@@ -342,19 +351,40 @@ class ChatHistoryService:
         temporary = self.path.with_name(
             f".{self.path.name}.{uuid.uuid4().hex}.tmp"
         )
+
+        def stop_if_busy(status: int, _remaining: int, _total: int) -> None:
+            # sqlite3.backup retries busy/locked indefinitely, even with a
+            # connection timeout. Defer migration instead of blocking startup.
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise sqlite3.OperationalError("旧聊天记录数据库正忙。")
+
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with closing(sqlite3.connect(self.legacy_path, timeout=5)) as source, \
                     closing(sqlite3.connect(temporary, timeout=5)) as target:
-                source.backup(target)
-            os.replace(temporary, self.path)
+                source.backup(target, progress=stop_if_busy)
+            # Publish only if the destination is still absent. Windows rename
+            # never overwrites, whereas POSIX rename could replace a live DB.
+            if os.name == "nt":
+                temporary.rename(self.path)
+            else:
+                os.link(temporary, self.path)
         except (OSError, sqlite3.Error):
-            # A damaged or locked legacy file must not prevent startup, and a
-            # partial target must not block the next migration attempt.
-            temporary.unlink(missing_ok=True)
+            if not self.path.exists():
+                # Keep one authoritative database, including imports and
+                # deletions made before the next startup retries the snapshot.
+                self.path = self.legacy_path
+                logging.getLogger(__name__).warning("聊天记录暂未迁移，本次继续使用旧数据库。")
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logging.getLogger(__name__).warning("聊天记录迁移临时文件未能清理。")
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        if self._legacy_unavailable:
+            raise sqlite3.OperationalError("旧聊天记录暂时无法打开，请稍后重新启动管理器。")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path, timeout=5)
         try:

@@ -347,7 +347,7 @@ class EngineApiClient:
             )
         else:
             self.request("POST", "/api/v1/providers", {"config": model_payload})
-        if make_default:
+        if make_default and normalized.service_kind == "chat":
             self.set_default_provider(normalized.model_id)
 
         verified_sources, verified_providers = self._provider_records()

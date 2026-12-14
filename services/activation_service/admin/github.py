@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import secrets
 import urllib.parse
+from dataclasses import replace
 
 import aiohttp
 from packaging.version import InvalidVersion, Version
@@ -170,6 +171,29 @@ class GitHubReleases:
                 raise ValueError("Unsafe update asset name")
         return packages
 
+    def release_assets(self, payload: dict):
+        """Map signed offers to actual downloadable files, never aggregate sizes."""
+        base = f"https://github.com/{self.repo}/releases/download/v"
+        for release in self.manifest_packages(payload):
+            if release.package_kind != "ab_layered":
+                yield release
+            ab = release.ab_release
+            if ab is None:
+                continue
+            assets = ab.layer_packages
+            if ab.runtime_environment is not None:
+                assets += (ab.runtime_environment,)
+            for asset in assets:
+                # Reused files may point at an earlier tag in the same repository.
+                tag, _, name = asset.url.removeprefix(base).partition("/")
+                suffix = "json" if asset is ab.runtime_environment else "zip"
+                if (not asset.url.startswith(base) or not re.fullmatch(r"\d+\.\d+\.\d+", tag)
+                        or Version(tag) > Version(release.version)
+                        or not re.fullmatch(rf"[A-Za-z0-9_.-]+\.{suffix}", name)):
+                    raise GitHubError("分层资产的仓库、版本或文件名无效。")
+                yield replace(release, package_url=asset.url, package_size=asset.size,
+                              package_sha256=asset.sha256, uncompressed_size=asset.uncompressed_size)
+
     async def upload_candidate(self, candidate: dict, manifest_raw: bytes, package_paths: dict[str, Path]) -> dict:
         from .upload import publish_candidate
 
@@ -311,7 +335,7 @@ class GitHubReleases:
                     raise GitHubError("候选版本标签缺少有效源提交，稳定版本未改变。")
                 await _source_ready(self, target)
                 await _tag_matches(self, release.version, target, missing_ok=False)
-            for package in self.manifest_packages(json.loads(raw)):
+            for package in self.release_assets(json.loads(raw)):
                 await self._download(package.package_url, maximum=package.package_size,
                                      expected_size=package.package_size, expected_sha256=package.package_sha256)
             previous = await self._download(self.channel.manifest_url, maximum=MAX_MANIFEST_BYTES)

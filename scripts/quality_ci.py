@@ -10,9 +10,11 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
+import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SUITE_PATHS = ("tests", "runtime/astrbot_plugin_twitter/tests", "deploy/wb-relay/selftest.py")
 PLAYER_TESTS = frozenset({
     "tests/test_short_drama_player_controls.py",
     "tests/test_short_drama_player_continuity.py",
@@ -92,6 +94,36 @@ BROWSER_SECONDS: dict[str, int] = {
     "test_web_search_read_failure_webui": 4,
     "test_web_search_settings_webui": 17,
 }
+
+
+def restore_tests(root: Path = ROOT) -> None:
+    """Restore just the pinned test tree, keeping the product Git index untouched."""
+    revision = (root / ".github/regression-tests.sha").read_text("ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid regression test revision")
+    if subprocess.run(["git", "cat-file", "-e", revision + "^{commit}"],
+                      cwd=root, stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(["git", "fetch", "--no-tags", "origin", "refs/heads/regression-tests"],
+                       cwd=root, check=True)
+    with tempfile.TemporaryDirectory() as temp:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(temp) / "index")}
+
+        def git(*args: str) -> bytes:
+            return subprocess.check_output(["git", *args], cwd=root, env=env)
+
+        git("read-tree", revision)
+        names = git("ls-files", "-z", "--", *SUITE_PATHS).split(b"\0")
+        paths = [name.decode("utf-8") for name in names if name]
+        if not all(any(p == base or p.startswith(base + "/") for p in paths) for base in SUITE_PATHS):
+            raise ValueError("Incomplete regression test tree")
+        # checkout-index without --force never overwrites local edits.
+        missing = [p for p in paths if not (root / p).exists()]
+        if missing:
+            subprocess.run(["git", "checkout-index", "--stdin", "-z"], cwd=root, check=True,
+                           env=env, input=b"".join(p.encode("utf-8") + b"\0" for p in missing))
+        # Check existing copies too, including a checkout from an older pin.
+        git("update-index", "--refresh")
+    print(f"Regression tests {revision}: {len(paths)} files")
 
 
 def _module_usage(path: Path) -> tuple[set[str], bool]:
@@ -238,11 +270,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     subcommands.add_parser("plan")
+    subcommands.add_parser("restore")
     subcommands.add_parser("gate")
     run = subcommands.add_parser("run")
     run.add_argument("group", choices=("manager", "browser-1", "browser-2", "player"))
     run.add_argument("pytest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.command == "restore":
+        restore_tests()
+        return 0
     if args.command == "plan":
         _plan(ROOT, os.environ)
         return 0

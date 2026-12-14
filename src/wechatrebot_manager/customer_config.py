@@ -535,7 +535,7 @@ def load_provider_services(
                 api_base=api_base,
                 model=model,
                 api_key=api_key,
-                is_default=provider_id == default_id,
+                is_default=service_kind == "chat" and provider_id == default_id,
                 is_recommended=(
                     source_id == DEFAULT_PROVIDER_SOURCE_ID
                     and model.casefold() == DEFAULT_PROVIDER_MODEL.casefold()

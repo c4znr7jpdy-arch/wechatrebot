@@ -53,7 +53,10 @@ def validate_candidate(github, candidate: dict, manifest_raw: bytes) -> tuple[ob
     if candidate.get("version") != release.version:
         raise GitHubError("候选记录版本与签名清单不一致。")
     packages = {}
-    for package in github.manifest_packages(value):
+    prefix = f"https://github.com/{github.repo}/releases/download/v{release.version}/"
+    for package in github.release_assets(value):
+        if not package.package_url.startswith(prefix):
+            continue  # Already published immutable layer. Verify before switching stable.
         name = package.package_url.rsplit("/", 1)[1]
         if name in packages and packages[name] != package:
             raise GitHubError("签名清单包含冲突的同名更新包。")
