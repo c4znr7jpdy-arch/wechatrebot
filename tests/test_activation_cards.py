@@ -232,9 +232,19 @@ def test_v3_migration_preserves_old_code_and_successful_wechat_changes(env):
 
 
 def test_customer_search_and_notes_are_encrypted_and_keep_codes_out_of_lists(env):
-    code = card(env, note="订单尾号 7391")
+    # A four-digit search term can occur in unrelated random IDs and digests.
+    marker = "order-note-7391"
+    code = card(env, note=f"订单尾号 {marker}")
+
+    def assert_private_fields_absent():
+        with env.store.connection() as db:
+            rows = [dict(row) for table in ("licenses", "codes", "audit") for row in db.execute(f"SELECT * FROM {table}")]
+        contents = json.dumps(rows, ensure_ascii=False)
+        assert all(text not in contents for text in (marker, "新备注", "修改发码", code["code"]))
+
     record = redeem(env, code)
     env.store.bind(env.device, {"license_id": record["id"], "account": "wxid_find_me"}, env.now)
+    assert_private_fields_absent()
     for search in ("7391", "wxid_find_me", record["id"], code["code"].lower().replace("-", "")):
         assert env.store.admin_licenses(now=env.now, search=search)["total"] == 1
         result = env.store.admin_code_history(now=env.now, search=search)
@@ -243,8 +253,6 @@ def test_customer_search_and_notes_are_encrypted_and_keep_codes_out_of_lists(env
     assert env.store.admin_licenses(now=env.now, search="新备注")["total"] == 1
     env.store.admin_update_note(now=env.now, code_id=code["code_id"], note="修改发码备注")
     assert env.store.admin_code_history(now=env.now, search="修改发码")["total"] == 1
-    with env.store.connection() as db:
-        contents = json.dumps([dict(row) for table in ("licenses", "codes", "audit") for row in db.execute(f"SELECT * FROM {table}")])
-        assert all(text not in contents for text in ("7391", "新备注", "修改发码", code["code"]))
+    assert_private_fields_absent()
     env.store.admin_update_note(now=env.now, license_id=record["id"], note="")
     assert env.store.admin_license_detail(record["id"], now=env.now)["note"] == ""
