@@ -187,6 +187,8 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             ):
                 if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+            if version < 5:
+                self._preserve_plan_credits(db)
             db.execute("PRAGMA user_version=5")
             db.execute("COMMIT")
 

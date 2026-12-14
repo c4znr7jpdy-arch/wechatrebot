@@ -19,7 +19,10 @@ from .store import LicenseStore, _validate_body
 
 SUB2_API = "https://sub.yyslss.online/v1"
 CONFIG_FILENAME = "free-models.json"
-MAX_CHAT_BYTES = 8 * 1024 * 1024
+MAX_CHAT_BYTES = 2 * 1024 * 1024
+MAX_BUFFERED_BYTES = 8 * 1024 * 1024
+MAX_OWNER_REQUESTS = 4
+MAX_ACTIVE_REQUESTS = 16
 _CHAT_FIELDS = frozenset({
     "model", "messages", "tools", "tool_choice", "parallel_tool_calls", "temperature", "top_p",
     "max_tokens", "max_completion_tokens", "stream", "stream_options", "stop", "response_format",
@@ -83,6 +86,8 @@ class FreeModelGateway:
         self._expires_at = 0.0
         self._items: tuple[str, ...] = ()
         self._active: dict[str, int] = {}
+        self._buffered_bytes = 0
+        self._inflight = 0
 
     async def lifecycle(self, app):
         async with aiohttp.ClientSession(
@@ -118,7 +123,7 @@ class FreeModelGateway:
             self._cached_key, self._items, self._expires_at = digest, items, time.monotonic() + 120
             return items
 
-    def _authorize(self, device: str, body: dict, *, chat: bool) -> str:
+    def _authorize(self, device: str, body: dict, *, chat: bool) -> None:
         now = int(self.clock())
         record = self.store.refresh(device, {"license_id": body["license_id"]}, now)
         self.store._active(record)
@@ -127,7 +132,6 @@ class FreeModelGateway:
         if chat and (not record["account"] or type(body["revision"]) is not int
                      or body["revision"] != record["revision"]):
             raise LicenseError("binding_changed", "请重新验证当前授权。")
-        return record["id"]
 
     async def catalog(self, device: str, body: dict) -> dict:
         _validate_body(body, {"license_id"})
@@ -135,7 +139,7 @@ class FreeModelGateway:
         config = await asyncio.to_thread(ModelConfig.load, self.path)
         return {"items": list(await self._models(config))}
 
-    def _verify_chat(self, token: str, raw: bytes) -> str:
+    def _verify_chat(self, token: str, raw: bytes) -> tuple[str, dict]:
         if not token.startswith("Bearer ") or len(token) > 4096:
             raise ValueError()
         envelope = parse_json(base64.b64decode(token[7:], validate=True))
@@ -145,21 +149,42 @@ class FreeModelGateway:
         if body["sha256"] != hashlib.sha256(raw).hexdigest():
             raise ValueError()
         self.store.accept_nonce(device, envelope["nonce"], now)
-        return self._authorize(device, body, chat=True)
+        self._authorize(device, body, chat=True)
+        return device, body
 
     async def chat(self, request: web.Request) -> web.StreamResponse:
-        if request.content_type != "application/json" or request.query_string:
+        if request.content_type != "application/json" or request.query_string or request.headers.get("Content-Encoding"):
             return _chat_error("聊天请求格式无效。", 400)
-        raw = await request.clone(client_max_size=MAX_CHAT_BYTES).read()
+        # The activation service also handles refreshes. Bound in-flight body
+        # sizes before allocating buffers, including for chunked requests.
+        size = request.content_length if request.content_length is not None else MAX_CHAT_BYTES
+        if size > MAX_CHAT_BYTES:
+            return _chat_error("聊天上下文过长，请缩短后重试。", 413)
+        if self._inflight >= MAX_ACTIVE_REQUESTS or self._buffered_bytes + size > MAX_BUFFERED_BYTES:
+            return _chat_error("免费模型正忙，请稍后重试。", 429)
+        self._buffered_bytes += size
+        self._inflight += 1
         try:
-            owner = await asyncio.to_thread(self._verify_chat, request.headers.get("Authorization", ""), raw)
+            async with asyncio.timeout(30):
+                raw = await request.clone(client_max_size=MAX_CHAT_BYTES + 1).read()
+            return await self._chat(request, raw)
+        except TimeoutError:
+            return _chat_error("接收聊天请求超时。", 408)
+        finally:
+            self._buffered_bytes -= size
+            self._inflight -= 1
+
+    async def _chat(self, request: web.Request, raw: bytes) -> web.StreamResponse:
+        try:
+            device, body = await asyncio.to_thread(self._verify_chat, request.headers.get("Authorization", ""), raw)
         except (ValueError, RecursionError):
             return _chat_error("请重新验证授权并启动机器人。", 403)
-        if self._active.get(owner, 0) >= 4 or sum(self._active.values()) >= 64:
+        owner = body["license_id"]
+        if self._active.get(owner, 0) >= MAX_OWNER_REQUESTS:
             return _chat_error("免费模型正忙，请稍后重试。", 429)
         self._active[owner] = self._active.get(owner, 0) + 1
         try:
-            return await self._forward(request, raw)
+            return await self._forward(request, raw, device, body)
         except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
             return _chat_error("免费模型暂时不可用，请稍后重试或切换模型。", 503)
         finally:
@@ -167,7 +192,7 @@ class FreeModelGateway:
             if not self._active[owner]:
                 del self._active[owner]
 
-    async def _forward(self, request: web.Request, raw: bytes) -> web.StreamResponse:
+    async def _forward(self, request: web.Request, raw: bytes, device: str, body: dict) -> web.StreamResponse:
         payload = parse_json(raw)
         if (not isinstance(payload.get("messages"), list) or not payload["messages"]
                 or type(payload.get("stream", False)) is not bool):
@@ -175,6 +200,15 @@ class FreeModelGateway:
         config = await asyncio.to_thread(ModelConfig.load, self.path)
         if payload.get("model") not in await self._models(config):
             return _chat_error("模型已下线，请重新选择免费模型。", 403)
+        # Catalog refresh may have waited on an external service. A request
+        # queued during expiry, migration or shutdown must not start a new chat.
+        if config.models is None:
+            try:
+                await asyncio.to_thread(self._authorize, device, body, chat=True)
+                if config != await asyncio.to_thread(ModelConfig.load, self.path):
+                    return _chat_error("免费模型配置已更新，请重试。", 409)
+            except LicenseError:
+                return _chat_error("请重新验证授权并确认模型可用。", 403)
         # Forward chat fields only. Device proof, client headers and arbitrary extra parameters stay here.
         data = canonical({key: value for key, value in payload.items() if key in _CHAT_FIELDS})
         async with self.session.post(
@@ -210,7 +244,8 @@ class FreeModelGateway:
                     break
                 await response.write(b"data: " + canonical(event) + b"\n\n")
         except (ValueError, RecursionError, aiohttp.ClientError, TimeoutError):
-            await response.write(b'data: {"error":{"message":"Free model stream interrupted"}}\n\n')
-            return response
-        await response.write(b'data: {"error":{"message":"Free model stream incomplete"}}\n\n')
+            response["stream_interrupted"] = "invalid_response"
+        else:
+            response["stream_interrupted"] = "incomplete"
+        await response.write(b'data: {"error":{"message":"Free model stream interrupted"}}\n\n')
         return response

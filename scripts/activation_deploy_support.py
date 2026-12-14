@@ -104,7 +104,7 @@ def _candidates(root: Path, release: Path, nginx_dump: str, env_file: str, conta
         snippets.append((target, (release / relative).read_bytes(), 0o644))
     limits = _read_regular(limits_path).decode("utf-8")
     source_limits = (release / SUPPORT_FILES[4]).read_text("utf-8")
-    for zone in ("wechatrebot_admin", "wechatrebot_admin_login"):
+    for zone in ("wechatrebot_admin", "wechatrebot_admin_login", "wechatrebot_model"):
         rule = re.compile(rf"(?m)^\s*limit_req_zone\b[^;\n]*\bzone={zone}:[^;\n]*;[^\n]*$")
         desired = rule.findall(source_limits)
         if len(desired) != 1 or len(rule.findall(limits)) > 1:

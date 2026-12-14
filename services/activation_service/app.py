@@ -34,14 +34,17 @@ def create_app(
     if not isinstance(key, Ed25519PrivateKey) or not key_id or rate_requests < 1:
         raise ValueError("Signing key, key ID and a positive rate limit are required")
     gateway = FreeModelGateway(store, models_path, clock)
+    model_paths = {FREE_MODEL_BASE + FREE_MODEL_CHAT, "/v1/free-models"}
 
     @web.middleware
     async def boundary(request: web.Request, handler):
         # Never trust arbitrary Forwarded/X-Forwarded-For headers. A local reverse
         # proxy must also apply a per-client limit before forwarding to this port.
+        peer = request.remote or "unknown"
+        is_model = request.path in model_paths
         try:
             allowed = await asyncio.to_thread(
-                store.allow_peer, request.remote or "unknown", clock(), requests=rate_requests,
+                store.allow_peer, "models:" + peer if is_model else peer, clock(), requests=rate_requests,
             )
             if not allowed:
                 response = _error("rate_limited", "请求过于频繁，请稍后重试。", 429)
@@ -64,10 +67,8 @@ def create_app(
             # Do not log bodies, codes, signatures or exception messages.
             _LOG.error("Activation request failed (%s)", type(exc).__name__)
             response = _error("service_unavailable", "授权服务暂不可用，请稍后重试。", 503)
-        if response.status >= 500 or response.status == 429:
-            category = "rate_limit" if response.status == 429 else (
-                "model" if request.path in {FREE_MODEL_BASE + FREE_MODEL_CHAT, "/v1/free-models"} else "service"
-            )
+        if response.status >= 500 or response.status == 429 or response.get("stream_interrupted"):
+            category = "rate_limit" if response.status == 429 else ("model" if is_model else "service")
             try:
                 await asyncio.to_thread(store.record_fault, int(clock()), category)
             except (sqlite3.Error, OSError):

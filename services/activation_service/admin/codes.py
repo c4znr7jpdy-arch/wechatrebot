@@ -89,6 +89,8 @@ def events_html(events: list[dict]) -> str:
     rows = []
     for event in events:
         detail = labels.get(event["event"], "授权变更")
+        if event["reason"] == "legacy":
+            detail = "保留原套餐微信换绑次数"
         if event["event"] in {"duration", "new", "renewal"}:
             detail += " · " + PLANS[event["plan"]]
         elif event["event"].startswith("credit_") or event["event"] == "rebind_credit":

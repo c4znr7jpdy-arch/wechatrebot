@@ -35,6 +35,19 @@ CREATE INDEX IF NOT EXISTS rebindings_license ON rebindings(license_id);
 
 class RebindingMixin:
     @staticmethod
+    def _preserve_plan_credits(db) -> None:
+        # A paid license imported without redemption history still had a plan
+        # allowance. Keep it across the first renewal, without inventing a sale.
+        for plan, amount in PLAN_CREDITS.items():
+            db.execute("""
+                INSERT INTO service_credits(reference_hash,license_id,kind,amount,reason,happened_at)
+                SELECT 'legacy:' || id,id,'rebind',?,'legacy',created_at FROM licenses
+                WHERE plan=? AND id NOT IN (
+                    SELECT license_id FROM (""" + PURCHASES + """) WHERE license_id IS NOT NULL
+                ) ON CONFLICT(reference_hash) DO NOTHING
+            """, (amount, plan))
+
+    @staticmethod
     def _rebind_budget(db, record) -> dict:
         used, extra_used = db.execute(
             "SELECT COUNT(*),COALESCE(SUM(extra_used),0) FROM rebindings WHERE license_id=?", (record["id"],),
@@ -43,13 +56,14 @@ class RebindingMixin:
             "SELECT COALESCE(SUM(rebind_credits),0) FROM codes "
             "WHERE mode='rebind_credit' AND redeemed_at IS NOT NULL AND redeemed_license=?", (record["id"],),
         ).fetchone()[0]
-        extra += db.execute(
-            "SELECT COALESCE(SUM(amount),0) FROM service_credits WHERE license_id=? AND kind='rebind'", (record["id"],),
-        ).fetchone()[0]
-        base = db.execute("SELECT SUM(delta) FROM (" + PURCHASES + ") WHERE license_id=?",
-                          (record["id"],)).fetchone()[0]
-        if base is None:  # Preserve the old plan allowance on pre-ledger authorizations.
-            base = PLAN_CREDITS.get(record["plan"], 0)
+        legacy, support = db.execute(
+            "SELECT COALESCE(SUM(amount) FILTER (WHERE reason='legacy'),0),"
+            "COALESCE(SUM(amount) FILTER (WHERE reason<>'legacy'),0) "
+            "FROM service_credits WHERE license_id=? AND kind='rebind'", (record["id"],),
+        ).fetchone()
+        extra += support
+        base = legacy + db.execute("SELECT COALESCE(SUM(delta),0) FROM (" + PURCHASES + ") WHERE license_id=?",
+                                   (record["id"],)).fetchone()[0]
         base_used = used - extra_used
         limit = (max(base, base_used) + extra) if extra else base
         return {"used": used, "limit": limit, "extra_next": base_used >= base}
@@ -68,12 +82,17 @@ class RebindingMixin:
         }
 
     @classmethod
-    def _record_rebinding(cls, db, record, new_account_hash: str, device: str, now: int) -> None:
+    def _require_rebind_budget(cls, db, record, now: int) -> dict:
         if record["valid_until"] <= now:
             raise LicenseError("subscription_expired", "订阅已到期，请续费后再换绑微信。")
         budget = cls._rebind_budget(db, record)
         if budget["used"] >= budget["limit"]:
             raise LicenseError("rebind_exhausted", "微信换绑次数已用完，可兑换次数码后再操作。")
+        return budget
+
+    @classmethod
+    def _record_rebinding(cls, db, record, new_account_hash: str, device: str, now: int) -> None:
+        budget = cls._require_rebind_budget(db, record, now)
         db.execute(
             "INSERT INTO rebindings(license_id,device,old_account_hash,new_account_hash,"
             "previous_revision,revision,happened_at,extra_used) VALUES(?,?,?,?,?,?,?,?)",
@@ -105,6 +124,7 @@ class RebindingMixin:
             elif code["mode"] == "migration" and target["plan"] in PLAN_CREDITS:
                 after_computer -= 1
                 if code["reset_account"] and target["account"]:
+                    self._require_rebind_budget(db, target, now)
                     after_wechat -= 1
         return {"rebind_before": wechat, "rebind_after": after_wechat,
                 "migration_before": computer, "migration_after": after_computer}

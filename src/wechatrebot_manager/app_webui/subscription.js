@@ -56,11 +56,11 @@
       const data = state.snapshot;
       const available = Boolean(data?.enabled && data?.configured && data?.license_id);
       const trial = (typeof data?.plan === "object" ? data.plan?.id : data?.plan) === "trial";
-      const description = state.bindingError || (state.binding ? bindingQuotaText(state.binding)
+      const description = trial ? "试用期间不支持换绑微信。" : state.bindingError || (state.binding ? bindingQuotaText(state.binding)
         : state.bindingPromise ? "正在读取换绑次数…" : available ? "请读取当前套餐的换绑次数。" : "激活后可查看换绑次数。");
       $("#licenseRebindSummary").hidden = !available;
       $("#licenseRebindSummary").title = description;
-      $("#licenseRebindQuota").textContent = state.binding ? String(state.binding.rebind_remaining) : "—";
+      $("#licenseRebindQuota").textContent = trial ? "0" : state.binding ? String(state.binding.rebind_remaining) : "—";
       const migrations = state.binding?.migration_remaining;
       $("#licenseMigrationQuota").textContent = Number.isInteger(migrations) && !trial
         ? `当前授权还可换电脑 ${migrations} 次。换电脑不会扣除微信换绑次数。` : "";
@@ -68,14 +68,16 @@
       $("#licenseRebindHint").textContent = state.bindingError || (trial ? "试用不支持换绑" : "");
       $("#licenseRebindHint").hidden = !state.bindingError && !trial;
       $("#licenseRebindHint").dataset.tone = state.bindingError ? "error" : "neutral";
-      $("#licenseRebindRefresh").hidden = !available;
+      $("#licenseRebindRefresh").hidden = !available || trial;
       $("#licenseRebindRefresh").disabled = state.busy || state.preparing || Boolean(state.bindingPromise);
       $("#licenseRebind").hidden = !available || trial || !accountId(data?.account);
       $("#licenseRebind").disabled = state.busy || state.preparing || Boolean(state.bindingPromise) || !state.binding?.can_rebind;
     }
 
     async function loadBindingStatus({force = false, required = false} = {}) {
+      if (force && state.bindingPromise) await state.bindingPromise;
       const data = state.snapshot;
+      if (!required && (data?.plan?.id || data?.plan) === "trial") return null;
       if (!data?.enabled || !data.configured || !data.license_id) {
         if (required) throw new Error("当前授权尚未就绪，无法读取换绑次数。");
         return null;
@@ -525,7 +527,8 @@
         $("#licenseOptions").open = !authorized;
         state.authorizedView = authorized;
       }
-      $("#licenseOptionsTitle").textContent = authorized ? "续费或增加换绑次数" : "激活授权";
+      $("#licenseOptionsTitle").textContent = !authorized ? "激活授权"
+        : currentPlan?.id === "trial" ? "转为付费订阅" : "续费或增加换绑次数";
       $("#licensePausedInfo").hidden = !data.enabled || !pausedStates.has(data.state);
       $("#licenseRedeemTitle").textContent = "兑换激活码";
       $("#licenseCodeHelp").textContent = !data.enabled ? "商业授权尚未启用，暂不接受激活码。" : !data.configured
@@ -662,7 +665,7 @@
           clearPreview(); feedback("", "neutral", true);
           return result;
         }, preview.data.mode === "rebind_credit" ? "微信换绑次数已入账，到期时间不变。" : "订阅已生效。请在运行中心点击“启动”；首次启动时先确认绑定提示，再登录微信。");
-        if (preview.data.mode === "rebind_credit") await loadBindingStatus({force: true});
+        await loadBindingStatus({force: true});
       } catch (error) { showError(error, true); }
     }
 

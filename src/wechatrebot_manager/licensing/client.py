@@ -302,7 +302,12 @@ class LicenseClient:
         else:
             result.update(state="ready", message="授权成功，请手动启动自动化。")
         if authorized and state["last_error"] == "service_unavailable":
-            result["message"] += " 授权服务暂不可达，当前有效离线凭证仍可使用。"
+            if result["can_restart_offline"]:
+                result["message"] += " 本次开机内，离线凭证到期前可重新启动机器人。重启电脑后须联网验证。"
+            elif can_run:
+                result["message"] += " 本次可继续运行，停止后须联网验证才能再次启动。"
+            else:
+                result["message"] += " 授权服务暂不可达，请联网重新验证。"
         return result
 
     def snapshot(self, account: str = "") -> dict:
