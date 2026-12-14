@@ -422,7 +422,8 @@ def test_natural_capability_failure_keeps_internal_details_private(caplog, error
 
 
 def test_recent_action_remains_available_when_disk_write_fails(tmp_path, monkeypatch):
-    from runtime.jiang_capability_router.state import RecentActionStore
+    import importlib
+    RecentActionStore = importlib.import_module('capability_discovery_tests.state').RecentActionStore
 
     store = RecentActionStore(tmp_path / "actions.json")
     def unavailable():
