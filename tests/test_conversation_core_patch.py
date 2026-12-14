@@ -43,3 +43,9 @@ def test_conversation_core_hot_update_removes_explicit_memory_phrases(
     assert "if len(phrases) >= 20" not in source
     assert 'errors.append(f"长期记忆: {exc}")' in source
     assert 'errors.append(f"情感状态: {exc}")' in source
+
+    plugin = (target / "main.py").read_text(encoding="utf-8")
+    capture = plugin.split("def _log_message_capture_diag(", 1)[1].split("@filter.", 1)[0]
+    assert "[消息采集] {reason} count={count}" in capture
+    assert "get_sender_id" not in capture and "get_group_id" not in capture
+    assert "preview" not in capture and "message_text" not in capture.split("-> None:", 1)[1]

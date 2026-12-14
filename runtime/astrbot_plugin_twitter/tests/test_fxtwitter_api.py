@@ -239,6 +239,29 @@ async def test_timeline_deduplicates_ids_across_pages(api_module):
 
 
 @pytest.mark.asyncio
+async def test_nitter_check_keeps_safe_failure_reasons_and_recovers(api_module):
+    api = api_module.TwitterAPI()
+    urls = ["https://first.test/private-path", "https://second.test"]
+    results = iter([httpx.ConnectTimeout("secret-proxy"), 503, 200])
+
+    def respond(request):
+        result = next(results)
+        if isinstance(result, Exception):
+            raise result
+        return httpx.Response(result)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        api._client = client
+        assert await api.check_website_available(urls) is None
+        assert not api.is_ready
+        assert "连接超时" in api.nitter_check_error and "HTTP 503" in api.nitter_check_error
+        assert await api.check_website_available(urls) == urls[0]
+        assert api.is_ready and not api.nitter_check_error
+    assert all(level != "warning" and "secret-proxy" not in text and "private-path" not in text
+               for level, text in api_module.logger.messages)
+
+
+@pytest.mark.asyncio
 async def test_provider_clients_use_matching_request_headers(api_module):
     nitter_api = api_module.TwitterAPI(provider="nitter")
     fxtwitter_api = api_module.TwitterAPI(provider="fxtwitter")

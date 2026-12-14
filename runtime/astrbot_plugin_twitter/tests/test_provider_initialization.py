@@ -73,6 +73,7 @@ class FakeTwitterAPI:
         self.kwargs = kwargs
         self.provider = kwargs.get("provider", "nitter")
         self.nitter_url = kwargs.get("nitter_url", "")
+        self.nitter_check_error = ""
         self.provider_ready = False
         self.fx_checks = 0
         self.nitter_checks = 0
@@ -399,6 +400,11 @@ async def test_initialization_checks_provider_in_background_and_keeps_recovery(
     plugin_module, provider, health,
 ):
     plugin = plugin_module.TwitterPlugin(object(), {"twitter_data_provider": provider})
+
+    async def empty_store(_key, default):
+        return default
+
+    plugin.get_kv_data = empty_store
     fake = plugin.twitter_api
     entered, release, waiting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     polls = []
@@ -499,6 +505,46 @@ async def test_fxtwitter_polling_retries_until_recovered(plugin_module):
     assert fake.fx_checks == 2
     assert polls == 1
     assert plugin._provider_ready is True
+
+
+@pytest.mark.asyncio
+async def test_nitter_alerts_once_per_interruption_only_with_active_subscribers(plugin_module, monkeypatch):
+    plugin = plugin_module.TwitterPlugin(object(), {})
+    warnings, polls, errors = [], [], []
+    monkeypatch.setattr(plugin_module.logger, "warning", lambda msg: warnings.append((len(errors), msg)))
+    # No subscriptions, paused, legacy enabled, repeated failure, recovery, new failure.
+    states = [None, {"status": False}, {}, {}, {"status": True}, {"status": True}]
+    plugin._running = True
+
+    async def get_subs(_key, _default):
+        current = states[len(errors)]
+        return {} if current is None else {"author": {"subscribers": {"chat": current}}}
+
+    async def check(websites):
+        if len(errors) == 4:
+            return websites[0]
+        plugin.twitter_api.nitter_check_error = "连接超时"
+        return None
+
+    async def check_all():
+        polls.append(len(errors))
+        plugin._provider_ready = False
+
+    async def next_poll():
+        errors.append(plugin.network_settings.status()["provider"]["error"])
+        plugin._running = len(errors) < len(states)
+
+    plugin.get_kv_data = get_subs
+    plugin.twitter_api.check_website_available = check
+    plugin._check_all_subscriptions = check_all
+    plugin._wait_for_next_poll = next_poll
+    await plugin._poll_tweets()
+
+    assert polls == [4]
+    assert errors[4] == ""
+    assert all("连接超时" in errors[i] for i in (0, 1, 2, 3, 5))
+    assert [index for index, _ in warnings] == [2, 5]
+    assert all("Nitter" in message and "连接超时" in message for _, message in warnings)
 
 
 def test_flat_and_grouped_provider_config_are_compatible(plugin_module):

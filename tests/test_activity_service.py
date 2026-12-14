@@ -49,6 +49,24 @@ def test_sdk_evidence_does_not_guess_quota_from_http_status():
     assert classify_error(ValueError("some 401 text"), "15001", "test_provider") == "19000"
 
 
+@pytest.mark.parametrize("source,raw", [
+    ("engine-runtime", "[2026-10-10 10:00:02.118] [Core] [WARN] [v4.26.6] "
+     "[astrbot_plugin_twitter.twitter_api:396]: 所有 Nitter 镜像站均不可用"),
+    ("engine-service", "[10:00:02.118] [Core] [WARN] [回复引擎_plugin_twitter.main:605]: "
+     "\x1b[33mNitter 暂不可用，推特推送将自动重试。数据源检查失败（连接超时），请检查代理出口或数据源地址\x1b[0m"),
+])
+def test_nitter_warning_requires_plugin_evidence_and_explains_recovery(tmp_path, source, raw):
+    service = ActivityService(tmp_path)
+    item = service._item(LogSource(source, "运行核心", tmp_path / "core.log"), raw)
+    assert item["code"] == "17007" and item["level"] == "warning"
+    assert item["title"] == "推特推送数据源暂不可用"
+    assert "自动重试" in item["suggestion"] and "保存并检查" in service.report(item)
+    assert classify_log_code(raw, source="wechat-connection") == ""
+    assert classify_log_code(raw.replace("_plugin_twitter", "_plugin_other"), source=source) == ""
+    assert classify_log_code(raw.replace("[WARN]", "[INFO]"), source=source) == ""
+    assert classify_log_code(raw + "\nOSError: failed", source=source) == ""
+
+
 @pytest.mark.parametrize("source", ["wechat-connection", "message-forward"])
 @pytest.mark.parametrize("logger", ["hook_bridge.app", "微信连接.app"])
 @pytest.mark.parametrize("message", [
@@ -266,6 +284,24 @@ def test_feed_redacts_secrets_and_private_content_in_every_field(tmp_path):
         assert secret not in text
     value = diagnostic_text({"messages": [{"content": "nested-secret"}], "password": "sensitive"}, tmp_path)
     assert "nested-secret" not in value and "sensitive" not in value
+
+
+def test_message_capture_redacts_identifiers_and_preview_in_nearby_logs(tmp_path):
+    path = tmp_path / "logs/astrbot-core.log"
+    path.parent.mkdir()
+    path.write_text(
+        "[2026-10-10 10:00:01] [Core] [INFO] [astrbot_plugin_self_learning.main:265]: "
+        "[消息采集] skip:capture_disabled count=17, platform=aiocqhttp, type=MessageType.GROUP_MESSAGE, "
+        "group=private-room, sender=private-sender, preview='private-message, \\'private-tail\\''\n"
+        "  next line preview=available\n"
+        "[2026-10-10 10:00:02] [Core] [WARN] other warning\n",
+        encoding="utf-8",
+    )
+    items = ActivityService(tmp_path).recent()
+    warning = next(item for item in items if item["level"] == "warning")
+    for text in (warning["context"], warning["report"]):
+        assert "skip:capture_disabled count=17" in text and "next line preview=available" in text
+    assert "private-" not in json.dumps(items, ensure_ascii=False)
 
 
 def test_duplicates_merge_only_within_five_minutes_and_ids_survive_refresh(tmp_path):
