@@ -39,6 +39,7 @@ from .provider import (
     OpenAIProviderProfile,
     discover_openai_models,
     normalize_api_base,
+    normalize_service_kind,
     provider_source_id,
     supports_thinking_toggle,
 )
@@ -88,10 +89,16 @@ class ModelApiMixin:
             )
             if original_id and selected is None:
                 raise ValueError("所选模型服务不存在，请刷新后重试。")
-            service_kind = str(
+            service_kind = normalize_service_kind(
                 values.get("service_kind")
                 or (getattr(selected, "service_kind", "chat") if selected is not None else "chat")
-            ).strip().casefold()
+            )
+            model = str(values.get("model") or "").strip()
+            if (selected is not None and selected.is_default and selected.model == model
+                    and service_kind != "chat"):
+                raise ProviderTestError(
+                    "此模型正在用于回复，请先切换默认回复模型，再更改用途。", code="15001"
+                )
             chat_services = [
                 item for item in services
                 if getattr(item, "service_kind", "chat") == "chat"
@@ -111,7 +118,6 @@ class ModelApiMixin:
             current = load_provider_profile(self._install_root)
             api_key = _provider_api_key(values, selected)
             api_base = normalize_api_base(str(values.get("api_base") or ""))
-            model = str(values.get("model") or "").strip()
             profile = OpenAIProviderProfile(
                 api_key=api_key,
                 api_base=api_base,

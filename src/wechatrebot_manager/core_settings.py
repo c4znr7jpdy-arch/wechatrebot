@@ -26,6 +26,14 @@ _WRITE_ENDPOINTS = frozenset({
 })
 
 
+class CoreSettingsPartialError(PluginCenterError):
+    """The plugin committed this revision before identity persistence failed."""
+
+    def __init__(self, saved_revision: str) -> None:
+        self.saved_revision = saved_revision
+        super().__init__("核心配置已保存，机器人名称或管理员设置未全部保存。请重试保存。")
+
+
 class RobotCoreSettingsService:
     def __init__(self, features: PluginCenterService) -> None:
         self.features = features
@@ -209,11 +217,14 @@ class RobotCoreSettingsService:
         saved_core = self.features.save(
             ROBOT_CORE_FEATURE_ID, normalized, revision or None
         )
-        saved_settings = save_robot_settings(
-            self.features.install_root,
-            RobotSettings(profile=profile, admin_ids=normalized_admins),
-            apply_reply_identity=True,
-        )
+        try:
+            saved_settings = save_robot_settings(
+                self.features.install_root,
+                RobotSettings(profile=profile, admin_ids=normalized_admins),
+                apply_reply_identity=True,
+            )
+        except (OSError, ValueError, PluginCenterError) as exc:
+            raise CoreSettingsPartialError(saved_core["revision"]) from exc
         saved_core["brand"] = {
             **saved_settings.profile.to_dict(),
             "admin_id": saved_settings.admin_id,

@@ -38,7 +38,7 @@ from .customer_maintenance import CustomerMaintenanceService, MaintenanceBusyErr
 from .environment import WECHAT_DOWNLOAD_URL
 from .error_catalog import load_error_catalog, classify_error
 from .experience import ExperienceError, ExperienceService
-from .core_settings import RobotCoreSettingsService
+from .core_settings import CoreSettingsPartialError, RobotCoreSettingsService
 from .group_policy import GroupPolicyError, GroupPolicyService
 from .lifecycle import LifecycleController
 from .licensing.api import LicensingApiMixin
@@ -781,6 +781,10 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
                 config, revision, identity
             )
             return self._ok(saved)
+        except CoreSettingsPartialError as exc:
+            result = self._failed(exc, "15001")
+            result["error"].update(message=str(exc), saved_revision=exc.saved_revision)
+            return result
         except (OSError, ValueError, PluginCenterError) as exc:
             return self._failed(exc, "15001")
 
