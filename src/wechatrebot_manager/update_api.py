@@ -20,6 +20,7 @@ from .updates import (
     UpdateError,
     UpdateRelease,
     check_for_update,
+    cleanup_stale_update_workdirs,
     create_update_plan,
     launch_update_helper,
     load_update_channel,
@@ -249,9 +250,21 @@ class UpdateApiMixin:
                     state="success",
                     version=self._startup_update_to,
                 )
+                confirmed_version = str(
+                    committed.get("active_version")
+                    or committed.get("active")
+                    or self._startup_update_to
+                )
+
+                def _cleanup_after_ab_confirm() -> None:
+                    cleanup_old_version_slots(self._install_root)
+                    cleanup_stale_update_workdirs(
+                        self._install_root,
+                        current_version=confirmed_version,
+                    )
+
                 threading.Thread(
-                    target=cleanup_old_version_slots,
-                    args=(self._install_root,),
+                    target=_cleanup_after_ab_confirm,
                     daemon=True,
                     name="wechatrebot-slot-cleanup",
                 ).start()

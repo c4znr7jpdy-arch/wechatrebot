@@ -63,6 +63,7 @@ window.createScheduledTasks = function (helpers) {
     state.scheduledLoad += 1;
     state.scheduledContextRequest = null;
     state.scheduledContext = null;
+    state.scheduledChatFilter = null;
     state.scheduledCommandCatalog = [];
     state.schedules = [];
     state.agentSchedules = [];

@@ -356,7 +356,7 @@ window.createModelServices = function (helpers) {
         || (on("groq.com") && /^(qwen3\.6-27b|qwen3\.8-27b)/.test(leaf))
         || (on("cerebras.ai") && leaf === "zai-glm-4.7")
         || (ollama && !leaf.includes("gpt-oss") && /^(qwen3|qwen-3|deepseek-v3\.1|deepseek-r1|glm-4\.7)/.test(leaf))
-        || (on("x.ai", "xiuxianjyj.xin") && /^(grok-4\.5|grok-4\.6)/.test(leaf))
+        || (on("x.ai", "yyslss.online", "xiuxianjyj.xin") && /^(grok-4\.5|grok-4\.6)/.test(leaf))
         || (on("googleapis.com") && /^gemini-(?:2\.5|3\.8)-flash(?:-lite)?/.test(leaf))
         || (on("openai.com", "openai.azure.com", "services.ai.azure.com", "models.inference.ai.azure.com") && openai);
     } catch (_) { return false; }

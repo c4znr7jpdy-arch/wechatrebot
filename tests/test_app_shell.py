@@ -299,7 +299,7 @@ def test_bootstrap_exposes_update_check_interval(monkeypatch, tmp_path: Path) ->
     assert result["data"]["update"]["check_interval_seconds"] == 600
     assert result["data"]["provider"] == {
         "configured": False,
-        "api_base": "https://api.xiuxianjyj.xin/v1",
+        "api_base": "https://api.yyslss.online/v1",
         "model": "grok-4.6",
         "api_key_configured": False,
     }
@@ -424,7 +424,7 @@ def test_first_provider_save_uses_jyjapi_grok_source(
     result = api.save_provider(
         {
             "api_key": "customer-secret",
-            "api_base": "https://api.xiuxianjyj.xin/v1",
+            "api_base": "https://api.yyslss.online/v1",
             "model": "grok-4.6",
         }
     )
@@ -756,7 +756,7 @@ def test_switching_an_existing_service_preset_uses_the_new_source(
         {
             "provider_id": selected.provider_id,
             "api_key": "customer-secret",
-            "api_base": "https://api.xiuxianjyj.xin/v1",
+            "api_base": "https://api.yyslss.online/v1",
             "model": "grok-4.6",
         }
     )

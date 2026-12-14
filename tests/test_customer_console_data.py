@@ -120,7 +120,7 @@ def test_multiple_model_services_share_one_catalog_and_default(tmp_path: Path) -
     install, _ = _install(tmp_path)
     grok = OpenAIProviderProfile(
         api_key="free-service-key",
-        api_base="https://api.xiuxianjyj.xin/v1",
+        api_base="https://api.yyslss.online/v1",
         model="grok-4.6",
         source_id="jyjapi",
     )
@@ -237,7 +237,7 @@ def test_provider_references_are_named_and_migrated_before_deletion(
     install, _ = _install(tmp_path)
     grok = OpenAIProviderProfile(
         api_key="free-service-key",
-        api_base="https://api.xiuxianjyj.xin/v1",
+        api_base="https://api.yyslss.online/v1",
         model="grok-4.6",
         source_id="jyjapi",
     )

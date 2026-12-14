@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+import math
 from pathlib import Path
 import re
 import secrets
@@ -147,13 +148,19 @@ class LicenseClient:
         mono_delta = self.clock.monotonic() - state["monotonic_time"]
         # A restored cache must not become younger after a reboot and wall-clock
         # rollback. Offline use is restricted to the same verified Windows boot.
-        elapsed = max(0, wall_delta, mono_delta)
         try:
             same_boot = self._boot_id() == state["boot_id"]
         except LicenseError:
             same_boot = False
         rollback = (wall_delta < -CLOCK_ROLLBACK_TOLERANCE or mono_delta < 0
                     or not same_boot or state["requires_online"])
+        # Within the same verified boot, advance trusted_time strictly by the
+        # monotonic clock so forward NTP wall-clock corrections never push
+        # trusted_time ahead of real UTC.
+        if same_boot and mono_delta >= 0:
+            elapsed = mono_delta
+        else:
+            elapsed = max(0, wall_delta, mono_delta)
         return state["trusted_time"] + elapsed, bool(rollback)
 
     def _boot_id(self) -> str:
@@ -234,6 +241,7 @@ class LicenseClient:
             "valid_until": 0, "lease_until": 0, "expires_text": "", "remaining_seconds": 0,
             "plans": [{"id": key, **spec} for key, spec in PLANS.items()],
             "last_error": "", "refresh_after": 0, "run_id": "", "run_granted_at": 0,
+            "clock_behind_seconds": 0,
         }
 
     def _snapshot(self, channel: LicenseChannel, device: DeviceIdentity | None, state: dict,
@@ -257,6 +265,7 @@ class LicenseClient:
         authorized = not reason or reason == "account_mismatch"
         can_run = bool(authorized and account and account == payload["account"]
                        and self._grant_matches(state["run_grant"], payload, now))
+        wall_behind = max(0.0, now - self.clock.time())
         result.update(
             authorized=authorized, can_connect=authorized, can_run=can_run,
             account=payload["account"], license_id=payload["license_id"], plan=payload["plan"],
@@ -266,6 +275,7 @@ class LicenseClient:
             last_error=state["last_error"], refresh_after=state["refresh_after"],
             run_id=state["run_grant"]["run_id"] if can_run else "",
             run_granted_at=state["run_grant"]["granted_at"] if can_run else 0,
+            clock_behind_seconds=int(math.ceil(wall_behind)) if wall_behind > 0 else 0,
         )
         if reason:
             messages = {

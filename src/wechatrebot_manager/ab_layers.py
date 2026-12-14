@@ -228,6 +228,10 @@ def extract_verified_layer(
         for index, (relative, info, expected_sha, expected_size) in enumerate(planned, start=1):
             target = _checked_target(root, relative)
             fs_target = extended_windows_path(target)
+            if fs_target.exists() or fs_target.is_symlink() or (
+                hasattr(fs_target, "is_junction") and fs_target.is_junction()
+            ):
+                raise PayloadError(f"分层文件目标路径已存在或与其他层冲突：{relative.as_posix()}")
             with bundle.open(info) as reader:
                 actual_sha = _copy_stream_and_hash(reader, fs_target, max_bytes=expected_size)
             if fs_target.stat().st_size != expected_size or actual_sha != expected_sha:

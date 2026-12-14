@@ -1,0 +1,223 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+index 6285912..18691e7 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -1376,6 +1376,76 @@ class BridgeApplication:
+             }
+         return {}
+ 
++    @classmethod
++    def _voice_xml_metadata(cls, data: Mapping[str, Any]) -> dict[str, int]:
++        for field in ("content_xml", "real_content", "content"):
++            raw = str(cls._field(data, field, default="")).strip()
++            if not raw:
++                continue
++            decoded = raw
++            for _ in range(5):
++                next_value = unescape(decoded)
++                if next_value == decoded:
++                    break
++                decoded = next_value
++            try:
++                root = ET.fromstring(decoded)
++            except ET.ParseError:
++                continue
++            voice = next(
++                (
++                    node
++                    for node in root.iter()
++                    if str(node.tag).rsplit("}", 1)[-1].lower() == "voicemsg"
++                ),
++                None,
++            )
++            if voice is None:
++                continue
++            attributes = {
++                str(key).rsplit("}", 1)[-1].replace("_", "").lower(): str(value)
++                for key, value in voice.attrib.items()
++            }
++
++            def positive_integer(*names: str) -> int:
++                for name in names:
++                    try:
++                        value = int(attributes.get(name, ""))
++                    except (TypeError, ValueError):
++                        continue
++                    if value > 0:
++                        return value
++                return 0
++
++            return {
++                "length": positive_integer("length"),
++                "voice_length": positive_integer("voicelength"),
++            }
++        return {}
++
++    @classmethod
++    def _has_emoji_xml(cls, data: Mapping[str, Any]) -> bool:
++        for field in ("content_xml", "real_content", "content"):
++            raw = str(cls._field(data, field, default="")).strip()
++            if not raw:
++                continue
++            decoded = raw
++            for _ in range(5):
++                next_value = unescape(decoded)
++                if next_value == decoded:
++                    break
++                decoded = next_value
++            try:
++                root = ET.fromstring(decoded)
++            except ET.ParseError:
++                continue
++            if any(
++                str(node.tag).rsplit("}", 1)[-1].lower() == "emoji"
++                for node in root.iter()
++            ):
++                return True
++        return False
++
+     async def _wait_for_media_download(
+         self,
+         destination: Path,
+@@ -1714,6 +1784,14 @@ class BridgeApplication:
+                 )
+                 return event
+             elif event.message_type == 47:
++                candidate_source = event.raw if isinstance(event.raw, Mapping) else data
++                cdn_candidates = callback_image_candidates_from_payload(candidate_source)
++                if cdn_candidates and await self._download_cdn_candidates(
++                    destination,
++                    cdn_candidates,
++                    event.message_id,
++                ):
++                    return replace(event, media_path=destination)
+                 total_len = int(
+                     self._field(
+                         data,
+@@ -1723,6 +1801,12 @@ class BridgeApplication:
+                         default=image_buffer_size,
+                     )
+                 )
++                if total_len <= 0 and image_buffer_size <= 0 and self._has_emoji_xml(data):
++                    logger.debug(
++                        "skipped native image download for emoji message=%s without image buffer",
++                        event.message_id,
++                    )
++                    return event
+                 payload = {
+                     "to_user": self._field(data, "to_user", "ToUserName", "toUserName"),
+                     "from_user": self._field(data, "from_user", "FromUserName", "fromUserName"),
+@@ -1742,9 +1826,31 @@ class BridgeApplication:
+                     "path": str(destination),
+                 }
+             elif event.message_type == 34:
++                voice_metadata = self._voice_xml_metadata(data)
++                if advertised_size <= 0 and voice_metadata.get("length", 0) > 0:
++                    advertised_size = int(voice_metadata["length"])
++                    if advertised_size > self.settings.media_max_bytes:
++                        logger.warning(
++                            "rejected inbound media larger than %s bytes for message %s",
++                            self.settings.media_max_bytes,
++                            event.message_id,
++                        )
++                        return event
++                voice_length_default = (
++                    voice_metadata.get("length")
++                    or voice_metadata.get("voice_length")
++                    or ""
++                )
+                 payload = {
+                     "newMsgId": event.message_id,
+-                    "length": str(self._field(data, "length", "voiceLength", default="")),
++                    "length": str(
++                        self._field(
++                            data,
++                            "length",
++                            "voiceLength",
++                            default=voice_length_default,
++                        )
++                    ),
+                     "MsgId": str(self._field(data, "MsgId", "msgId", default="")),
+                     "path": str(destination),
+                 }
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+index 477a72f..e327c04 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+@@ -622,6 +622,23 @@ def create_callback_app(
+         return web.json_response({"ok": True})
+ 
+     async def send_raw_xml(request: web.Request) -> web.Response:
++        if "Origin" in request.headers:
++            return _manager_error("已拒绝浏览器跨站请求", 403)
++        remote = (request.remote or "").split("%", 1)[0]
++        try:
++            loopback = ipaddress.ip_address(remote).is_loopback
++        except ValueError:
++            loopback = False
++        if not loopback:
++            return _manager_error("原始消息发送仅允许本机访问", 403)
++        expected_token = str(manager_query_token or "")
++        if not expected_token:
++            return _manager_error("访问凭证尚未配置", 503)
++        provided_token = request.headers.get("X-WeChatReBot-Token", "")
++        if not hmac.compare_digest(
++            provided_token.encode("utf-8"), expected_token.encode("utf-8")
++        ):
++            return _manager_error("访问凭证无效", 401)
+         try:
+             payload = await request.json()
+         except web.HTTPRequestEntityTooLarge:
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/hook_client.py b/hook_41827_astrbot_bridge/src/hook_bridge/hook_client.py
+index d1c5eb6..73ec010 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/hook_client.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/hook_client.py
+@@ -1074,7 +1074,8 @@ class HookClient:
+         return dict(data)
+ 
+     async def download_image(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+-        return await self._post("/api/download_img", payload, retry_read=True)
++        # Starting a native download twice can corrupt or stall the destination file.
++        return await self._post("/api/download_img", payload, retry_read=False)
+ 
+     async def download_cdn(
+         self,
+@@ -1104,7 +1105,8 @@ class HookClient:
+         )
+ 
+     async def download_voice(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+-        return await self._post("/api/download_voice", payload, retry_read=True)
++        # Starting a native download twice can corrupt or stall the destination file.
++        return await self._post("/api/download_voice", payload, retry_read=False)
+ 
+     async def download_video(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+         # This endpoint starts a native WeChat download and can remain busy for
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+index f6140c8..ea519b2 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+@@ -890,7 +890,7 @@ class OneBotActionRouter:
+         if action == "send_voice":
+             if str(params.get("_wechatrebot_delivery") or "").casefold() == "scheduled":
+                 return self._failed("定时任务暂不支持语音消息。", echo, 1403)
+-            target, _ = self._target(action, params)
++            target, is_group = self._target(action, params)
+             source = str(
+                 params.get("file")
+                 or params.get("file_id")
+@@ -899,11 +899,14 @@ class OneBotActionRouter:
+                 or params.get("slik_file")
+                 or ""
+             )
++            target_key = "group_id" if is_group else "user_id"
+             return await self._send_message(
+                 action,
+                 {
+-                    "user_id": target,
++                    target_key: target,
+                     "message": [{"type": "record", "data": {"file": source}}],
++                    "_wechatrebot_delivery": params.get("_wechatrebot_delivery"),
++                    "_wechatrebot_wake": params.get("_wechatrebot_wake"),
+                 },
+                 echo,
+             )

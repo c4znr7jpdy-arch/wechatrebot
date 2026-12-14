@@ -355,7 +355,7 @@ def test_provider_hot_apply_preserves_extended_fields_and_verifies_default(
     client.save_provider(
         OpenAIProviderProfile(
             api_key="new-key",
-            api_base="https://api.xiuxianjyj.xin/v1",
+            api_base="https://api.yyslss.online/v1",
             model="grok-4.6",
             source_id="jyjapi",
         )
@@ -395,7 +395,7 @@ def test_provider_hot_apply_handles_null_modalities_as_unverified(
         client.save_provider(
             OpenAIProviderProfile(
                 api_key="new-key",
-                api_base="https://api.xiuxianjyj.xin/v1",
+                api_base="https://api.yyslss.online/v1",
                 model="grok-4.6",
                 source_id="jyjapi",
             )

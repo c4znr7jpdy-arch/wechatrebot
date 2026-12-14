@@ -152,11 +152,11 @@ location /short-drama/ {
 ```
 
 配置 `stateless_player_url` 后，单集完整版和多集资源都会生成
-`player.xiuxianjyj.xin/short-drama/player` 地址；视频清单和分片仍由用户浏览器
+`player.yyslss.online/short-drama/player` 地址；视频清单和分片仍由用户浏览器
 直连资源站，不经过机器人服务器中转。未配置该地址时，插件回退到
 `player_url_template` 指定的公共播放器。
 
-当前项目已部署为 `https://player.xiuxianjyj.xin`。为避免本地隧道意外和 VPS
+当前项目已部署为 `https://player.yyslss.online`。为避免本地隧道意外和 VPS
 承载视频流，公网入口由 VPS Nginx 提供静态播放器页面和鉴权的短令牌接口；
 页面读取完整清单后仍由用户浏览器直连资源站，VPS 不代理视频清单和分片。相关
 文件位于 `deploy/nginx/short_drama_player.conf`、

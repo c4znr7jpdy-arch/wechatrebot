@@ -459,7 +459,7 @@ class ChatHistoryService:
         try:
             upper_id = None
             if strict and source.is_file():
-                uri = f"file:{source.resolve().as_posix()}?mode=ro"
+                uri = source.resolve().as_uri() + "?mode=ro"
                 connection = sqlite3.connect(uri, uri=True, timeout=2)
                 try:
                     upper_id = connection.execute("SELECT MAX(id) FROM messages").fetchone()[0] or 0
@@ -493,7 +493,7 @@ class ChatHistoryService:
             last_id = int(row[0]) if row else 0
             backfill_complete = bool(row[1]) if row else False
             backfill_cursor = int(row[2]) if row else 0
-            source_uri = f"file:{source_path.resolve().as_posix()}?mode=ro"
+            source_uri = source_path.resolve().as_uri() + "?mode=ro"
             try:
                 source = sqlite3.connect(source_uri, uri=True, timeout=2)
                 source.row_factory = sqlite3.Row
@@ -624,7 +624,9 @@ class ChatHistoryService:
                     datetime.now().astimezone().isoformat(),
                 ),
             )
-            return len(rows)
+            imported = len(rows)
+        self._query_cache.invalidate()
+        return imported
 
     @cached_history_read
     def conversations(
@@ -895,7 +897,9 @@ class ChatHistoryService:
             cursor = connection.execute(
                 f"DELETE FROM messages WHERE {' AND '.join(clauses)}", params
             )
-            return max(0, cursor.rowcount)
+            deleted = max(0, cursor.rowcount)
+        self._query_cache.invalidate()
+        return deleted
 
     def delete_before(
         self,
@@ -923,7 +927,9 @@ class ChatHistoryService:
             cursor = connection.execute(
                 f"DELETE FROM messages WHERE {' AND '.join(clauses)}", params
             )
-            return max(0, cursor.rowcount)
+            deleted = max(0, cursor.rowcount)
+        self._query_cache.invalidate()
+        return deleted
 
     def export(
         self,

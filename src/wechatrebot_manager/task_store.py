@@ -307,7 +307,13 @@ def normalize_arguments(action: str, arguments: Any, *, draft: bool = False) -> 
     return {}
 
 
-def normalize_task(raw: Any, *, now: datetime | None = None, _allow_test: bool = False) -> dict[str, Any]:
+def normalize_task(
+    raw: Any,
+    *,
+    now: datetime | None = None,
+    _allow_test: bool = False,
+    _allow_legacy_disable: bool = False,
+) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("任务配置格式不正确。")
     account = validate_account(raw.get("account_id"))
@@ -352,7 +358,8 @@ def normalize_task(raw: Any, *, now: datetime | None = None, _allow_test: bool =
     if enabled and not next_occurrences(schedule, now):
         raise ValueError("执行时间已过去，请选择未来的时间。")
     definition_version = raw.get("definition_version", SCHEDULED_COMMAND_VERSION)
-    if type(definition_version) is not int or definition_version < 1:
+    min_version = 0 if (_allow_legacy_disable and not enabled) else 1
+    if type(definition_version) is not int or definition_version < min_version:
         raise ValueError("任务命令定义版本无效，请重新读取后保存。")
     return {"id": task_id, "account_id": account, "name": name, "action": action,
             "arguments": arguments, "targets": normalized_targets, "schedule": schedule,
@@ -518,9 +525,21 @@ class TaskStore:
             raise ValueError("没有找到这个任务，可能已被删除。")
         return self._public(row)
 
-    def save(self, payload: dict[str, Any], *, now: datetime | None = None, _allow_test: bool = False) -> dict[str, Any]:
+    def save(
+        self,
+        payload: dict[str, Any],
+        *,
+        now: datetime | None = None,
+        _allow_test: bool = False,
+        _allow_legacy_disable: bool = False,
+    ) -> dict[str, Any]:
         current = _aware(now)
-        task = normalize_task(payload, now=current, _allow_test=_allow_test)
+        task = normalize_task(
+            payload,
+            now=current,
+            _allow_test=_allow_test,
+            _allow_legacy_disable=_allow_legacy_disable,
+        )
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             for owner in connection.execute("SELECT plan FROM scheduled_task_owners WHERE phase='prepared'"):
@@ -654,8 +673,12 @@ class TaskStore:
 
     def set_enabled(self, account_id: str, task_id: str, enabled: bool, revision: int) -> dict[str, Any]:
         task = self.get(account_id, task_id)
-        task.update(enabled=enabled, draft=False, revision=revision)
-        return self.save(task)
+        task.update(
+            enabled=enabled,
+            draft=False if enabled else bool(task.get("draft", False)),
+            revision=revision,
+        )
+        return self.save(task, _allow_legacy_disable=not enabled)
 
     def delete(self, account_id: str, task_id: str, revision: int) -> None:
         validate_account(account_id)
@@ -715,7 +738,7 @@ class TaskStore:
                 future = next_occurrences(task["schedule"], current, 1)
                 due = datetime.fromisoformat(future[0]).astimezone(timezone.utc).isoformat() if future else None
                 task_status = (
-                    "running" if cursor.rowcount and not skipped
+                    "running" if (cursor.rowcount and not skipped) or running
                     else "enabled" if future else "completed"
                 )
                 connection.execute("UPDATE scheduled_tasks SET next_due=?,status=?,last_result=CASE WHEN ? THEN ? ELSE last_result END WHERE id=?",

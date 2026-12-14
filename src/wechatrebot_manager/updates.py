@@ -320,22 +320,36 @@ def check_for_update(
 ) -> UpdateRelease | None:
     if not channel.enabled:
         return None
-    request = urllib.request.Request(
-        fresh_stable_manifest_url(channel.manifest_url),
-        headers={
-            "Accept": "application/json",
-            "User-Agent": f"WeChatReBot/{current_version}",
-            "Cache-Control": "no-cache",
-        },
-    )
-    try:
-        with urllib.request.urlopen(
-            request, timeout=channel.request_timeout_seconds
-        ) as response:
-            _safe_https_url(response.geturl())
-            content = _read_limited(response, MAX_MANIFEST_BYTES)
-    except (OSError, urllib.error.URLError, ValueError) as exc:
-        raise UpdateError(f"暂时无法连接更新服务：{exc}") from exc
+    content: bytes | None = None
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        request = urllib.request.Request(
+            fresh_stable_manifest_url(channel.manifest_url),
+            headers={
+                "Accept": "application/json",
+                "User-Agent": f"WeChatReBot/{current_version}",
+                "Cache-Control": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=channel.request_timeout_seconds
+            ) as response:
+                _safe_https_url(response.geturl())
+                content = _read_limited(response, MAX_MANIFEST_BYTES)
+            break
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500:
+                raise UpdateError(f"暂时无法连接更新服务：{exc}") from exc
+            last_exc = exc
+        except (OSError, urllib.error.URLError, ValueError) as exc:
+            if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+                raise UpdateError(f"暂时无法连接更新服务：{exc}") from exc
+            last_exc = exc
+        if attempt < 2:
+            time.sleep(0.3 * (attempt + 1))
+    if content is None:
+        raise UpdateError(f"暂时无法连接更新服务：{last_exc}") from last_exc
     try:
         payload = json.loads(content.decode("utf-8-sig"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1714,6 +1728,7 @@ def cleanup_stale_update_workdirs(
     install_root: str | Path,
     *,
     minimum_age_seconds: int = 3600,
+    current_version: str = "",
 ) -> int:
     updates = Path(install_root).expanduser().resolve() / "updates"
     try:
@@ -1721,6 +1736,12 @@ def cleanup_stale_update_workdirs(
     except OSError:
         return 0
     cutoff = time.time() - max(60, minimum_age_seconds)
+    parsed_current: Version | None = None
+    if current_version:
+        try:
+            parsed_current = Version(current_version)
+        except InvalidVersion:
+            parsed_current = None
     removed = 0
     for candidate in candidates:
         try:
@@ -1728,11 +1749,24 @@ def cleanup_stale_update_workdirs(
                 hasattr(candidate, "is_junction") and candidate.is_junction()
             ):
                 continue
-            if not candidate.is_dir() or candidate.stat().st_mtime > cutoff:
+            if not candidate.is_dir():
+                continue
+            superseded = False
+            if parsed_current is not None:
+                parts = candidate.name.removeprefix(".pending-").rsplit("-", 1)
+                if len(parts) == 2 and parts[0]:
+                    try:
+                        superseded = Version(parts[0]) <= parsed_current
+                    except InvalidVersion:
+                        superseded = False
+            if not superseded and candidate.stat().st_mtime > cutoff:
                 continue
             candidate.resolve().relative_to(updates.resolve())
-            if (candidate.stat().st_mtime > time.time() - UPDATE_CACHE_MAX_AGE_SECONDS
-                    and has_update_cache_receipt(candidate)):
+            if (
+                not superseded
+                and candidate.stat().st_mtime > time.time() - UPDATE_CACHE_MAX_AGE_SECONDS
+                and has_update_cache_receipt(candidate)
+            ):
                 continue
             shutil.rmtree(_extended_windows_path(candidate))
             removed += 1

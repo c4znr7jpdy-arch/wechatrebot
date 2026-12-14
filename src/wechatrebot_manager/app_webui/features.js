@@ -391,7 +391,8 @@ window.createFeatureController = function (helpers) {
       manageImageModels.addEventListener("click", openImageModelServices);
       manageImageModels.disabled = state.featureSaving;
     }
-    $$(".config-tabs button").forEach((button) => button.addEventListener("click", () => {
+    const detailRoot = $("#featureDetail");
+    $$(".config-tabs button", detailRoot).forEach((button) => button.addEventListener("click", () => {
       if (button.disabled || state.featureSaving) return;
       const changed = state.featureTab !== button.dataset.tab;
       try {
@@ -429,7 +430,7 @@ window.createFeatureController = function (helpers) {
     });
     if (featureForm) syncFeatureDependencies(featureForm);
     featureForm?.addEventListener("submit", (event) => { event.preventDefault(); saveFeature(); });
-    $$(".config-input[data-type='bool']").forEach((input) => input.addEventListener("change", () => {
+    $$(".config-input[data-type='bool']", featureForm || detailRoot).forEach((input) => input.addEventListener("change", () => {
       const label = input.closest(".toggle")?.querySelector("span:last-child");
       if (label) label.textContent = input.checked ? "已启用" : "已停用";
       if (featureForm) syncFeatureDependencies(featureForm);
@@ -449,14 +450,14 @@ window.createFeatureController = function (helpers) {
         syncFeatureDependencies(featureForm);
       }));
     }
-    $$(".secret-reveal").forEach((button) => button.addEventListener("click", () => {
+    $$(".secret-reveal", featureForm || detailRoot).forEach((button) => button.addEventListener("click", () => {
       const input = document.getElementById(button.getAttribute("aria-controls"));
       const visible = input.type === "password";
       input.type = visible ? "text" : "password";
       button.textContent = visible ? "隐藏密钥" : "显示密钥";
       button.setAttribute("aria-pressed", String(visible));
     }));
-    $$(".group-field-button").forEach((button) => button.addEventListener("click", () => addGroupToField(button.dataset.target)));
+    $$(".group-field-button", featureForm || detailRoot).forEach((button) => button.addEventListener("click", () => addGroupToField(button.dataset.target)));
     $$("textarea", $("#featureForm") || $("#featureDetail")).forEach(growTextarea);
     $("#saveFeature")?.addEventListener("click", saveFeature);
     $("#refreshFeature")?.addEventListener("click", () => openFeature(state.selectedFeature, false, true));

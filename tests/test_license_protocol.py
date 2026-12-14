@@ -184,5 +184,5 @@ def test_packaged_channel_pins_the_commercial_trust_root():
     packaged = Path(wechatrebot_manager.__file__).with_name("licensing-channel.json")
     channel = _read_channel(packaged)
     assert channel.enabled and channel.ready
-    assert channel.service_url == "https://ss.xiuxianjyj.xin/wechatrebot-license"
+    assert channel.service_url == "https://ss.yyslss.online/wechatrebot-license"
     assert set(channel.public_keys) == {"b2c3cac3613bdfcb"}

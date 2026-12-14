@@ -9,7 +9,11 @@ import sqlite3
 import time
 from urllib.parse import quote
 
-from .group_directory import GroupDirectoryError, GroupDirectoryService
+from .group_directory import (
+    GroupDirectoryError,
+    GroupDirectoryService,
+    GroupDirectoryUnavailable,
+)
 
 
 class ContactDirectoryService(GroupDirectoryService):
@@ -39,10 +43,28 @@ class ContactDirectoryService(GroupDirectoryService):
             .replace("群信息", "联系人信息")
         )
 
+    def _clear_current_account(self, account: str, *, state_locked: bool) -> None:
+        def clear() -> None:
+            if self._account == account or self._contact_account == account:
+                super(ContactDirectoryService, self)._clear_current_account(
+                    account, state_locked=True
+                )
+                self._reset_contact_state("")
+
+        if state_locked:
+            clear()
+            return
+        with self._lock:
+            clear()
+
     def _connection(self):
         try:
             return super()._connection()
+        except GroupDirectoryUnavailable as exc:
+            raise GroupDirectoryUnavailable(self._contact_message(str(exc))) from None
         except GroupDirectoryError as exc:
+            if self._account != self._contact_account:
+                self._reset_contact_state(self._account)
             raise GroupDirectoryError(self._contact_message(str(exc))) from None
 
     def _request(
@@ -64,6 +86,8 @@ class ContactDirectoryService(GroupDirectoryService):
                 state_locked=state_locked,
                 verify_account=verify_account,
             )
+        except GroupDirectoryUnavailable as exc:
+            raise GroupDirectoryUnavailable(self._contact_message(str(exc))) from None
         except GroupDirectoryError as exc:
             raise GroupDirectoryError(self._contact_message(str(exc))) from None
 
@@ -100,25 +124,35 @@ class ContactDirectoryService(GroupDirectoryService):
 
     def list(self, refresh: bool = False) -> dict[str, object]:
         """Return the active account's private-contact directory in memory only."""
-        with self._lock:
-            try:
+        try:
+            with self._lock:
                 port, token, account = self._connection()
                 if account != self._contact_account:
                     self._reset_contact_state(account)
-                if refresh or self._directory_snapshot is None:
-                    suffix = "&refresh=1" if refresh else ""
-                    data = self._request(
-                        port,
-                        token,
-                        account,
-                        f"/api/manager/contacts?directory=1{suffix}",
-                        state_locked=True,
-                    )
-                    items = [
-                        normalized
-                        for item in data.get("items") or []
-                        if (normalized := self._public_contact(item)) is not None
-                    ]
+                generation = self._account_generation
+                needs_fetch = refresh or self._directory_snapshot is None
+                if not needs_fetch:
+                    snapshot = copy.deepcopy(self._directory_snapshot)
+            if needs_fetch:
+                suffix = "&refresh=1" if refresh else ""
+                data = self._request(
+                    port,
+                    token,
+                    account,
+                    f"/api/manager/contacts?directory=1{suffix}",
+                    state_locked=False,
+                )
+                items = [
+                    normalized
+                    for item in data.get("items") or []
+                    if (normalized := self._public_contact(item)) is not None
+                ]
+                with self._lock:
+                    if (
+                        self._account != account
+                        or self._account_generation != generation
+                    ):
+                        raise GroupDirectoryError("微信账号已变化，请重新刷新联系人列表。")
                     self._directory_snapshot = {
                         **data,
                         "items": items,
@@ -129,26 +163,33 @@ class ContactDirectoryService(GroupDirectoryService):
                         {str(item["user_id"]): copy.deepcopy(item) for item in items}
                     )
                     self._loaded_contacts.update(str(item["user_id"]) for item in items)
-                return {
-                    **copy.deepcopy(self._directory_snapshot),
-                    "stale": False,
-                    "message": "读取的是当前微信通讯录；查看和刷新不会向联系人发送消息。",
-                }
-            except (GroupDirectoryError, OSError, ValueError) as exc:
+                    snapshot = copy.deepcopy(self._directory_snapshot)
+            return {
+                **snapshot,
+                "stale": False,
+                "message": "读取的是当前微信通讯录；查看和刷新不会向联系人发送消息。",
+            }
+        except GroupDirectoryUnavailable:
+            raise
+        except (GroupDirectoryError, OSError, ValueError) as exc:
+            with self._lock:
                 if self._account != self._contact_account:
                     self._reset_contact_state(self._account)
-                fallback = self._directory_snapshot or {
-                    "items": [],
-                    "total": 0,
-                    "account_id": self._contact_account,
-                    "updated_at": None,
-                    "truncated": False,
-                }
-                return {
-                    **copy.deepcopy(fallback),
-                    "stale": True,
-                    "message": str(exc),
-                }
+                fallback = copy.deepcopy(
+                    self._directory_snapshot
+                    or {
+                        "items": [],
+                        "total": 0,
+                        "account_id": self._contact_account,
+                        "updated_at": None,
+                        "truncated": False,
+                    }
+                )
+            return {
+                **fallback,
+                "stale": True,
+                "message": str(exc),
+            }
 
     def profile(self, user_id: str) -> dict[str, object]:
         """Read a current contact profile after validating the active directory."""
@@ -217,6 +258,8 @@ class ContactDirectoryService(GroupDirectoryService):
         try:
             with self._lock:
                 port, token, account = self._connection()
+                generation = self._account_generation
+            guard = lambda a=account, g=generation: self._is_generation_current(a, g)
             def fetch():
                 data = self._request(port, token, account, f"/api/manager/contacts/{quote(account, safe='')}")
                 item = self._public_contact(data.get("item"))
@@ -226,7 +269,11 @@ class ContactDirectoryService(GroupDirectoryService):
             item = {"user_id": account}
             if wait and not self._portraits.read(account, account)[0]:
                 item = fetch()
-            return self._portraits.enrich(account, item, account, fetch)
+                if not guard():
+                    return {}
+            return self._portraits.enrich(
+                account, item, account, fetch, still_current=guard
+            )
         except (GroupDirectoryError, OSError, ValueError, sqlite3.Error):
             return {}
 

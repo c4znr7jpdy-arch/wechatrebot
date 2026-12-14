@@ -13,12 +13,13 @@ import uuid
 from typing import Callable
 
 from . import __version__
-from .install_paths import INSTALL_MARKER
+from .install_paths import INSTALL_MARKER, extended_windows_path
 from .installed_entries import copy_manager_executable, native_uninstaller
 from .json_io import write_json_atomic
 from .location import chat_history_path, locator_path
 from .shortcuts import remove_windows_shortcuts
 from .updates import _update_wait_pids, _wait_for_process_exit
+from .version_slots import active_version_root
 
 
 UNINSTALL_EXECUTABLE_NAME = "卸载机器人.exe"
@@ -241,8 +242,35 @@ def create_uninstall_plan(
     try:
         if (source.parent / "_internal").is_dir():
             shell_copy = working / "shell"
-            shutil.copytree(source.parent, shell_copy)
+            shutil.copytree(extended_windows_path(source.parent), extended_windows_path(shell_copy))
             helper = shell_copy / source.name
+            manager_src = active_version_root(root) / "manager" / "src"
+            if not (manager_src / "wechatrebot_manager").is_dir():
+                manager_src = root / "manager" / "src"
+            if (manager_src / "wechatrebot_manager").is_dir():
+                isolated_src = working / "versions" / "uninstall" / "manager" / "src"
+                shutil.copytree(
+                    extended_windows_path(manager_src),
+                    extended_windows_path(isolated_src),
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+                write_json_atomic(
+                    working / "current.json",
+                    {
+                        "schema_version": 1,
+                        "active": "uninstall",
+                        "active_version": __version__,
+                        "active_build": 0,
+                        "previous": "",
+                        "previous_version": "",
+                        "previous_build": 0,
+                        "shell_id": "",
+                        "previous_shell_id": "",
+                        "pending_update_id": "",
+                        "pending_from": "",
+                        "pending_attempts": 0,
+                    },
+                )
         else:
             shutil.copy2(source, helper)
         application_pid = int(parent_pid if parent_pid is not None else os.getpid())
@@ -263,7 +291,7 @@ def create_uninstall_plan(
         )
         return UninstallPlan(plan_path, helper)
     except Exception:
-        shutil.rmtree(working, ignore_errors=True)
+        shutil.rmtree(extended_windows_path(working), ignore_errors=True)
         raise
 
 
@@ -273,6 +301,9 @@ def launch_uninstall_helper(plan: UninstallPlan) -> None:
     )
     environment = os.environ.copy()
     environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if (plan.plan_path.parent / "current.json").is_file():
+        environment.pop("WECHATREBOT_INSTALL_ROOT", None)
+        environment.pop("WECHATREBOT_VERSION_ROOT", None)
     subprocess.Popen(
         [
             str(plan.helper_executable),
@@ -682,20 +713,21 @@ def stop_installation_processes(install_root: str | Path) -> int:
 
 
 def _remove_tree(path: Path, *, attempts: int = 10) -> None:
-    if not path.exists():
+    fs_path = extended_windows_path(path)
+    if not fs_path.exists():
         return
     if _is_link_or_junction(path):
         raise UninstallError(f"拒绝删除链接目录：{path}")
     last_error: OSError | None = None
     for attempt in range(attempts):
         try:
-            shutil.rmtree(path)
+            shutil.rmtree(fs_path)
             return
         except FileNotFoundError:
             return
         except OSError as exc:
             last_error = exc
-            for child in path.rglob("*"):
+            for child in fs_path.rglob("*"):
                 try:
                     child.chmod(0o700)
                 except OSError:

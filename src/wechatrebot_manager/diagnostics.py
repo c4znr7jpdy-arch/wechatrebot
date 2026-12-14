@@ -15,14 +15,16 @@ from .wechat_path import validate_wechat_executable
 
 
 _SENSITIVE_KEY = re.compile(
-    r"(?:api.?key|authorization|cookie|credential|password|secret|token)",
+    r"(?:^keys?$|api.?key|authorization|cookie|credential|password|secret|token)",
     re.IGNORECASE,
 )
 _PRIVATE_IDENTIFIER_KEY = re.compile(
     r"(?:admins?_id|wxid|group.?id|user.?id)",
     re.IGNORECASE,
 )
-_SECRET_VALUE = re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")
+_SECRET_VALUE = re.compile(
+    r"(?:\bsk-[A-Za-z0-9_-]{8,}\b|\bAIza[0-9A-Za-z_-]{20,}\b|\btvly-[0-9A-Za-z_-]{8,}\b|\bBearer\s+[A-Za-z0-9._-]{12,}\b)"
+)
 
 
 def white_label_terms(value: Any) -> Any:
@@ -70,12 +72,7 @@ def redact_sensitive(value: Any, *, key: str = "") -> Any:
 def _replace_case_insensitive(value: str, source: str, replacement: str) -> str:
     if not source:
         return value
-    result = value
-    while True:
-        index = result.casefold().find(source.casefold())
-        if index < 0:
-            return result
-        result = result[:index] + replacement + result[index + len(source) :]
+    return re.sub(re.escape(source), lambda _match: replacement, value, flags=re.IGNORECASE)
 
 
 def redact_local_paths(value: Any, replacements: dict[str, str]) -> Any:

@@ -341,6 +341,8 @@ def rollback_stable(repo: str, version: str, *, channel: UpdateChannel, work_roo
     manifest = _load_manifest(downloaded)
     _verify_signed_manifest(manifest, channel, version)
     for package in manifest_package_releases(manifest, channel):
+        if package.package_kind == "ab_layered":
+            continue
         verify_public_asset(package.package_url, expected_size=package.package_size,
                             expected_sha256=package.package_sha256, timeout=channel.request_timeout_seconds)
     _verify_ab_release_assets(manifest, [], channel=channel, remote=True)

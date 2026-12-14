@@ -194,6 +194,8 @@ def _verify_reusable_layer(
 def _link_or_copy_file(source: Path, target: Path) -> None:
     fs_source = extended_windows_path(source)
     fs_target = extended_windows_path(target)
+    if fs_target.exists() or _is_link(fs_target):
+        raise PayloadError(f"版本槽位目标文件已存在：{target.name}")
     fs_target.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(fs_source, fs_target)
@@ -484,37 +486,42 @@ def prepare_ab_update(
                     raise PayloadError(f"版本层 {layer_name} 与其他层存在重复路径：{item['path']}")
                 seen_paths.add(key)
 
+        # Extract freshly downloaded layers first so a duplicate path across
+        # layers can never overwrite a hardlinked file in the live active slot.
         for layer in ab.layers:
             if layer.name in reusable_layers:
-                records = reusable_layers[layer.name]
-                _claim_layer_paths(records, layer.name)
-                total_reused = len(records)
-                for idx, entry in enumerate(records, start=1):
-                    rel = Path(str(entry["path"]))
-                    _link_or_copy_file(
-                        _checked_target(active_root, rel),
-                        _checked_target(staging, rel),
-                    )
-                    if progress_callback is not None:
-                        progress_callback("assemble", idx, total_reused)
-                layers_manifest[layer.name] = {
-                    "id": layer.id,
-                    "files": list(records),
-                }
-            else:
-                records = extract_verified_layer(
-                    layer_archives[layer.name],
-                    staging,
-                    expected_layer=layer.name,
-                    expected_id=layer.id,
-                    allow_shell=False,
-                    progress_callback=progress_callback,
+                continue
+            records = extract_verified_layer(
+                layer_archives[layer.name],
+                staging,
+                expected_layer=layer.name,
+                expected_id=layer.id,
+                allow_shell=False,
+                progress_callback=progress_callback,
+            )
+            _claim_layer_paths(records, layer.name)
+            layers_manifest[layer.name] = {
+                "id": layer.id,
+                "files": list(records),
+            }
+        for layer in ab.layers:
+            if layer.name not in reusable_layers:
+                continue
+            records = reusable_layers[layer.name]
+            _claim_layer_paths(records, layer.name)
+            total_reused = len(records)
+            for idx, entry in enumerate(records, start=1):
+                rel = Path(str(entry["path"]))
+                _link_or_copy_file(
+                    _checked_target(active_root, rel),
+                    _checked_target(staging, rel),
                 )
-                _claim_layer_paths(records, layer.name)
-                layers_manifest[layer.name] = {
-                    "id": layer.id,
-                    "files": list(records),
-                }
+                if progress_callback is not None:
+                    progress_callback("assemble", idx, total_reused)
+            layers_manifest[layer.name] = {
+                "id": layer.id,
+                "files": list(records),
+            }
 
         runtime_staging, runtime_working = _prepare_runtime_for_ab(
             ab,
@@ -670,6 +677,12 @@ def apply_ab_update(
             )
 
     _seed_missing_default_configs(prepared.version_root, root)
+    from .domain_migration import migrate_service_domains
+
+    try:
+        migrate_service_domains(root)
+    except (OSError, ValueError):
+        pass
 
     update_id = uuid.uuid4().hex
     switch_active_slot(
@@ -693,6 +706,7 @@ def apply_ab_update(
     if launch:
         environment = os.environ.copy()
         environment.pop("WECHATREBOT_SHELL_FORWARDED", None)
+        environment.pop("WECHATREBOT_SHELL_ROLLBACK_FORWARDED", None)
         environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
         environment["WECHATREBOT_INSTALL_ROOT"] = str(root)
         environment["WECHATREBOT_VERSION_ROOT"] = str(prepared.version_root)
@@ -710,16 +724,25 @@ def apply_ab_update(
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
             subprocess, "DETACHED_PROCESS", 0
         )
-        process = subprocess.Popen(
-            [str(prepared.shell_executable), "gui", "--install-root", str(root)],
-            cwd=root,
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True,
-            creationflags=flags,
-        )
+        try:
+            process = subprocess.Popen(
+                [str(prepared.shell_executable), "gui", "--install-root", str(root)],
+                cwd=root,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                creationflags=flags,
+            )
+        except Exception:
+            from .version_slots import rollback_pending_slot
+
+            try:
+                rollback_pending_slot(root, reason="新版本进程未能启动，已自动切回原版本。")
+            except Exception:
+                pass
+            raise
 
     return AppliedABUpdate(
         update_id=update_id,

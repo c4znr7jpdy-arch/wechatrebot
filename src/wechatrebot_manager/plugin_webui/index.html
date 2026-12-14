@@ -32,6 +32,8 @@
         <div class="engine-state" id="engine-state" role="status"><i></i><span>正在检查回复引擎</span></div>
       </header>
       <section class="detail-pane" aria-live="polite">
+        <div id="notice" class="notice" role="alert" hidden></div>
+
         <div id="loading-view" class="state-view">
           <div class="spinner" aria-hidden="true"></div>
           <strong>正在读取功能配置</strong>
@@ -55,8 +57,6 @@
               <button id="reload-plugin" class="button secondary" type="button" disabled>重新载入设置</button>
             </div>
           </div>
-
-          <div id="notice" class="notice" role="alert" hidden></div>
 
           <nav class="tabs" aria-label="配置类型">
             <button class="tab active" id="basic-tab" type="button" aria-selected="true" disabled>基础配置</button>

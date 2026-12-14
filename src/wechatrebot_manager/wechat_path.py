@@ -43,7 +43,28 @@ class _VSFixedFileInfo(ctypes.Structure):
 def read_file_version(path: Path) -> str | None:
     if os.name != "nt" or not path.is_file():
         return None
-    version_dll = ctypes.windll.version
+    from ctypes import wintypes
+
+    version_dll = ctypes.WinDLL("version", use_last_error=True)
+    version_dll.GetFileVersionInfoSizeW.argtypes = (
+        wintypes.LPCWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    )
+    version_dll.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    version_dll.GetFileVersionInfoW.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+    )
+    version_dll.GetFileVersionInfoW.restype = wintypes.BOOL
+    version_dll.VerQueryValueW.argtypes = (
+        wintypes.LPCVOID,
+        wintypes.LPCWSTR,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.UINT),
+    )
+    version_dll.VerQueryValueW.restype = wintypes.BOOL
     size = version_dll.GetFileVersionInfoSizeW(str(path), None)
     if not size:
         return None
@@ -51,8 +72,12 @@ def read_file_version(path: Path) -> str | None:
     if not version_dll.GetFileVersionInfoW(str(path), 0, size, buffer):
         return None
     value = ctypes.c_void_p()
-    length = ctypes.c_uint()
-    if not version_dll.VerQueryValueW(buffer, "\\", ctypes.byref(value), ctypes.byref(length)):
+    length = wintypes.UINT()
+    if (
+        not version_dll.VerQueryValueW(buffer, "\\", ctypes.byref(value), ctypes.byref(length))
+        or not value.value
+        or length.value < ctypes.sizeof(_VSFixedFileInfo)
+    ):
         return None
     info = ctypes.cast(value, ctypes.POINTER(_VSFixedFileInfo)).contents
     return ".".join(
