@@ -394,6 +394,15 @@ def bind_account_source(source: Callable[[], str]) -> None:
     runtime_guard().account_source = source
 
 
+def twitter_relay_authorization(method: str, path: str, raw: bytes = b"") -> str:
+    """Sign a paid-only managed Twitter relay request without exposing device keys."""
+    guard = runtime_guard()
+    state = guard.require_core()
+    if not state.get("enabled"):
+        raise LicenseError("licensing_disabled", "当前安装未启用正式订阅授权，无法使用官方免代理推特通道。")
+    return guard.client.twitter_relay_authorization(method, path, raw, state.get("run_id", ""))
+
+
 def guard_bridge_action(function):
     """Keep a request's original permission across downloads, locks and child tasks."""
     @wraps(function)
