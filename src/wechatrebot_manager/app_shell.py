@@ -161,6 +161,8 @@ PUBLIC_API_METHODS = (
     "save_emotion_settings",
     "complete_onboarding",
     "get_providers",
+    "get_free_models",
+    "add_free_model",
     "get_web_search_settings",
     "save_web_search_settings",
     "save_provider",

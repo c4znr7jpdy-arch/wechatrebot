@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from .config_lock import CONFIG_FILE_LOCK
+from .licensing.protocol import FREE_MODEL_MARKER, LicenseError
 from .customer_config import (
     ProviderService,
     delete_provider_profile,
@@ -75,6 +76,27 @@ def _provider_api_key(values: dict[str, Any], selected: ProviderService | None) 
 
 
 class ModelApiMixin:
+    def get_free_models(self) -> dict:
+        return self._license_operation(self._license_client().free_models)
+
+    def add_free_model(self, model: str) -> dict:
+        try:
+            catalog = self._license_client().free_models()
+            if not isinstance(model, str) or model not in catalog["items"]:
+                raise LicenseError("model_unavailable", "此免费模型已下线，请重新选择。")
+            with CONFIG_FILE_LOCK:
+                if any(item.api_key == FREE_MODEL_MARKER and item.model == model
+                       for item in load_provider_services(self._install_root)):
+                    raise LicenseError("model_exists", "该免费模型已添加，可在模型列表中切换使用。")
+                return self._save_provider({
+                    "api_base": catalog["api_base"], "api_key": FREE_MODEL_MARKER,
+                    "model": model, "service_kind": "chat", "modalities": "text",
+                })
+        except LicenseError as exc:
+            return self._license_failed(exc)
+        except (ValueError, OSError) as exc:
+            return self._failed(exc, "15001")
+
     def save_provider(self, values: dict[str, Any]) -> dict[str, object]:
         with CONFIG_FILE_LOCK:
             return self._save_provider(values)
@@ -89,6 +111,8 @@ class ModelApiMixin:
             )
             if original_id and selected is None:
                 raise ValueError("所选模型服务不存在，请刷新后重试。")
+            if selected and selected.api_key == FREE_MODEL_MARKER:
+                raise ValueError("免费模型由管理员提供，请从免费模型列表中添加其他模型。")
             service_kind = normalize_service_kind(
                 values.get("service_kind")
                 or (getattr(selected, "service_kind", "chat") if selected is not None else "chat")

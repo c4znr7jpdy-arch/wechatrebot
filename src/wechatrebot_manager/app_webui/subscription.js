@@ -11,6 +11,8 @@
       binding: null, bindingPromise: null, bindingError: "", bindingEpoch: 0,
       trial: null, trialAccount: null, trialLoading: false, trialPromise: null, trialEpoch: 0, trialError: ""};
     const contactRefreshMs = 60000;
+    const trialWarningSeconds = 30 * 60;
+    let warnedTrial = "";
     const monotonicNow = () => typeof performance !== "undefined" && typeof performance.now === "function"
       ? performance.now() : Date.now();
     const pausedStates = new Set(["expired", "subscription_expired", "revoked", "license_revoked", "license_unavailable",
@@ -59,6 +61,9 @@
       $("#licenseRebindSummary").hidden = !available;
       $("#licenseRebindSummary").title = description;
       $("#licenseRebindQuota").textContent = state.binding ? String(state.binding.rebind_remaining) : "—";
+      const migrations = state.binding?.migration_remaining;
+      $("#licenseMigrationQuota").textContent = Number.isInteger(migrations) && !trial
+        ? `当前授权还可换电脑 ${migrations} 次。换电脑不会扣除微信换绑次数。` : "";
       $("#licenseRebindQuota").setAttribute("aria-label", description);
       $("#licenseRebindHint").textContent = state.bindingError || (trial ? "试用不支持换绑" : "");
       $("#licenseRebindHint").hidden = !state.bindingError && !trial;
@@ -108,10 +113,19 @@
       return plans.find((item) => item.id === plan)?.name || String(plan || "未激活");
     }
 
+    function trialDuration(plan = state.snapshot?.plans?.find(item => item.id === "trial")) {
+      const seconds = Number(plan?.seconds ?? plan?.duration_seconds);
+      return seconds > 0 ? `${seconds / 3600} 小时` : "24 小时";
+    }
+
+    function remainingText(seconds) {
+      if (seconds >= 3600) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分`;
+      return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+    }
+
     function planDescription(plan) {
-      const description = String(plan?.description || (plan?.id === "trial"
-        ? "每台设备和微信账号限用一次，激活后连续计时 1 小时。" : "1 个机器人账号，含订阅期内更新。"));
-      return description.includes("模型费用自理") ? description : `${description} 模型费用自理。`;
+      return String(plan?.description || (plan?.id === "trial"
+        ? `每台设备和微信账号限用一次，激活后连续计时 ${trialDuration(plan)}。` : "1 个机器人账号，含订阅期内更新。"));
     }
 
     function freeTrial(snapshot = state.snapshot) {
@@ -150,11 +164,11 @@
         const end = freeTrialEnd(value);
         const remaining = Math.max(0, Math.floor(Number(value.remaining_seconds) || 0));
         if (end) return `免费试用进行中，结束时间：${end}`;
-        if (remaining) return `免费试用进行中，剩余 ${Math.floor(remaining / 60)} 分 ${remaining % 60} 秒。`;
+        if (remaining) return `免费试用进行中，剩余 ${remainingText(remaining)}。`;
         return "免费试用进行中。";
       }
       if (!accountId(snapshot?.current_account)) return "激活时先确认试用提示，再登录用于试用的微信账号。";
-      return status === "eligible" ? "可激活 1 小时免费试用，激活后立即开始计时。" : "免费试用资格暂未读取。";
+      return status === "eligible" ? `可激活 ${trialDuration()}免费试用，激活后立即开始计时。` : "免费试用资格暂未读取。";
     }
 
     function renderFreeTrialStatus() {
@@ -215,9 +229,15 @@
       const original = String(fallback || data?.message || "").replaceAll("自动化已暂停", "机器人未运行");
       if (fallback && (!data || hasValidAuthorization(data) || fallback !== data.message)) return original;
       if (hasValidAuthorization(data) && ["active", "ready", "paused", "running"].includes(data.state)) {
-        return data.last_error === "service_unavailable"
-          ? "授权服务暂不可达，当前有效离线凭证仍可使用。可照常启动机器人。"
-          : data.state === "running" ? "授权权益已生效，机器人可正常运行。" : "授权权益已生效，随时可以启动机器人。";
+        if (data.last_error === "service_unavailable") {
+          if (data.state === "running" && !data.can_restart_offline) {
+            return "授权服务暂时无法连接，当前机器人可继续运行。停止机器人或重启电脑后，需要联网验证才能再次启动。";
+          }
+          return data.can_restart_offline
+            ? `授权服务暂时无法连接。本次开机内，离线凭证有效至 ${expiryText(data.lease_until)}，此前可离线启动。重启电脑后需联网验证。`
+            : "授权服务暂时无法连接。请联网重新验证离线凭证，订阅截止时间不变。";
+        }
+        return data.state === "running" ? "授权权益已生效，机器人可正常运行。" : "授权权益已生效，随时可以启动机器人。";
       }
       const code = String(data?.state || data?.code || "").replace(/^LIC-/, "");
       const reason = ({subscription_expired: "expired", license_revoked: "revoked", lease_expired: "offline_expired",
@@ -384,7 +404,13 @@
       }
       state.snapshot = data;
       state.readError = "";
+      if (data.plan === "trial" && data.license_id && data.authorized && data.remaining_seconds > 0
+          && data.remaining_seconds <= trialWarningSeconds && warnedTrial !== data.license_id) {
+        warnedTrial = data.license_id;
+        toast(`免费试用还剩 ${remainingText(data.remaining_seconds)}。现在续费会保留剩余时间。`);
+      }
       if (accountChanged || licenseChanged) {
+        $("#licenseModelCheck").hidden = true;
         state.trial = null; state.trialAccount = null; state.trialError = "";
         state.trialEpoch += 1; state.trialLoading = false;
       }
@@ -412,15 +438,16 @@
     function renderHome() {
       const data = state.snapshot;
       const remaining = Number(data?.remaining_seconds);
-      const expiring = hasValidAuthorization() && Number.isFinite(remaining) && remaining > 0 && remaining <= 7 * 86400;
+      const trial = data?.plan === "trial" || data?.plan?.id === "trial";
+      const expiring = hasValidAuthorization() && Number.isFinite(remaining) && remaining > 0 && remaining <= (trial ? trialWarningSeconds : 7 * 86400);
       const visible = Boolean(data?.enabled && (!hasValidAuthorization() || expiring || state.readError || data.state === "offline" || data.last_error === "service_unavailable"));
       $("#homeLicenseNotice").hidden = !visible;
       if (!visible) return;
       const offline = data.state === "offline" || data.last_error === "service_unavailable";
-      $("#homeLicenseTitle").textContent = state.readError ? "授权状态暂时无法读取" : expiring ? "授权即将到期"
+      $("#homeLicenseTitle").textContent = state.readError ? "授权状态暂时无法读取" : expiring ? (trial ? "免费试用即将结束" : "授权即将到期")
         : offline && hasValidAuthorization() ? "当前使用离线授权" : description()[0];
       $("#homeLicenseMessage").textContent = state.readError || (expiring
-        ? `有效期至 ${data.expires_text || expiryText(data.valid_until)}，可在“订阅与授权”兑换新的时长激活码。`
+        ? `${trial ? `还剩 ${remainingText(remaining)}，` : ""}有效期至 ${data.expires_text || expiryText(data.valid_until)}，可在“订阅与授权”兑换时长激活码。${offline ? statusMessage() : ""}`
         : statusMessage());
       $("#homeLicenseAction").textContent = ["expired", "subscription_expired"].includes(data.state) ? "兑换激活码" : "查看授权";
       $("#homeLicenseAction").disabled = false;
@@ -437,7 +464,7 @@
         const knownPrice = Number.isFinite(amount) && amount >= 0;
         const price = knownPrice ? new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2}).format(amount / 100) : "待确认";
         const isTrial = plan.id === "trial";
-        const unit = isTrial ? " / 1 小时" : ["yearly", "year"].includes(plan.id) ? " / 年" : " / 月";
+        const unit = isTrial ? ` / ${trialDuration(plan)}` : ["yearly", "year"].includes(plan.id) ? " / 年" : " / 月";
         const trialButton = isTrial
           ? '<p class="subscription-trial-status" id="licenseTrialStatus" role="status" aria-live="polite"></p><button class="button ghost small" id="licenseTrialRetry" data-trial-retry type="button" hidden>重新查询试用资格</button><button class="button ghost" id="licenseActivateTrial" data-free-trial type="button" disabled>激活免费试用</button>'
           : `<button class="button secondary" data-license-plan type="button">扫码入群领取</button>`;
@@ -458,6 +485,7 @@
       $("#licenseCancelRedeem").disabled = busy;
       $("#licenseCopyId").disabled = !data?.license_id;
       $("#licenseCopyDevice").disabled = !data?.device_id;
+      $("#licenseCopyMigration").disabled = busy || !ready;
       $("#licensePrepareDevice").hidden = !ready || Boolean(data?.device_id);
       $("#licensePrepareDevice").disabled = busy || !ready;
       const trialButton = $("#licenseActivateTrial");
@@ -482,12 +510,14 @@
       $("#licenseStatusPanel").dataset.tone = tone;
       $("#licenseStateMessage").textContent = statusMessage();
       $("#licensePlan").textContent = planName(data.plan);
+      $("#licenseModels").textContent = authorized ? "选择免费模型或自配模型" : "提前配置自备模型";
       const currentPlan = typeof data.plan === "object" ? data.plan
         : (Array.isArray(data.plans) ? data.plans : []).find((plan) => plan.id === data.plan);
       $("#licensePlanDescription").textContent = data.plan ? planDescription(currentPlan || {id: data.plan}) : "";
       $("#licenseExpires").textContent = data.expires_text || expiryText(data.valid_until);
       const seconds = Math.max(0, Math.floor(Number(data.remaining_seconds) || 0));
-      $("#licenseRemaining").textContent = seconds > 0 && seconds <= 3600 ? `剩余 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒` : "";
+      $("#licenseRemaining").textContent = seconds > 0 && (currentPlan?.id === "trial" || seconds <= 3600)
+        ? `剩余 ${remainingText(seconds)}` : "";
       $("#licenseAccount").textContent = accountId(data.account) || "尚未绑定";
       $("#licenseIdText").textContent = data.license_id || "尚未激活";
       $("#licenseDeviceText").textContent = data.device_id || "尚未生成";
@@ -525,6 +555,24 @@
       catch (error) { showError(error); return null; }
     }
 
+    async function checkModels() {
+      const button = $("#licenseCheckModel"), result = $("#licenseModelCheck");
+      if (button.disabled) return;
+      button.disabled = true;
+      result.hidden = false;
+      result.textContent = "正在检查本机配置…";
+      try {
+        const providers = await api("get_providers");
+        const current = providers.find(item => item.is_default && item.service_kind === "chat" && item.configured);
+        result.textContent = current
+          ? `已配置回复模型 ${current.model}。本次仅检查本机配置，未向模型发送消息。`
+          : hasValidAuthorization() ? "尚未配置回复模型，可选择免费模型或添加自己的模型。"
+          : "尚未配置回复模型。可先配置自备模型，也可以激活后选择免费模型。检查配置不会开始计时。";
+      } catch (error) {
+        result.textContent = error?.message || "模型配置读取失败，请重试。";
+      } finally { button.disabled = false; }
+    }
+
     async function activateFreeTrial() {
       if (state.busy || state.preparing || state.trialLoading || ["paid", "ended", "used"].includes(freeTrialState())) return;
       state.preparing = true; renderControls();
@@ -532,7 +580,7 @@
         await readForAction();
         const authorization = JSON.stringify([state.snapshot.license_id, state.snapshot.plan, state.snapshot.authorized]);
         const confirmed = await confirmAction({title: "确认激活免费试用",
-          message: "接下来登录的微信号将用于免费试用。激活后立即连续计时 1 小时，每台设备和微信账号限领一次；恢复已有试用时，结束时间不变。",
+          message: `接下来登录的微信号将用于免费试用。首次激活后连续计时 ${trialDuration()}，每台设备和微信账号限领一次。恢复已有试用时，结束时间不变。`,
           confirmText: "同意并继续", intent: "primary", onConfirm: async () => {
             await readForAction();
             if (authorization !== JSON.stringify([state.snapshot.license_id, state.snapshot.plan, state.snapshot.authorized])) {
@@ -549,7 +597,7 @@
         const trial = freeTrial();
         if (!(trial.eligible || trial.recoverable)) throw new Error(state.trialError || freeTrialStatusText());
         await transact(() => api("activate_free_trial", account), trial.recoverable
-          ? "免费试用已恢复，结束时间不变。" : "免费试用已激活。请在运行中心启动机器人。");
+          ? "免费试用已恢复，结束时间不变。" : "免费试用已激活。可先选择免费模型，再到运行中心启动机器人。");
         await loadFreeTrial({force: true});
       } catch (error) { showError(error); }
       finally { state.preparing = false; renderControls(); }
@@ -580,8 +628,13 @@
           : ({new: "新开通", activation: "新开通", renewal: "续费", recovery: "恢复授权", migration: "迁移到本机", rebind_credit: "增加微信换绑次数"}[data.mode] || "开通授权");
         const rows = [["套餐", planName(data.plan)], ["操作", mode]];
         if (data.account) rows.push(["绑定微信", data.account]);
-        if (topup) rows.push(["微信换绑次数", `${data.rebind_before} 次 → ${data.rebind_after} 次`]);
-        else if (data.previous_valid_until && !data.already_redeemed && data.mode === "renewal") rows.push(["原到期时间", expiryText(data.previous_valid_until)]);
+        if (data.previous_valid_until && !data.already_redeemed && data.mode === "renewal") rows.push(["原到期时间", expiryText(data.previous_valid_until)]);
+        if (data.plan !== "trial") {
+          for (const [kind, label] of [["rebind", "微信换绑次数"], ["migration", "换电脑次数"]]) {
+            const before = data[kind + "_before"], after = data[kind + "_after"];
+            if (Number.isInteger(before) && Number.isInteger(after)) rows.push([label, `${before} 次 → ${after} 次`]);
+          }
+        }
         rows.push([topup ? "到期时间（不变）" : "兑换后到期", expiryText(data.valid_until)]);
         if (data.replaces_license_id) rows.push([data.already_redeemed ? "已停用授权" : "将停用授权", data.replaces_license_id], ["迁入授权", data.license_id]);
         $("#licenseCodePreviewDetails").innerHTML = rows.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join("");
@@ -589,7 +642,7 @@
           ? "目标电脑原授权已停用，本次只恢复已迁入的授权，不重复兑换或延长有效期。"
           : "目标电脑原试用或到期授权将被停用，迁入原授权的到期时间不变。";
         const defaultMessage = data.already_redeemed ? "本次仅恢复已兑换授权，不重复增加有效期。"
-          : data.plan === "trial" ? "试用从确认兑换成功开始，连续计时 1 小时。" : "请核对套餐与有效期，确认后兑换到当前设备。";
+          : data.plan === "trial" ? `试用从确认兑换成功开始，连续计时 ${trialDuration()}。` : "请核对套餐与有效期，确认后兑换到当前设备。";
         $("#licenseCodePreviewMessage").textContent = [data.message || defaultMessage, replacement].filter(Boolean).join(" ");
         $("#licenseConfirmRedeem").textContent = topup ? (data.already_redeemed ? "确认充值记录" : "确认增加次数")
           : data.already_redeemed ? "确认恢复授权" : data.mode === "migration" ? "确认迁移" : "确认兑换";
@@ -729,6 +782,13 @@
       });
       $("#licenseCopyId").addEventListener("click", () => copyText(state.snapshot?.license_id, "授权编号"));
       $("#licenseCopyDevice").addEventListener("click", () => copyText(state.snapshot?.device_id, "设备编号"));
+      $("#licenseCopyMigration").addEventListener("click", async () => {
+        const current = state.snapshot?.device_id ? state.snapshot : await execute(() => api("prepare_license_device"));
+        if (!current?.device_id) return;
+        const details = [`新设备编号 ${current.device_id}`];
+        if (current.license_id) details.push(`本机现有授权 ${current.license_id}`);
+        await copyText(details.join("\n"), "换机资料");
+      });
       $("#licensePrepareDevice").addEventListener("click", () => execute(() => api("prepare_license_device"), "本机设备编号已生成，可复制给群管理员办理授权迁移。"));
       $("#licenseRebindRefresh").addEventListener("click", () => loadBindingStatus({force: true}));
       $("#licenseRebind").addEventListener("click", rebindAccount);
@@ -738,9 +798,12 @@
         if (event.target.closest("[data-license-plan]")) showGroup();
       });
       $("#licenseOpenHistory").addEventListener("click", () => navigate("history"));
+      $("#licenseCheckModel").addEventListener("click", checkModels);
+      $("#licenseModels").addEventListener("click", () => helpers.openModels());
       $("#licenseOpenMaintenance").addEventListener("click", openMaintenance);
       window.setInterval(() => {
-        if (["subscription", "home"].includes(state.activePage) && document.visibilityState !== "hidden") void load({silent: true});
+        if ((["subscription", "home"].includes(state.activePage) || state.snapshot?.plan === "trial")
+            && document.visibilityState !== "hidden") void load({silent: true});
       }, 4000);
       window.setInterval(() => {
         if (state.activePage === "subscription" && document.visibilityState !== "hidden") void loadContact(true);
@@ -757,6 +820,7 @@
       formatMessage: statusMessage,
       async onNavigate(page) {
         state.activePage = page;
+        $("#licenseModelCheck").hidden = true;
         if (page === "subscription") { refreshContactIfNeeded(); await load(); await Promise.all([loadFreeTrial(), loadBindingStatus()]); }
       },
       updateRuntime(runtime) { state.runtime = runtime; if (state.initialized) renderControls(); },

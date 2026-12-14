@@ -24,6 +24,7 @@ SUPPORT_FILES = (
     "deploy/nginx/wechatrebot-admin.conf",
     "deploy/nginx/wechatrebot-license-limits.conf",
     "scripts/activation_deploy_support.py",
+    "deploy/nginx/wechatrebot-model.conf",
 )
 
 
@@ -50,9 +51,10 @@ def nginx_files(dump: str) -> tuple[Path, Path]:
                                  re.findall(r"(?m)^\s*include\s+([^;]*\*[^;]*);", text))
     if len(set(license_paths)) != 1 or len(set(limit_paths)) != 1:
         raise RuntimeError("Cannot uniquely locate the enabled license nginx snippets; prepare their includes before upgrading")
-    admin_path = license_paths[0].with_name("wechatrebot-admin.conf").as_posix()
-    if any(fnmatch.fnmatchcase(admin_path, pattern) for pattern in wildcard_includes):
-        raise RuntimeError("The admin location snippet would also match a wildcard include; use an explicitly included snippet directory")
+    for snippet in ("wechatrebot-admin.conf", "wechatrebot-model.conf"):
+        path = license_paths[0].with_name(snippet).as_posix()
+        if any(fnmatch.fnmatchcase(path, pattern) for pattern in wildcard_includes):
+            raise RuntimeError("The location snippet would also match a wildcard include; use an explicitly included snippet directory")
     return license_paths[0], limit_paths[0]
 
 
@@ -89,14 +91,17 @@ def _write_atomic(path: Path, data: bytes, mode: int, uid: int | None = None, gi
 
 def _candidates(root: Path, release: Path, nginx_dump: str, env_file: str, container: str) -> list[tuple[Path, bytes, int]]:
     license_path, limits_path = nginx_files(nginx_dump)
-    admin_path = license_path.with_name("wechatrebot-admin.conf")
     license_data = _read_regular(license_path).decode("utf-8")
-    include = f'include "{admin_path.as_posix()}";'
-    matching = re.findall(r"(?m)^\s*include\s+([^;]*wechatrebot-admin\.conf[\"']?)\s*;", license_data)
-    if matching and (len(matching) != 1 or matching[0].strip("\"'") != admin_path.as_posix()):
-        raise ValueError("An unexpected admin nginx include already exists")
-    if not matching:
-        license_data = license_data.rstrip() + "\n\n" + include + "\n"
+    snippets = []
+    for relative in (SUPPORT_FILES[3], SUPPORT_FILES[6]):
+        name = Path(relative).name
+        target = license_path.with_name(name)
+        matching = re.findall(rf"(?m)^\s*include\s+([^;]*{re.escape(name)}[\"']?)\s*;", license_data)
+        if matching and (len(matching) != 1 or matching[0].strip("\"'") != target.as_posix()):
+            raise ValueError(f"An unexpected nginx include already exists for {name}")
+        if not matching:
+            license_data = license_data.rstrip() + f'\n\ninclude "{target.as_posix()}";\n'
+        snippets.append((target, (release / relative).read_bytes(), 0o644))
     limits = _read_regular(limits_path).decode("utf-8")
     source_limits = (release / SUPPORT_FILES[4]).read_text("utf-8")
     for zone in ("wechatrebot_admin", "wechatrebot_admin_login"):
@@ -114,7 +119,7 @@ def _candidates(root: Path, release: Path, nginx_dump: str, env_file: str, conta
         (SYSTEMD_DIR / SERVICE, unit.encode(), 0o644),
         (root / "deploy/activation-service/backup.py", (release / SUPPORT_FILES[1]).read_bytes(), 0o644),
         (ADMIN_COMMAND, admin.encode(), 0o755),
-        (admin_path, (release / SUPPORT_FILES[3]).read_bytes(), 0o644),
+        *snippets,
         (license_path, license_data.encode(), 0o644),
         (limits_path, limits.encode(), 0o644),
     ]
