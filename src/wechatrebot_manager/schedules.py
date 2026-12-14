@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
 import sqlite3
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .runtime_status import runtime_snapshot
 from urllib.parse import quote
@@ -211,10 +212,15 @@ class ScheduleService:
         if owner != account:
             raise ValueError("任务不属于当前微信账号，请刷新任务列表。")
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.database, timeout=5)
         connection.row_factory = sqlite3.Row
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     def list(self, account_id: str | None = None) -> dict[str, object]:
         account = self._account_hint()

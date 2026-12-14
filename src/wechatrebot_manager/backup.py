@@ -6,13 +6,52 @@ import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
+import sqlite3
 import tempfile
 import uuid
 import zipfile
 
 from . import __version__
-from .install_paths import INSTALL_MARKER
+from .install_paths import INSTALL_MARKER, extended_windows_path
 from .payload import PayloadError, _checked_target, sha256_file
+
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
+
+
+def _fs_path(path: Path) -> Path:
+    if os.name == "nt" and len(str(path)) >= 240:
+        return extended_windows_path(path)
+    return path
+
+
+def _is_sqlite_file(path: Path) -> bool:
+    try:
+        with _fs_path(path).open("rb") as handle:
+            return handle.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
+    except OSError:
+        return False
+
+
+def _snapshot_sqlite_file(source: Path, snapshot_dir: Path) -> Path | None:
+    if not _is_sqlite_file(source):
+        return None
+    target = snapshot_dir / f"{uuid.uuid4().hex}.db"
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        dst_conn = sqlite3.connect(target, timeout=5)
+        src_conn.backup(dst_conn)
+        return target
+    except (OSError, sqlite3.Error):
+        target.unlink(missing_ok=True)
+        return None
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
 
 
 BACKUP_ROOTS = (
@@ -113,7 +152,17 @@ def create_customer_backup(
     os.close(descriptor)
     temporary = Path(temporary_name)
     manifest_files: list[dict[str, object]] = []
+    sqlite_snapshot_dir = Path(tempfile.mkdtemp(prefix=".wrb-backup-sqlite-", dir=target.parent))
     try:
+        snapshotted_dbs: set[str] = set()
+        prepared_sources: list[tuple[Path, Path, Path]] = []
+        for source, relative in sources:
+            snap = _snapshot_sqlite_file(source, sqlite_snapshot_dir)
+            if snap is not None:
+                snapshotted_dbs.add(relative.as_posix().casefold())
+                prepared_sources.append((snap, source, relative))
+            else:
+                prepared_sources.append((source, source, relative))
         with zipfile.ZipFile(
             temporary,
             mode="w",
@@ -121,13 +170,19 @@ def create_customer_backup(
             compresslevel=6,
             strict_timestamps=False,
         ) as archive:
-            for source, relative in sources:
-                info = zipfile.ZipInfo.from_file(source, relative.as_posix(), strict_timestamps=False)
+            for read_path, stat_source, relative in prepared_sources:
+                rel_key = relative.as_posix().casefold()
+                if any(
+                    rel_key.endswith(suffix) and rel_key[: -len(suffix)] in snapshotted_dbs
+                    for suffix in _SQLITE_SIDECAR_SUFFIXES
+                ):
+                    continue
+                info = zipfile.ZipInfo.from_file(_fs_path(read_path), relative.as_posix(), strict_timestamps=False)
                 info.compress_type = archive.compression
                 info.compress_level = archive.compresslevel
                 digest = hashlib.sha256()
                 size = 0
-                with source.open("rb") as reader, archive.open(info, "w", force_zip64=True) as writer:
+                with _fs_path(read_path).open("rb") as reader, archive.open(info, "w", force_zip64=True) as writer:
                     while chunk := reader.read(1024 * 1024):
                         writer.write(chunk)
                         digest.update(chunk)
@@ -159,6 +214,7 @@ def create_customer_backup(
         os.replace(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
+        shutil.rmtree(extended_windows_path(sqlite_snapshot_dir), ignore_errors=True)
     return {
         "schema_version": 1,
         "path": str(target),
@@ -304,38 +360,71 @@ def restore_customer_backup(
             _, entries = _validated_restore_entries(archive)
             for info, relative, expected in entries:
                 staged = stage / relative
-                staged.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(info) as source_handle, staged.open("wb") as target_handle:
+                fs_staged = _fs_path(staged)
+                fs_staged.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info) as source_handle, fs_staged.open("wb") as target_handle:
                     shutil.copyfileobj(source_handle, target_handle, 1024 * 1024)
-                if sha256_file(staged) != expected:
+                if sha256_file(fs_staged) != expected:
                     raise BackupError(f"备份文件校验失败：{relative.as_posix()}")
 
         create_customer_backup(root, recovery_point)
-        for staged in sorted(path for path in stage.rglob("*") if path.is_file()):
-            relative = staged.relative_to(stage)
+        extended_stage = extended_windows_path(stage)
+        staged_relatives = sorted(
+            path.relative_to(extended_stage)
+            for path in extended_stage.rglob("*")
+            if path.is_file()
+        )
+        restored_keys = {
+            relative.as_posix().casefold()
+            for relative in staged_relatives
+        }
+        for relative in staged_relatives:
+            staged = stage / relative
+            fs_staged = _fs_path(staged)
             try:
                 target = _checked_target(root, relative)
             except PayloadError as exc:
                 raise BackupError(str(exc)) from exc
-            target.parent.mkdir(parents=True, exist_ok=True)
+            fs_target = _fs_path(target)
+            fs_target.parent.mkdir(parents=True, exist_ok=True)
+            # Remove stale SQLite WAL/SHM/journal sidecars before replacing a
+            # database so SQLite never replays newer WAL frames onto a restored DB.
+            if _is_sqlite_file(staged) or _is_sqlite_file(target):
+                for suffix in _SQLITE_SIDECAR_SUFFIXES:
+                    sidecar_rel = relative.with_name(relative.name + suffix)
+                    if sidecar_rel.as_posix().casefold() in restored_keys:
+                        continue
+                    try:
+                        sidecar_target = _checked_target(root, sidecar_rel)
+                    except PayloadError:
+                        continue
+                    fs_sidecar = _fs_path(sidecar_target)
+                    if fs_sidecar.is_file() and not _is_link(fs_sidecar):
+                        sidecar_prev = _fs_path(rollback / sidecar_rel)
+                        sidecar_prev.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(fs_sidecar, sidecar_prev)
+                        fs_sidecar.unlink()
+                        replaced.append((sidecar_target, rollback / sidecar_rel))
             previous: Path | None = None
-            if target.exists():
-                if not target.is_file():
+            if fs_target.exists():
+                if not fs_target.is_file():
                     raise BackupError(f"恢复目标不是普通文件：{relative.as_posix()}")
                 previous = rollback / relative
-                previous.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(target, previous)
-            os.replace(staged, target)
+                fs_previous = _fs_path(previous)
+                fs_previous.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fs_target, fs_previous)
+            os.replace(fs_staged, fs_target)
             replaced.append((target, previous))
             restored_count += 1
     except Exception as exc:
         rollback_errors: list[Path] = []
         for target, previous in reversed(replaced):
             try:
+                fs_target = _fs_path(target)
                 if previous is None:
-                    target.unlink(missing_ok=True)
+                    fs_target.unlink(missing_ok=True)
                 else:
-                    os.replace(previous, target)
+                    os.replace(_fs_path(previous), fs_target)
             except OSError:
                 rollback_errors.append(target)
         if rollback_errors:
@@ -347,9 +436,9 @@ def restore_customer_backup(
         recovery_point.unlink(missing_ok=True)
         raise
     finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(extended_windows_path(stage), ignore_errors=True)
         if not rollback_failed:
-            shutil.rmtree(rollback, ignore_errors=True)
+            shutil.rmtree(extended_windows_path(rollback), ignore_errors=True)
     return {
         "schema_version": 1,
         "restored_file_count": restored_count,

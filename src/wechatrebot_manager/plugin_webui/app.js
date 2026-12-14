@@ -14,6 +14,7 @@ const state = {
   editorRevision: 0,
   activeTab: "basic",
   pendingAction: null,
+  selectLoad: 0,
 };
 const requestedFeatureId = new URLSearchParams(window.location.search).get("feature") || "";
 document.documentElement.classList.toggle("embedded", Boolean(requestedFeatureId)
@@ -609,13 +610,7 @@ function renderPrimitive(key, schema, path, parentPath) {
       if (current === null || current === undefined || current === "") blank.selected = true;
       const emptyValue = schema.default === null || current === null ? null : "";
       input.addEventListener("change", () => setAtPath(path, input.value ? JSON.parse(input.value) : emptyValue));
-    } else if (isSecret(key, schema)) {
-      input = document.createElement("input");
-      input.className = "text-input";
-      input.type = "password";
-      input.value = current ?? "";
-      input.addEventListener("input", () => setAtPath(path, input.value));
-    } else if (schema.editor_mode === true) {
+    } else if (!isSecret(key, schema) && schema.editor_mode === true) {
       input = document.createElement("textarea");
       input.className = "json-input";
       input.spellcheck = false;
@@ -625,7 +620,7 @@ function renderPrimitive(key, schema, path, parentPath) {
         if (input.dataset.json !== "true") setAtPath(path, input.value);
         else setDirty(true);
       });
-    } else if (schema.type === "text") {
+    } else if (!isSecret(key, schema) && schema.type === "text") {
       input = document.createElement("textarea");
       input.className = "json-input";
       input.value = current ?? "";
@@ -922,13 +917,16 @@ function renderPages() {
 
 async function selectPlugin(moduleName, openFirstPage = false) {
   if (state.busy || state.pageBusy) return;
+  const loadId = ++state.selectLoad;
   state.currentId = moduleName;
   renderCatalog();
   detailView.hidden = true;
   emptyView.hidden = true;
   loadingView.hidden = false;
+  setNotice("");
   try {
     const detail = await api(`/control/plugins/${encodeURIComponent(moduleName)}`);
+    if (loadId !== state.selectLoad || state.currentId !== moduleName) return;
     state.detail = detail;
     state.config = clone(detail.configuration_profile === "advanced-only" ? detail.advanced_config || {} : detail.config || {});
     state.revision = detail.revision;
@@ -944,6 +942,7 @@ async function selectPlugin(moduleName, openFirstPage = false) {
       if (firstPageButton) await openPluginPage(state.detail.pages[0], firstPageButton);
     }
   } catch (error) {
+    if (loadId !== state.selectLoad || state.currentId !== moduleName) return;
     loadingView.hidden = true;
     emptyView.hidden = false;
     setNotice(error.message, "error");

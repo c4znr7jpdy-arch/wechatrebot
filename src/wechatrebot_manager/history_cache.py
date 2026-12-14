@@ -12,9 +12,15 @@ class HistoryQueryCache:
         self.path, self.limit, self.ttl = path, limit, ttl
         self._entries = OrderedDict()
         self._lock = threading.RLock()
+        self._generation = 0
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._entries.clear()
 
     def _revision(self):
-        values = []
+        values: list[object] = [self._generation]
         for path in (self.path, self.path.with_name(self.path.name + "-wal")):
             try:
                 stat = path.stat()

@@ -425,9 +425,13 @@ def _rollback_pending_slot(
     return updated
 
 
-def _spawn_executable(executable: Path, argv: list[str], install_root: Path) -> None:
+def _spawn_executable(
+    executable: Path, argv: list[str], install_root: Path, *, rollback: bool = False,
+) -> None:
     env = os.environ.copy()
     env["WECHATREBOT_SHELL_FORWARDED"] = "1"
+    if rollback:
+        env["WECHATREBOT_SHELL_ROLLBACK_FORWARDED"] = "1"
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     env["WECHATREBOT_INSTALL_ROOT"] = str(install_root)
     env["WECHATREBOT_WAIT_PID"] = str(os.getpid())
@@ -482,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     version_root: Path | None = None
     normal_gui = _is_normal_gui_launch(values, executable)
     forwarded = os.environ.get("WECHATREBOT_SHELL_FORWARDED") == "1"
+    rollback_forwarded = os.environ.get("WECHATREBOT_SHELL_ROLLBACK_FORWARDED") == "1"
     current_shell = _current_shell_id(executable)
 
     if install_root is not None:
@@ -510,10 +515,10 @@ def main(argv: list[str] | None = None) -> int:
                 if rolled_back is not None:
                     slot = rolled_back
                     restored_shell = str(slot.get("shell_id") or "")
-                    if restored_shell and restored_shell != current_shell and not forwarded:
+                    if restored_shell and restored_shell != current_shell and not rollback_forwarded:
                         restored_exe = _shell_executable_for_id(install_root, restored_shell)
                         if restored_exe is not None:
-                            _spawn_executable(restored_exe, values, install_root)
+                            _spawn_executable(restored_exe, values, install_root, rollback=True)
                             return 0
             elif active_src is None and slot.get("previous"):
                 rolled_back = _rollback_pending_slot(
@@ -521,6 +526,12 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if rolled_back is not None:
                     slot = rolled_back
+                    restored_shell = str(slot.get("shell_id") or "")
+                    if restored_shell and restored_shell != current_shell and not rollback_forwarded:
+                        restored_exe = _shell_executable_for_id(install_root, restored_shell)
+                        if restored_exe is not None:
+                            _spawn_executable(restored_exe, values, install_root, rollback=True)
+                            return 0
             elif pending_id:
                 slot = _write_current_slot(
                     install_root,
@@ -579,8 +590,8 @@ def main(argv: list[str] | None = None) -> int:
                         legacy_exe = _checked_child(install_root, "manager", "WeChatReBot.exe")
                         if legacy_exe is not None and legacy_exe.is_file():
                             restored_exe = legacy_exe
-                    if restored_exe is not None and not forwarded:
-                        _spawn_executable(restored_exe, values, install_root)
+                    if restored_exe is not None and not rollback_forwarded:
+                        _spawn_executable(restored_exe, values, install_root, rollback=True)
                     return 1
         raise
 

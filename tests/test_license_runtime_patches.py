@@ -88,7 +88,7 @@ def load_class(source: Path, name: str, namespace: dict):
 
 def test_core_patch_checks_authorization_before_initialize_and_start(patched, gate):
     cls = load_class(patched / "astrbot/core/core_lifecycle.py", "AstrBotCoreLifecycle", {
-        "runtime_guard": lambda: gate,
+        "asyncio": asyncio, "runtime_guard": lambda: gate,
     })
     lifecycle = cls.__new__(cls)
     lifecycle._load = lambda: pytest.fail("Core tasks must not load without authorization")
@@ -122,7 +122,7 @@ def test_pipeline_rechecks_between_stages_and_cleans_up_on_expiry(patched, gate)
     calls = []
     registry = SimpleNamespace(register=lambda event: calls.append("register"), unregister=lambda event: calls.append("unregister"))
     cls = load_class(patched / "astrbot/core/pipeline/scheduler.py", "PipelineScheduler", {
-        "runtime_guard": lambda: gate, "active_event_registry": registry,
+        "asyncio": asyncio, "runtime_guard": lambda: gate, "active_event_registry": registry,
         "AsyncGenerator": AsyncGenerator,
     })
     gate.allowed = True

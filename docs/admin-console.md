@@ -1,6 +1,6 @@
 # 维护者网页后台
 
-后台地址：`https://ss.xiuxianjyj.xin/wechatrebot-admin/`。本文说明代码完成后的配置和使用步骤；代码合并不代表服务器已经部署。
+后台地址：`https://ss.yyslss.online/wechatrebot-admin/`。本文说明代码完成后的配置和使用步骤；代码合并不代表服务器已经部署。
 
 ## 首次启用
 

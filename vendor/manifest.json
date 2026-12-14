@@ -1206,7 +1206,7 @@
     },
     {
       "path": "data/config/jiang_short_drama_config.json",
-      "sha256": "334fd9e23ae7bffbac914503359cae939f45260e27a8eff771ecf9ffedd25721"
+      "sha256": "b6ecbca99132f42972894f3564d0313deba6387d29f4f743f7adf33cf5c72e51"
     },
     {
       "path": "data/plugins/_nonebot_stubs.py",
@@ -3662,7 +3662,7 @@
     },
     {
       "path": "data/plugins/jiang_short_drama/README.md",
-      "sha256": "6ceac50f6cdce58bcb93f29b0d7d4a46246c8924f05e3f267535832f413d0615"
+      "sha256": "66df8131000b5469a1258933ae6b47b41f7fe046f01b14bee46a2fc9332de7d7"
     },
     {
       "path": "data/plugins/jiang_short_drama/schedule_store.py",
@@ -3722,7 +3722,7 @@
     },
     {
       "path": "deploy/nginx/short_drama_player.conf",
-      "sha256": "0ce88ade37864ff2b5ab63c4adce1d6a0937f22c822fdc95df6dfd46271cf2f2"
+      "sha256": "ad2f6fbc36c1f322395ff7953bd902c16c202d0f13a7a144ab716176ee5fc985"
     },
     {
       "path": "deploy/short_drama_player/index.html",

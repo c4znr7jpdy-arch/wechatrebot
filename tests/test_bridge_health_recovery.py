@@ -229,3 +229,84 @@ def test_shutdown_cancels_and_collects_shared_probe(bridge, monkeypatch, phase):
             writer.transport.abort.assert_called_once()
 
     asyncio.run(asyncio.wait_for(run(), 1))
+
+
+def test_inflight_hook_request_uses_listener_table_without_probe(bridge, monkeypatch):
+    app, _ = bridge
+    connector = AsyncMock(side_effect=AssertionError("probe must not connect"))
+    setup_probe(app, monkeypatch, connector)
+    app.hook = SimpleNamespace(in_flight_requests=1)
+    monkeypatch.setattr(app, "_hook_port_listening", lambda: True)
+    snapshot = asyncio.run(app._health_snapshot())
+    assert snapshot["hook_ready"] and snapshot["wechat_identity"] == BOT
+    assert connector.await_count == 0
+
+
+def test_inflight_hook_request_still_reports_closed_port(bridge, monkeypatch):
+    app, _ = bridge
+    connector = AsyncMock(side_effect=AssertionError("probe must not connect"))
+    setup_probe(app, monkeypatch, connector)
+    app.hook = SimpleNamespace(in_flight_requests=1)
+    monkeypatch.setattr(app, "_hook_port_listening", lambda: False)
+    snapshot = asyncio.run(app._health_snapshot())
+    assert not snapshot["hook_ready"] and snapshot["wechat_identity"] == ""
+    assert connector.await_count == 0
+
+
+def test_unreadable_listener_table_falls_back_to_probe(bridge, monkeypatch):
+    app, _ = bridge
+    connector = AsyncMock(return_value=(None, stream_writer()))
+    setup_probe(app, monkeypatch, connector)
+    app.hook = SimpleNamespace(in_flight_requests=1)
+    monkeypatch.setattr(app, "_hook_port_listening", lambda: None)
+    assert asyncio.run(app._health_snapshot())["hook_ready"]
+    assert connector.await_count == 1
+
+
+def test_probe_timeout_covers_windows_syn_retransmit(bridge):
+    app, _ = bridge
+    module = sys.modules[app.__module__]
+    assert module._HOOK_PROBE_CONNECT_TIMEOUT_SECONDS >= 0.6
+    budget = (2 * module._HOOK_PROBE_CONNECT_TIMEOUT_SECONDS
+              + module._HOOK_PROBE_RETRY_DELAY_SECONDS + module._HOOK_PROBE_CLOSE_TIMEOUT_SECONDS)
+    assert budget <= 2.0
+
+
+def test_watcher_defers_during_inflight_request_without_resetting_failures(bridge, monkeypatch):
+    app, _ = bridge
+    app.settings = SimpleNamespace(hook_api_host="127.0.0.1", hook_api_port=19088)
+    app.hook_health_interval_seconds = 0
+    app.hook_health_failure_limit = 2
+    app._hook_ready = True
+    app.hook = SimpleNamespace(in_flight_requests=0)
+    results = iter([False, None, False])
+
+    async def accepting():
+        value = next(results)
+        if value is None:
+            pytest.fail("deferred check must not probe")
+        return value
+
+    calls = []
+
+    def listening():
+        calls.append(1)
+        return True
+
+    monkeypatch.setattr(app, "_hook_port_listening", listening)
+    app._hook_api_accepting_connections = accepting
+    real_sleep = asyncio.sleep
+    step = [0]
+
+    async def sleep(_delay):
+        step[0] += 1
+        app.hook.in_flight_requests = 1 if step[0] == 2 else 0
+        if step[0] == 2:
+            next(results)  # consume the placeholder for the deferred round
+        await real_sleep(0)
+
+    module = sys.modules[app.__module__]
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    with pytest.raises(RuntimeError, match="2 consecutive checks"):
+        asyncio.run(asyncio.wait_for(app._watch_hook_api(), 1))
+    assert calls and not app._hook_ready

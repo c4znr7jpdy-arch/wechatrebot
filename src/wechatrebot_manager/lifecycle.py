@@ -9,6 +9,7 @@ from typing import Callable, Protocol
 
 from .diagnostics import collect_diagnostics, diagnostic_error_messages
 from .content_services import apply_content_service_defaults
+from .domain_migration import migrate_service_domains
 from .environment import (
     WechatEnvironment,
     configured_wechat_path,
@@ -131,6 +132,10 @@ class LifecycleController:
             apply_content_service_defaults(self.install_root)
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("热点与天气默认配置未能写入，请检查本机内容服务配置。")
+        try:
+            migrate_service_domains(self.install_root)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("服务域名迁移未能完成，请检查本机配置文件权限。")
         self.licenses = license_client or LicenseClient(self.install_root)
         self._environment_checker = environment_checker or (
             lambda root: inspect_wechat_environment(root)

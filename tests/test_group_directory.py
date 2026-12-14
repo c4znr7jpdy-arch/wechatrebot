@@ -467,3 +467,21 @@ def test_list_releases_directory_lock_before_request_and_rejects_stale_account(
     assert "stale@chatroom" not in [item["group_id"] for item in result["items"]]
     assert [item["group_id"] for item in latest["items"]] == ["fresh@chatroom"]
     assert obj._account == "wxid_second"
+
+
+def test_hook_not_ready_without_identity_keeps_cached_directory(tmp_path, monkeypatch):
+    obj, _, _ = service(tmp_path, monkeypatch)
+    original = obj.list()
+    obj._qrcodes["test@chatroom"] = (float("inf"), {"image_data_url": "cached"})
+    with monkeypatch.context() as patch:
+        patch.setattr(directory, "probe_bridge_health", lambda **_kw: SimpleNamespace(
+            status_available=True, hook_ready=False, wechat_logged_in=False, wechat_identity="",
+        ))
+        with pytest.raises(directory.GroupDirectoryUnavailable):
+            obj.list()
+        with pytest.raises(directory.GroupDirectoryUnavailable):
+            obj.members("test@chatroom")
+    assert obj._account == "test-account"
+    assert obj._snapshot["items"] == original["items"]
+    assert obj._qrcodes
+    assert obj.list()["items"] == original["items"]

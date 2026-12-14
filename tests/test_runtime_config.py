@@ -545,7 +545,7 @@ def test_provider_update_preserves_extensions_but_enforces_reply_timeout(
     )
     profile = OpenAIProviderProfile(
         api_key="new-secret",
-        api_base="https://api.xiuxianjyj.xin/v1",
+        api_base="https://api.yyslss.online/v1",
         model="grok-4.6",
         source_id="jyjapi",
     )
@@ -556,7 +556,7 @@ def test_provider_update_preserves_extensions_but_enforces_reply_timeout(
     source = payload["provider_sources"][0]
     model = payload["provider"][0]
     assert source["key"] == ["new-secret"]
-    assert source["api_base"] == "https://api.xiuxianjyj.xin/v1"
+    assert source["api_base"] == "https://api.yyslss.online/v1"
     assert source["custom_headers"] == {"X-Customer": "preserved"}
     assert source["timeout"] == 35
     assert model["max_context_tokens"] == 262144

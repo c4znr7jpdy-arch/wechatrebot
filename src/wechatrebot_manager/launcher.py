@@ -900,6 +900,19 @@ class ProcessSupervisor:
                         process.terminate()
                     process.wait(timeout=timeout_seconds)
                 except Exception:
+                    if os.name == "nt" and not isinstance(process, AdoptedProcess):
+                        pid = getattr(process, "pid", None)
+                        if isinstance(pid, int):
+                            try:
+                                from .uninstaller import _terminate_process_descendants
+
+                                identity = process_identity(pid)
+                                _terminate_process_descendants(
+                                    pid,
+                                    min_creation_time=identity.creation_time if identity else None,
+                                )
+                            except Exception:
+                                pass
                     try:
                         if process.poll() is None:
                             process.terminate()

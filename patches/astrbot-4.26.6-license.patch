@@ -16,7 +16,7 @@ diff --git a/official/astrbot/core/core_lifecycle.py b/expected/astrbot/core/cor
  
          负责初始化各个组件, 包括 ProviderManager、PlatformManager、ConversationManager、PluginManager、PipelineScheduler、EventBus、AstrBotUpdator等。
          """
-+        runtime_guard().claim_core_session()
++        await asyncio.to_thread(runtime_guard().claim_core_session)
          # 初始化日志代理
          logger.info("AstrBot v" + VERSION)
          if os.environ.get("TESTING", ""):
@@ -24,7 +24,7 @@ diff --git a/official/astrbot/core/core_lifecycle.py b/expected/astrbot/core/cor
  
          用load加载事件总线和任务并初始化, 执行启动完成事件钩子
          """
-+        runtime_guard().require_core()
++        await asyncio.to_thread(runtime_guard().require_core)
          self._load()
 +        license_watch = asyncio.create_task(watch_core(self), name="license-expiry")
          logger.info("AstrBot started.")
@@ -45,26 +45,28 @@ diff --git a/official/astrbot/core/core_lifecycle.py b/expected/astrbot/core/cor
 diff --git a/official/astrbot/core/pipeline/scheduler.py b/expected/astrbot/core/pipeline/scheduler.py
 --- a/official/astrbot/core/pipeline/scheduler.py
 +++ b/expected/astrbot/core/pipeline/scheduler.py
-@@ -1,4 +1,6 @@
+@@ -1,4 +1,7 @@
++import asyncio
  from collections.abc import AsyncGenerator
 +
 +from wechatrebot_manager.licensing.runtime_guard import runtime_guard
  
  from astrbot.core import logger
  from astrbot.core.platform import AstrMessageEvent
-@@ -41,6 +43,7 @@
+@@ -41,6 +44,7 @@
  
          """
          for i in range(from_stage, len(self.stages)):
-+            runtime_guard().require_core(str(event.get_self_id() or ""))
++            await asyncio.to_thread(runtime_guard().require_core, str(event.get_self_id() or ""))
              stage = self.stages[i]  # 获取当前要执行的阶段
              # logger.debug(f"执行阶段 {stage.__class__.__name__}")
              coroutine = stage.process(
-@@ -84,6 +87,7 @@
+@@ -84,6 +88,8 @@
          """
          active_event_registry.register(event)
          try:
-+            runtime_guard().require_core(str(event.get_self_id() or ""))
++            if not self.stages:
++                await asyncio.to_thread(runtime_guard().require_core, str(event.get_self_id() or ""))
              await self._process_stages(event)
  
              # 发送一个空消息, 以便于后续的处理

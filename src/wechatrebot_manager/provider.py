@@ -18,7 +18,7 @@ from .plugin_errors import ProviderTestError
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 
 DEFAULT_PROVIDER_SOURCE_ID = "jyjapi"
-DEFAULT_PROVIDER_API_BASE = "https://api.xiuxianjyj.xin/v1"
+DEFAULT_PROVIDER_API_BASE = "https://api.yyslss.online/v1"
 DEFAULT_PROVIDER_MODEL = "grok-4.6"
 DEFAULT_PROVIDER_MODEL_ID = (
     f"{DEFAULT_PROVIDER_SOURCE_ID}/{DEFAULT_PROVIDER_MODEL}"
@@ -323,7 +323,7 @@ _THINKING_MODE_RULES = (
     ),
     _ThinkingModeRule(
         "reasoning_effort_low",
-        _domain_endpoint("x.ai", "xiuxianjyj.xin"),
+        _domain_endpoint("x.ai", "yyslss.online", "xiuxianjyj.xin"),
         lambda model: _starts_with(model, "grok-4.5", "grok-4.6"),
     ),
     _ThinkingModeRule(

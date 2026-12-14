@@ -47,6 +47,7 @@ _TRANSIENT_AUTH_ERRORS = frozenset({
     "cache_error", "storage_error", "device_error", "authorization_unavailable",
 })
 _TRANSIENT_CORE_STOP_THRESHOLD = 5
+_STREAM_POST_CHUNK_RECHECK_SECONDS = 0.25
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +176,7 @@ class RuntimeGuard:
         mono_delta = float(clock.monotonic()) - session.anchor_monotonic
         if wall_delta < -CLOCK_ROLLBACK_TOLERANCE or mono_delta < 0:
             return self._denied("clock_error", "系统已重启或时间校验异常，自动化已暂停；请校准时间并联网验证。")
-        if session.anchor_now + max(0.0, wall_delta, mono_delta) >= session.valid_until:
+        if session.anchor_now + mono_delta >= session.valid_until:
             return self._denied("expired", "订阅已到期，自动化已暂停；数据保留，续期后请手动恢复。")
         return None
 
@@ -302,30 +303,38 @@ class RuntimeGuard:
             raise LicenseError("account_mismatch", "微信账号已变化，原账号操作已取消。")
         return state
 
-    def allow_event(self, event: dict, *, queued: bool = False) -> bool:
+    def _allow_event_with_state(self, event: dict, *, queued: bool = False) -> tuple[bool, dict | None]:
         if event.get("post_type") in {None, "", "meta_event"}:
-            return True
+            return True, None
         state = self.status(str(event.get("self_id") or ""))
         if not state.get("enabled"):
-            return True
+            return True, state
         if not state.get("can_run"):
-            return False
+            return False, state
         if queued and event.get(_EVENT_RUN_ID_FIELD) != state.get("run_id"):
-            return False
+            return False, state
         timestamp = event.get("time")
         granted = state.get("run_granted_at", 0)
-        return not (type(timestamp) in {int, float} and granted and timestamp < granted)
+        behind = state.get("clock_behind_seconds", 0)
+        if type(behind) not in {int, float} or behind < 0:
+            behind = 0
+        effective_granted = granted - behind if granted else 0
+        allowed = not (type(timestamp) in {int, float} and granted and timestamp < effective_granted)
+        return allowed, state
+
+    def allow_event(self, event: dict, *, queued: bool = False) -> bool:
+        allowed, _ = self._allow_event_with_state(event, queued=queued)
+        return allowed
 
     def queue_event(self, event: dict) -> dict | None:
-        if not self.allow_event(event):
+        allowed, state = self._allow_event_with_state(event)
+        if not allowed:
             return None
         value = dict(event)
-        if value.get("post_type") not in {None, "", "meta_event"}:
-            state = self.status(str(value.get("self_id") or ""))
-            if state.get("enabled"):
-                if not state.get("can_run"):
-                    return None
-                value[_EVENT_RUN_ID_FIELD] = state.get("run_id", "")
+        if state is not None and state.get("enabled"):
+            if not state.get("can_run"):
+                return None
+            value[_EVENT_RUN_ID_FIELD] = state.get("run_id", "")
         return value
 
     def delivery_event(self, event: dict) -> dict | None:
@@ -399,13 +408,17 @@ def guard_bridge_action(function):
             raise LicenseError("account_mismatch", "微信账号已变化，原账号操作已取消。")
         expected_account = inherited_account or supplied_account
         inherited = _action_session.get()
+        is_write = request.get("action") not in _READ_ONEBOT_ACTIONS
         if inherited is None:
-            state = guard.status()
+            if is_write:
+                state = await asyncio.to_thread(guard.require, expected_account)
+            else:
+                state = await asyncio.to_thread(guard.status)
             session = state.get("run_id", "") if state.get("can_run") else ""
         else:
             session = inherited
-        if request.get("action") not in _READ_ONEBOT_ACTIONS:
-            guard.require(expected_account, session=session)
+            if is_write:
+                await asyncio.to_thread(guard.require, expected_account, session=session)
         token = _action_session.set(session)
         account_token = _action_account.set(expected_account)
         try:
@@ -426,16 +439,23 @@ def guard_provider_class(cls: type) -> None:
             @wraps(function)
             async def stream(*args, __call=function, **kwargs):
                 guard = runtime_guard()
-                session = guard.require_core().get("run_id", "")
+                session = (await asyncio.to_thread(guard.require_core)).get("run_id", "")
+                checked_at = time.monotonic()
                 generator = __call(*args, **kwargs)
                 try:
+                    first = True
                     while True:
-                        guard.require(session=session)
+                        if not first:
+                            await asyncio.to_thread(guard.require, session=session)
+                            checked_at = time.monotonic()
+                        first = False
                         try:
                             chunk = await generator.__anext__()
                         except StopAsyncIteration:
                             break
-                        guard.require(session=session)
+                        if time.monotonic() - checked_at >= _STREAM_POST_CHUNK_RECHECK_SECONDS:
+                            await asyncio.to_thread(guard.require, session=session)
+                            checked_at = time.monotonic()
                         yield chunk
                 finally:
                     await generator.aclose()
@@ -444,9 +464,9 @@ def guard_provider_class(cls: type) -> None:
             @wraps(function)
             async def call(*args, __call=function, **kwargs):
                 guard = runtime_guard()
-                session = guard.require_core().get("run_id", "")
+                session = (await asyncio.to_thread(guard.require_core)).get("run_id", "")
                 result = await __call(*args, **kwargs)
-                guard.require(session=session)
+                await asyncio.to_thread(guard.require, session=session)
                 return result
             wrapped = call
         else:
