@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
 
-from test_activation_service import assert_error, env, issue, redeem
+from test_activation_service import api, assert_error, env, issue, redeem, request
 from wechatrebot_manager.licensing.protocol import LicenseError, fingerprint, public_key
 
 
@@ -22,7 +22,7 @@ def claim(env, *, device=None, pub=None, account="wxid_trial", machine="a" * 64)
     return env.store.claim_trial(device or env.device, pub or env.pub, body(account, machine), env.now)
 
 
-def test_status_is_non_consuming_and_claim_starts_exactly_one_hour(env):
+def test_status_is_non_consuming_and_claim_starts_exactly_one_day(env):
     assert env.store.trial_status(env.device, body(), env.now) == {
         "state": "eligible", "eligible": True, "recoverable": False, "account": "wxid_trial",
         "valid_until": 0, "remaining_seconds": 0,
@@ -32,13 +32,38 @@ def test_status_is_non_consuming_and_claim_starts_exactly_one_hour(env):
         assert db.execute("SELECT COUNT(*) FROM trials").fetchone()[0] == 0
     env.now += 60
     record = claim(env)
-    assert record["account"] == "wxid_trial" and record["valid_until"] == env.now + 3600
+    assert record["account"] == "wxid_trial" and record["valid_until"] == env.now + 86400
     assert env.store.inspect(owner_ref="wxid_trial")["licenses"][0]["id"] == record["id"]
     env.now += 50
     repeated = claim(env)
     assert repeated["id"] == record["id"] and repeated["valid_until"] == record["valid_until"]
     assert repeated["revision"] == record["revision"]
-    assert env.store.trial_status(env.device, body(), env.now)["remaining_seconds"] == 3550
+    assert env.store.trial_status(env.device, body(), env.now)["remaining_seconds"] == 86350
+
+
+@pytest.mark.asyncio
+async def test_legacy_trial_delivery_preserves_original_deadline_after_upgrade(api, env):
+    _, old, _ = await request(api, env, "trial-claim", body())
+    original = old["data"]["lease"]["payload"]
+    assert original["valid_until"] == env.now + 3600
+    env.now += 90
+    _, recovered, _ = await request(api, env, "trial-claim", {**body(), "trial_seconds": 86400})
+    updated = recovered["data"]["lease"]["payload"]
+    assert updated["license_id"] == original["license_id"]
+    assert updated["valid_until"] == original["valid_until"]
+
+
+@pytest.mark.asyncio
+async def test_trial_duration_is_not_client_selectable_and_old_client_cannot_rotate_a_day_trial(api, env):
+    for duration in (1, True, 86400.0, 86401, None):
+        response, _, _ = await request(api, env, "trial-claim", {**body(), "trial_seconds": duration})
+        assert response.status == 409
+    assert env.store.inspect()["licenses"] == 0
+    _, result, _ = await request(api, env, "trial-claim", {**body(), "trial_seconds": 86400})
+    assert result["data"]["lease"]["payload"]["valid_until"] == env.now + 86400
+    response, _, _ = await request(api, env, "trial-claim", body(), key=Ed25519PrivateKey.generate())
+    assert response.status == 409
+    assert env.store.inspect(owner_ref="wxid_trial")["licenses"][0]["device"] == env.device
 
 
 @pytest.mark.parametrize("same_machine,same_account,same_key", [

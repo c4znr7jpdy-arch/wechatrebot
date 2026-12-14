@@ -180,7 +180,7 @@ def test_legacy_redemptions_are_recounted_without_encrypted_history_or_schema_ch
     assert env.store.migration_quota(license_id) == quota(11, 1)
     assert not env.store.admin_code_detail(env.store.inspect(license_id=license_id)["codes"][0]["id"], now=env.now)["history_available"]
     with env.store.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
     for _ in range(12):
         legacy_redemption(env, license_id)
     assert env.store.migration_quota(license_id) == quota(11, 13)

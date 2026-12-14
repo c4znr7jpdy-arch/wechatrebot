@@ -294,6 +294,7 @@ def test_script_runs_without_project_imports_and_supports_python310_syntax(sourc
 
 def test_backup_includes_admin_credentials_but_never_sessions(source, tmp_path):
     data, _ = source
+    assert "free-models.json" in backup.ADMIN_FILES
     for name in backup.ADMIN_FILES:
         (data / name).write_text('{"test_secret":"private-admin-material"}', encoding="utf-8")
     (data / "admin-state.sqlite3").write_bytes(b"session cookie and flash code")

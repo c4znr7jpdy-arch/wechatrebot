@@ -38,7 +38,7 @@ function harness(overrides = {}) {
   const snapshot = {enabled: true, configured: true, state: 'unactivated', authorized: false,
     can_run: false, can_connect: false, account: '', current_account: '', license_id: '', device_id: '',
     plan: '', valid_until: 0, remaining_seconds: 0,
-    plans: [{id: 'trial', name: '一小时试用', price_fen: 0},
+    plans: [{id: 'trial', name: '免费试用', seconds: 86400, price_fen: 0},
       {id: 'month', name: '月付', price_fen: 6900}, {id: 'year', name: '年付', price_fen: 69900}], ...overrides};
   const bindingStatus = {revision: 17, rebind_limit: 5, rebind_used: 2, rebind_remaining: 3, can_rebind: true};
   const contact = {state: 'ready', group_name: bundledContact.group_name,
@@ -222,6 +222,14 @@ async function validSubscriptionStaysActiveWhenStoppedOrDisconnected() {
   assert.equal(offline.element('#homeLicenseTitle').textContent, '当前使用离线授权');
   assert.doesNotMatch(offline.element('#homeLicenseMessage').textContent, /暂停|恢复/);
   assert.match(offline.element('#licenseStateMessage').textContent, /离线凭证/);
+  const running = harness({...offline.snapshot, state: 'running', can_run: true, can_restart_offline: false});
+  await running.ui.initialize();
+  assert.match(running.element('#licenseStateMessage').textContent, /可继续运行.*停止机器人或重启电脑后.*联网/);
+  assert.doesNotMatch(running.element('#licenseStateMessage').textContent, /可照常启动/);
+  const expiring = harness({state: 'ready', authorized: true, plan: 'trial', remaining_seconds: 1800});
+  await expiring.ui.initialize();
+  assert.match(expiring.element('#homeLicenseTitle').textContent, /免费试用即将结束/);
+  assert.match(expiring.element('#homeLicenseMessage').textContent, /30 分/);
 }
 
 async function revokedSubscriptionCanConfirmNewPaidActivationWithoutStarting() {
@@ -1228,7 +1236,7 @@ async function freeTrialRequiresLiveAccountAndQueriesOnlyWhenNeeded() {
     assert.equal(account, 'wxid_trial_a');
     await new Promise(resolve => { release = resolve; });
     Object.assign(h.snapshot, {state: 'ready', authorized: true, can_connect: true,
-      license_id: 'trial-license', account, plan: 'trial', valid_until: 1800000000, remaining_seconds: 3600});
+      license_id: 'trial-license', account, plan: 'trial', valid_until: 1800000000, remaining_seconds: 86399});
     return structuredClone(h.snapshot);
   };
   h.snapshot.current_account = 'wxid_trial_a';
@@ -1239,6 +1247,8 @@ async function freeTrialRequiresLiveAccountAndQueriesOnlyWhenNeeded() {
   assert.equal(h.calls.filter(([method]) => method === 'activate_free_trial').length, 1);
   release(); await confirmed; await pending;
   assert.equal(h.element('#licenseActivateTrial').textContent, '试用进行中');
+  assert.match(h.confirmations[0].message, /24 小时/);
+  assert.match(h.element('#licenseRemaining').textContent, /23 小时 59 分/);
   assert.match(h.element('#licenseTrialStatus').textContent, /免费试用进行中，结束时间/);
   assert.equal(h.calls.some(([method]) => method === 'start_robot'), false, 'Trial activation must not start automation');
   const trialQueries = h.calls.filter(([method]) => method === 'get_trial_status').length;

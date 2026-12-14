@@ -41,6 +41,7 @@ def test_plan_quota_counts_only_successful_rebindings(env, plan, limit):
         "license_id": record["id"], "account": "wxid_original", "plan": plan,
         "revision": first_revision, "rebind_limit": limit, "rebind_used": 0,
         "rebind_remaining": limit, "can_rebind": bool(limit),
+        "migration_total": limit, "migration_remaining": limit, "migration_used": 0,
     }
     for number in range(limit):
         record = change(env, record, f"wxid_next_{number}")
@@ -74,15 +75,15 @@ def test_noop_and_lost_response_retry_never_consume_more_quota(env):
 def test_renewals_and_plan_changes_preserve_cumulative_usage(env):
     record = change(env, bound(env))
     renewed = redeem(env, issue(env, owner="customer-1", mode="renewal", license_id=record["id"]))
-    assert status(env, renewed)["rebind_remaining"] == 0
+    assert status(env, renewed)["rebind_remaining"] == 1
     upgraded = redeem(env, issue(env, plan="year", owner="customer-1", mode="renewal", license_id=record["id"]))
-    assert status(env, upgraded)["rebind_remaining"] == 9
+    assert status(env, upgraded)["rebind_remaining"] == 11
     upgraded = change(env, upgraded, "wxid_year")
     downgraded = redeem(env, issue(env, owner="customer-1", mode="renewal", license_id=record["id"]))
     env.store = LicenseStore(env.path)
     quota = status(env, downgraded)
-    assert quota["rebind_used"] == 2 and quota["rebind_limit"] == 1
-    assert quota["rebind_remaining"] == 0 and quota["can_rebind"] is False
+    assert quota["rebind_used"] == 2 and quota["rebind_limit"] == 13
+    assert quota["rebind_remaining"] == 11 and quota["can_rebind"] is True
 
 
 @pytest.mark.parametrize("case,code", [
@@ -166,7 +167,7 @@ def test_existing_database_adds_empty_history_without_changing_licenses(env):
     original = bound(env)
     with env.store.connection(write=True) as db:
         db.execute("DROP TABLE rebindings")
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
     env.store = LicenseStore(env.path)
     assert env.store.refresh(env.device, {"license_id": original["id"]}, env.now) == original
     assert status(env, original)["rebind_used"] == 0

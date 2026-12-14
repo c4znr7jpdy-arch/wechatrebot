@@ -89,10 +89,10 @@ def test_admin_reference_is_idempotent_and_error_does_not_expose_code(env):
 def test_preview_is_non_consuming_and_new_grant_starts_at_redemption(env):
     code = issue(env, plan="trial")
     preview = env.store.preview(env.device, {"code": code["code"], "machine_id": env.device}, env.now)
-    assert preview["valid_until"] == env.now + 3600 and preview["license_id"] == ""
+    assert preview["valid_until"] == env.now + 86400 and preview["license_id"] == ""
     assert env.store.inspect()["licenses"] == 0
     record = env.store.redeem(env.device, env.pub, {"code": code["code"], "preview_id": preview["preview_id"], "machine_id": env.device}, env.now + 10)
-    assert record["valid_until"] == env.now + 3610 and record["account"] == ""
+    assert record["valid_until"] == env.now + 86410 and record["account"] == ""
     payload = lease_payload(record, "a" * 32, env.now + 10)
     assert payload["lease_until"] == record["valid_until"]
 
@@ -160,9 +160,9 @@ def test_trial_to_paid_anchor_uses_start_of_paid_period(env):
     env.now = timestamp("2026-01-31T23:30:00")
     original = redeem(env, issue(env, plan="trial"))
     renewed = redeem(env, issue(env, mode="renewal", license_id=original["id"]))
-    assert renewed["valid_until"] == timestamp("2026-03-01T00:30:00")
+    assert renewed["valid_until"] == timestamp("2026-03-01T23:30:00")
     renewed = redeem(env, issue(env, mode="renewal", license_id=original["id"]))
-    assert renewed["valid_until"] == timestamp("2026-04-01T00:30:00")
+    assert renewed["valid_until"] == timestamp("2026-04-01T23:30:00")
 
 
 def test_renewal_target_owner_and_existing_new_code_mismatch_are_rejected(env):
@@ -196,7 +196,7 @@ def test_reviving_expired_license_cannot_duplicate_an_active_account(env):
 def test_trial_cannot_reset_through_reissue(env, identity):
     original = redeem(env, issue(env, plan="trial"))
     env.store.bind(env.device, {"license_id": original["id"], "account": "wxid_trial"}, env.now)
-    env.now += 7200
+    env.now = original["valid_until"] + 1
     if identity == "owner":
         assert_error("trial_used", lambda: issue(env, plan="trial"))
     elif identity == "device":
@@ -213,7 +213,7 @@ def test_recovery_preserves_expired_term_and_cannot_move_device(env):
     original = redeem(env, issue(env, plan="trial"))
     code = issue(env, plan=None, mode="recovery", license_id=original["id"])
     assert_error("code_unavailable", lambda: env.store.preview("1" * 64, {"code": code["code"]}, env.now))
-    env.now += 7200
+    env.now = original["valid_until"] + 1
     restored = redeem(env, code)
     assert restored["id"] == original["id"] and restored["valid_until"] == original["valid_until"]
     assert restored["device"] == original["device"]
@@ -464,7 +464,7 @@ def test_v1_database_migration_preserves_existing_code_and_preview(env, tmp_path
     reopened = LicenseStore(path)
     assert reopened.refresh(env.device, {"license_id": record["id"]}, env.now) == record
     with reopened.connection() as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 5
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute("SELECT redeemed_replaces_id FROM codes WHERE id='old-code'").fetchone()[0] is None
 
@@ -568,7 +568,7 @@ async def test_api_full_trial_expiry_renewal_bind_and_revocation(api, env):
     _, data, _ = await request(api, env, "bind", {"license_id": license_id, "account": "wxid_bot"})
     bound = verify_lease(data["data"]["lease"], keys, env.device)
     assert bound["account"] == "wxid_bot" and bound["revision"] == 2
-    env.now += 3600
+    env.now += 86400
     _, data, _ = await request(api, env, "refresh", {"license_id": license_id})
     expired = verify_lease(data["data"]["lease"], keys, env.device)
     assert expired["lease_until"] == expired["valid_until"] == env.now

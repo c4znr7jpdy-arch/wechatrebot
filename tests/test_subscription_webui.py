@@ -41,14 +41,20 @@ def test_preview_free_trial_connects_and_activates_without_start(browser, manage
         expect(page.locator("#licenseActivateTrial")).to_be_enabled()
         expect(page.locator('[data-plan="trial"] #licenseTrialStatus')).to_have_count(1)
         expect(page.locator('[data-plan="trial"] #licenseTrialRetry')).to_have_count(1)
+        expect(page.locator('[data-plan="trial"]')).to_contain_text("24 小时")
+        page.locator("#licenseCheckModel").click()
+        expect(page.locator("#licenseModelCheck")).to_contain_text("配置")
+        expect(page.locator("#licenseActivateTrial")).to_be_enabled()
         page.locator("#licenseActivateTrial").click()
         expect(page.locator("#modalTitle")).to_have_text("确认激活免费试用")
         expect(page.locator("#modalMessage")).to_contain_text("接下来登录的微信号")
+        expect(page.locator("#modalMessage")).to_contain_text("24 小时")
         expect(page.locator("#modalSubject")).to_be_hidden()
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalTitle")).to_have_text("请登录微信")
         page.locator("#modalConfirm").click()
         expect(page.locator("#licenseStateTitle")).to_have_text("免费试用已生效")
+        expect(page.locator("#licenseRemaining")).to_contain_text("小时")
         expect(page.locator("#licenseOptions")).not_to_have_attribute("open", "")
         expect(page.locator("#licenseConnect, #licenseBind, #licenseResume")).to_have_count(0)
         expect(page.locator("#licenseRebind")).to_be_hidden()
@@ -57,6 +63,41 @@ def test_preview_free_trial_connects_and_activates_without_start(browser, manage
         assert not errors, errors
         assert page.url == url and page.title()
         page.screenshot(path=str(tmp_path / "free-trial-active.png"))
+        page.locator("#licenseModels").click()
+        page.locator("#addFreeModel").click()
+        expect(page.locator("#modalTitle")).to_have_text("添加免费模型")
+        expect(page.locator("#modalMessage")).to_contain_text("Sub2API")
+        page.select_option("#modalInput", "demo-chat-pro")
+        page.screenshot(path=str(tmp_path / "choose-free-model.png"))
+        page.locator("#modalConfirm").click()
+        card = page.locator('[data-provider-card="free/demo-chat-pro"]')
+        expect(card).to_be_visible()
+        expect(card).to_contain_text("免费对话")
+        expect(card.locator("[data-provider-edit]")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.screenshot(path=str(tmp_path / "free-model-added.png"))
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_renewal_refreshes_both_balances_including_same_plan_and_replay(browser, manager_url):
+    page = browser.new_page(viewport={"width": 1080, "height": 750})
+    try:
+        page.goto(manager_url + "&demo=subscription&license=active")
+        expect(page.locator("#licenseRebindQuota")).to_have_text("1")
+        page.locator("#licenseOptions").evaluate("el => el.open = true")
+        for plan, before, after in [("MONTHLY", 1, 2), ("YEARLY", 2, 12), ("MONTHLY", 12, 12)]:
+            page.locator("#licenseCode").fill(f"WRB-{plan}-DEMO")
+            page.locator("#licenseCodeForm button[type=submit]").click()
+            details = page.locator("#licenseCodePreviewDetails")
+            expect(details).to_contain_text("微信换绑次数")
+            expect(details).to_contain_text("换电脑次数")
+            expect(details.get_by_text(f"{before} 次 → {after} 次", exact=True)).to_have_count(2)
+            page.locator("#licenseConfirmRedeem").click()
+            expect(page.locator("#licenseCodePreview")).to_be_hidden()
+            expect(page.locator("#licenseRebindQuota")).to_have_text(str(after))
+            expect(page.locator("#licenseMigrationQuota")).to_contain_text(f"还可换电脑 {after} 次")
     finally:
         page.close()
 

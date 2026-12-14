@@ -133,18 +133,18 @@ def test_purchased_rebinding_credits_do_not_extend_time_or_repeat_on_retry(env):
     assert status(env, changed)["rebind_remaining"] == 4
 
 
-def test_historical_overuse_does_not_consume_new_credits_and_renewals_preserve_balance(env):
+def test_purchased_credits_and_unused_annual_allowance_survive_monthly_renewal(env):
     record = bound(env, "year")
     for number in range(3):
         record = change(env, record, f"wxid_change_{number}")
     record = redeem(env, issue(env, owner="customer-1", mode="renewal", license_id=record["id"]))
-    assert status(env, record)["rebind_remaining"] == 0
+    assert status(env, record)["rebind_remaining"] == 8
     record = redeem(env, card(env, mode="rebind_credit", rebind_credits=5))
-    assert status(env, record)["rebind_remaining"] == 5
+    assert status(env, record)["rebind_remaining"] == 13
     record = change(env, record, "wxid_extra")
-    assert status(env, record)["rebind_remaining"] == 4
+    assert status(env, record)["rebind_remaining"] == 12
     record = redeem(env, card(env))
-    assert status(env, record)["rebind_remaining"] == 4
+    assert status(env, record)["rebind_remaining"] == 13
 
 
 def test_expired_paid_authorization_can_store_credits_without_becoming_active(env):
@@ -156,6 +156,63 @@ def test_expired_paid_authorization_can_store_credits_without_becoming_active(en
     assert updated["valid_until"] == original["valid_until"]
     assert status(env, updated)["rebind_remaining"] == 3 and not status(env, updated)["can_rebind"]
     assert_error("subscription_expired", lambda: change(env, updated))
+
+
+def test_annual_to_month_preview_matches_both_balances_and_cannot_double_compensate(env):
+    record = bound(env, "year")
+    for number in range(3):
+        record = change(env, record, f"wxid_change_{number}")
+    monthly = card(env)
+    before = preview(env, monthly)
+    assert (before["rebind_before"], before["rebind_after"]) == (7, 8)
+    assert (before["migration_before"], before["migration_after"]) == (10, 11)
+    renewed = redeem(env, monthly)
+    assert status(env, renewed)["rebind_remaining"] == 8
+    assert status(env, renewed)["migration_remaining"] == 11
+    args = dict(license_id=renewed["id"], revision=renewed["revision"], reference="support-1",
+                kind="rebind", amount=3, reason="support", now=env.now)
+
+    def credit(_):
+        try:
+            env.store.compensate(**args)
+            return "success"
+        except LicenseError as error:
+            return error.code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(credit, range(4)))
+    assert results.count("success") == 1 and results.count("reference_used") == 3
+    assert status(env, renewed)["rebind_remaining"] == 11
+    assert status(env, renewed)["migration_remaining"] == 11
+    assert_error("binding_changed", lambda: env.store.compensate(**{**args, "reference": "stale"}))
+    replay = preview(env, monthly)
+    assert replay["rebind_before"] == replay["rebind_after"] == 11
+
+
+def test_metrics_count_distinct_trials_paid_conversions_and_successful_duration_codes_only(env):
+    trial = redeem(env, issue(env, plan="trial"))
+    initial = env.store.admin_metrics(now=env.now)
+    assert initial["trials"] == initial["today"] == 1
+    assert not initial["buyers"] and not initial["converted"]
+    month = card(env)
+    paid = redeem(env, month)
+    redeem(env, month)
+    redeem(env, card(env, mode="rebind_credit", rebind_credits=5))
+    card(env)
+    assert paid["id"] == trial["id"]
+    metrics = env.store.admin_metrics(now=env.now)
+    assert metrics["converted"] == metrics["buyers"] == metrics["monthly"] == 1
+    assert metrics["gross_fen"] == 6900 and metrics["renewals"] == 0
+    renewed = redeem(env, card(env))
+    env.now = renewed["valid_until"] - 7 * 86400
+    env.store.record_fault(env.now, "model")
+    env.store.record_fault(env.now, "model")
+    metrics = env.store.admin_metrics(now=env.now)
+    assert metrics["faults"] == {"model": 2}
+    assert metrics["gross_fen"] == 13800 and metrics["renewals"] == 1
+    assert metrics["today"] == 0 and metrics["expiring"] == len(metrics["upcoming"]) == 1
+    assert metrics["upcoming"][0]["id"] == paid["id"]
+    assert env.store.admin_metrics(now=renewed["valid_until"])["monthly"] == 0
 
 
 @pytest.mark.parametrize("existing,expected", [("none", "paid_license_required"), ("trial", "paid_license_required"), ("revoked", "license_revoked")])
@@ -209,9 +266,27 @@ def test_legacy_reset_account_migration_cannot_bypass_wechat_quota(env):
     record = change(env, bound(env))
     migration = issue(env, owner="customer-1", mode="migration", license_id=record["id"],
                       target_device=env.device, reset_account=True)
+    assert_error("rebind_exhausted", lambda: preview(env, migration))
     assert_error("rebind_exhausted", lambda: redeem(env, migration))
     assert env.store.refresh(env.device, {"license_id": record["id"]}, env.now)["account"] == record["account"]
     assert env.store.admin_code_detail(migration["code_id"], now=env.now)["status"] == "unredeemed"
+
+
+def test_legacy_license_without_purchase_keeps_original_allowance_on_first_renewal(env):
+    record = change(env, bound(env, "year"))
+    with env.store.connection(write=True) as db:
+        db.execute("UPDATE codes SET redeemed_license=NULL,redeemed_at=NULL WHERE redeemed_license=?", (record["id"],))
+        db.execute("PRAGMA user_version=4")
+    env.store = LicenseStore(env.path)
+    assert status(env, record)["rebind_remaining"] == 9
+    monthly = card(env)
+    projected = preview(env, monthly)
+    assert (projected["rebind_before"], projected["rebind_after"]) == (9, 10)
+    renewed = redeem(env, monthly)
+    env.store = LicenseStore(env.path)
+    assert status(env, renewed)["rebind_remaining"] == 10
+    assert status(env, renewed)["migration_remaining"] == 1
+    assert env.store.admin_metrics(now=env.now)["gross_fen"] == 6900
 
 
 def test_v3_migration_preserves_old_code_and_successful_wechat_changes(env):

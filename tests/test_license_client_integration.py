@@ -45,6 +45,8 @@ async def test_http_unassigned_cards_extend_existing_license_and_add_credits_onc
         renewal = store.issue_code(reference="renewal-card", now=clock.server, mode="duration", plan="month")
         projected, renewed = await exchange(client, renewal["code"])
         assert projected["mode"] == "renewal" and projected["account"] == "wxid_existing"
+        assert (projected["rebind_before"], projected["rebind_after"]) == (1, 2)
+        assert (projected["migration_before"], projected["migration_after"]) == (1, 2)
         assert renewed["license_id"] == original["license_id"] and renewed["valid_until"] > original["valid_until"]
         if expired:
             clock.advance(renewed["valid_until"] - clock.server + 10)
@@ -60,14 +62,15 @@ async def test_http_unassigned_cards_extend_existing_license_and_add_credits_onc
             assert rejected.value.code == "invalid_response"
         assert store.admin_code_detail(credit["code_id"], now=clock.server)["status"] == "unredeemed"
         prepared = await asyncio.to_thread(client.preview, credit["code"])
-        assert prepared["rebind_before"] == 1 and prepared["rebind_after"] == 6
+        assert prepared["rebind_before"] == 2 and prepared["rebind_after"] == 7
         lose_response = True
         with pytest.raises(LicenseError, match="授权服务"):
             await asyncio.to_thread(client.redeem, credit["code"], prepared["preview_id"])
         _, restored = await exchange(client, credit["code"])
         assert restored["valid_until"] == renewed["valid_until"] and restored["license_id"] == original["license_id"]
         quota = await asyncio.to_thread(client.binding_status)
-        assert quota["rebind_remaining"] == 6 and quota["can_rebind"] is (not expired)
+        assert quota["rebind_remaining"] == 7 and quota["can_rebind"] is (not expired)
+        assert quota["migration_remaining"] == 2
         assert not restored["can_run"]
     finally:
         await server.close()
@@ -98,7 +101,7 @@ async def test_http_activation_trial_expiry_renewal_and_revocation(setup, tmp_pa
         license_id = result["license_id"]
         await asyncio.to_thread(client.bind, "wxid_http_customer")
         assert client.authorize_run("wxid_http_customer")["can_run"]
-        clock.advance(3600)
+        clock.advance(86400)
         assert client.snapshot("wxid_http_customer")["state"] == "expired"
         renewal = store.issue_code(
             owner_ref="qq-owner", reference="order-month", now=clock.server,

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import re
+import secrets
 from types import SimpleNamespace
 
 import aiohttp
@@ -80,6 +81,53 @@ async def issuance_fields(admin):
     html = await (await admin.client.get("/codes", cookies=admin.cookies)).text()
     return {name: re.search(fr'name="{name}" value="([^"]+)"', html)[1]
             for name in ("reference", "reference_signature")}
+
+
+@pytest.mark.asyncio
+async def test_private_free_models_save_rotate_and_disable(admin):
+    from services.activation_service.free_models import CONFIG_FILENAME, ModelConfig
+
+    path = admin.root / CONFIG_FILENAME
+    assert (await admin.client.get("/models", allow_redirects=False)).status == 303
+    await login(admin)
+    key = secrets.token_hex(16)
+    fields = dict(action="save", key=key, scope="list", models="demo-b\ndemo-a\ndemo-b")
+    assert (await post(admin, "/models", **fields)).status == 409
+    assert not path.exists()
+    assert (await post(admin, "/models", confirm="on", **fields)).status == 303
+    assert ModelConfig.load(path).models == ("demo-b", "demo-a")
+    assert key not in await (await admin.client.get("/models", cookies=admin.cookies)).text()
+    assert (await post(admin, "/models", confirm="on", action="save", key="", scope="group")).status == 303
+    assert ModelConfig.load(path).key == key and ModelConfig.load(path).models is None
+    assert (await post(admin, "/models", confirm="on", action="save", scope="list", models="<invalid>")).status == 409
+    assert (await post(admin, "/models", confirm="on", action="disable")).status == 303
+    assert not path.exists()
+    with admin.store.connection() as db:
+        assert key not in str([tuple(row) for row in db.execute("SELECT * FROM audit")])
+
+
+@pytest.mark.asyncio
+async def test_support_credit_requires_confirmation_and_preserves_history(admin, env):
+    env.store, env.now = admin.store, NOW
+    original = redeem(env, issue(env))
+    await login(admin)
+    url = "/licenses/" + original["id"]
+    html = await (await admin.client.get(url, cookies=admin.cookies)).text()
+    form = next(value for value in re.findall(r'<form.*?</form>', html, flags=re.S) if 'value="compensate"' in value)
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)">', form))
+    fields.pop("csrf")
+    fields.update(amount="1", reason="reinstall", kind="migration")
+    await post(admin, "/codes", **fields)
+    assert admin.store.migration_quota(original["id"])["migration_remaining"] == 1
+    for _ in range(2):
+        await post(admin, "/codes", confirm="on", **fields)
+    detail = admin.store.admin_license_detail(original["id"], now=NOW)
+    assert detail["migration_remaining"] == 2 and detail["rebind_remaining"] == 1
+    assert detail["valid_until"] == original["valid_until"]
+    assert sum(event["event"] == "credit_migration" for event in detail["events"]) == 1
+    assert "补偿换电脑次数 +1 次" in await (await admin.client.get(url, cookies=admin.cookies)).text()
+    overview = await (await admin.client.get("/", cookies=admin.cookies)).text()
+    assert "¥69.00" in overview and "有效付费授权" in overview and "未核对收款" in overview
 
 
 async def release_status(admin, *, scope="releases"):

@@ -56,12 +56,19 @@ def test_host_support_apply_and_restore_preserve_existing_files(host_layout):
     assert "# existing custom comment" in host.license.read_text()
     assert "# preserve this" in host.limits.read_text()
     assert host.license.read_text().count("wechatrebot-admin.conf") == 1
+    assert host.license.read_text().count("wechatrebot-model.conf") == 1
+    model_route = host.license.with_name("wechatrebot-model.conf")
+    assert "location = /wechatrebot-license/free-model/v1/chat/completions" in model_route.read_text()
+    assert "proxy_buffering off;" in model_route.read_text()
+    assert "zone=wechatrebot_model " in model_route.read_text()
+    assert "zone=wechatrebot_model:" in host.limits.read_text()
     assert "zone=wechatrebot_admin_login:" in host.limits.read_text()
     assert "-it" in host.admin.read_text()
     assert calls == [["nginx", "-t"], ["systemctl", "daemon-reload"]]
     support.apply(host.root, host.snapshot, restore=True, command=calls.append)
     assert all(path.read_bytes() == old for path, old in original.items())
     assert not host.license.with_name("wechatrebot-admin.conf").exists()
+    assert not model_route.exists()
 
 
 def test_partial_apply_failure_can_restore_every_support_file(host_layout):

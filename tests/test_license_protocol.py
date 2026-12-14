@@ -139,7 +139,7 @@ def test_public_keys_require_exact_base64_ed25519_size(raw):
     ("2024-01-31T10:20:30", "month", None, "2024-02-29T10:20:30"),
     ("2024-02-29T10:20:30", "year", None, "2025-02-28T10:20:30"),
     ("2027-02-28T10:20:30", "year", 29, "2028-02-29T10:20:30"),
-    ("2026-12-31T23:30:00", "trial", None, "2027-01-01T00:30:00"),
+    ("2026-12-31T23:30:00", "trial", None, "2027-01-01T23:30:00"),
     ("2026-12-31T23:30:00", "month", None, "2027-01-31T23:30:00"),
 ])
 def test_calendar_terms_in_china_timezone(start, plan, anchor, expected):
