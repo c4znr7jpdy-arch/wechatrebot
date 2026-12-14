@@ -1066,6 +1066,8 @@ def _build_candidate(args, *, version: str, channel: UpdateChannel, live_version
         return release, assets
     if args.manager_only:
         if not args.skip_tests:
+            from quality_ci import restore_tests
+            restore_tests()
             env = os.environ.copy()
             env["PYTHONPATH"] = str(SOURCE_ROOT)
             _run([sys.executable, "-m", "pytest", "-q"], env=env)

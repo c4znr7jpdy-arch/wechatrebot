@@ -1,6 +1,10 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+# Materialized from the pinned regression-tests commit for CI and local checks.
+/tests/
+/runtime/astrbot_plugin_twitter/tests/
+/deploy/wb-relay/selftest.py
 .playwright-cli/
 *.egg-info/
 .venv/

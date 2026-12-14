@@ -30,6 +30,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Restore pinned regression tests
+        run: python scripts/quality_ci.py restore
       - name: Install test dependencies
         run: python -m pip install -e ".[test]"
       - name: Cache Chromium

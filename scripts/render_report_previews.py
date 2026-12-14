@@ -15,6 +15,8 @@ from playwright.sync_api import sync_playwright
 
 
 def main() -> None:
+    from quality_ci import restore_tests
+    restore_tests()
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location('report_test', root / 'tests/test_group_analysis_report.py')
     test = importlib.util.module_from_spec(spec)

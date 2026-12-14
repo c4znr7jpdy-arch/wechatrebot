@@ -72,7 +72,7 @@
 +            media = self.media if event.message_type in _INBOUND_MEDIA_TYPES else nullcontext()
 +            async with media, self.slots:
 +                ensure_current_account()
-+                state = runtime_guard().status()
++                state = await asyncio.to_thread(runtime_guard().status)
 +                if state.get("can_run") and state.get("run_id", "") == run_id:
 +                    await self.app._deliver_message(event)
 +        except AccountChangedError:
@@ -172,7 +172,7 @@
                      continue
 -                elif event.kind == "message":
 +                if event.kind in {"message", "group_member_update", "group_increase", "group_decrease"}:
-+                    status = runtime_guard().status()
++                    status = await asyncio.to_thread(runtime_guard().status)
 +                    if not status.get("can_run"):
 +                        continue
 +                if event.kind == "message":
