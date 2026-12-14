@@ -2,6 +2,11 @@
 
 import asyncio
 import copy
+import hashlib
+import os
+from pathlib import Path
+import tempfile
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -9,6 +14,7 @@ from typing import Any
 from astrbot.api import logger
 import astrbot.api.message_components as Comp
 
+from .. import twitter_api as _twitter_api
 from ..twitter_renderer import (
     build_tweet_card_context,
     load_tweet_card_template,
@@ -18,6 +24,7 @@ from .avatar_cache_service import AvatarCacheService
 
 
 HtmlRender = Callable[..., Awaitable[str]]
+_MANAGED_RELAY_ERROR = getattr(_twitter_api, "ManagedRelayError", ())
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,6 +170,9 @@ class TweetMessageService:
 
         for video in videos:
             video_url = str(video)
+            is_managed = bool(
+                getattr(self.twitter_api, "is_managed_media_url", lambda _u: False)(video_url)
+            )
             try:
                 exceeds_limit, size_bytes = await self.video_exceeds_size_limit(
                     video_url
@@ -178,14 +188,51 @@ class TweetMessageService:
                     )
                     continue
 
-                video_comp = Comp.Video.fromURL(video_url)
+                if is_managed:
+                    video_comp = await self._build_managed_video_component(video_url)
+                else:
+                    video_comp = Comp.Video.fromURL(video_url)
                 if video_comp is not None:
                     chain.append(video_comp)
+            except _MANAGED_RELAY_ERROR as exc:
+                logger.warning(f"官方通道获取{context_label}视频受限（{getattr(exc, 'code', 'error')}）")
+                chain.append(Comp.Plain(f"\n视频暂无法通过官方通道直发（{exc}）"))
             except Exception as exc:
                 logger.warning(
                     f"添加{context_label}视频失败，回退为链接: {video_url}, {exc}"
                 )
-                chain.append(Comp.Plain(str(f"\n视频: {video_url}")))
+                if is_managed:
+                    chain.append(Comp.Plain("\n视频加载失败，请通过原推文链接查看"))
+                else:
+                    chain.append(Comp.Plain(str(f"\n视频: {video_url}")))
+
+    async def _build_managed_video_component(self, video_url: str) -> Comp.Video | None:
+        """官方通道的视频需要携带授权头下载到本地临时文件，再交给消息组件发送。"""
+        from_fs = getattr(Comp.Video, "fromFileSystem", None)
+        if not callable(from_fs):
+            return Comp.Video.fromURL(video_url)
+        max_bytes = min(self.settings.video_max_size_mb, 25) * 1024 * 1024
+        data = await self.twitter_api.download_media(
+            video_url, timeout=45.0, max_bytes=max_bytes
+        )
+        cache_dir = Path(tempfile.gettempdir()) / "wechatrebot_twitter_videos"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for existing in cache_dir.glob("*.mp4"):
+            try:
+                if now - existing.stat().st_mtime > 1800:
+                    existing.unlink(missing_ok=True)
+            except OSError:
+                pass
+        digest = hashlib.sha256(video_url.encode("utf-8")).hexdigest()[:24]
+        target = cache_dir / f"{digest}.mp4"
+        tmp = cache_dir / f".{digest}.{os.getpid()}.tmp"
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return from_fs(str(target))
 
     async def build_image_component(self, img_url: str) -> Comp.Image | None:
         """根据代理配置选择合适的图片组件构建方式。"""
@@ -193,7 +240,10 @@ class TweetMessageService:
         if not img_url:
             return None
 
-        if not (
+        is_managed = bool(
+            getattr(self.twitter_api, "is_managed_media_url", lambda _u: False)(img_url)
+        )
+        if not is_managed and not (
             self.settings.pre_download_media
             and self.settings.proxy
         ):
@@ -202,6 +252,9 @@ class TweetMessageService:
         try:
             data = await self.twitter_api.download_media(img_url)
         except Exception as exc:
+            if is_managed:
+                logger.warning(f"官方通道下载图片失败: {type(exc).__name__}")
+                return None
             logger.warning(
                 f"通过代理下载图片失败 {img_url}: {exc}，回退为远程 URL"
             )

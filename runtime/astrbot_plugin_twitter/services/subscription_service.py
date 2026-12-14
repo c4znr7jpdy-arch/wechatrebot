@@ -13,6 +13,7 @@ KV_RETWEET_DEDUP_KEY = "twitter_retweet_dedup_seen"
 RETWEET_DEDUP_MAX_ITEMS = 500
 PROCESSED_TWEET_MAX_ITEMS = 500
 RECENT_DELIVERY_MAX_ITEMS = 5
+DELIVERED_IDS_PER_SUBSCRIBER = 50
 RECENT_DELIVERY_TEXT_LIMIT = 500
 
 KVGetter = Callable[[str, Any], Awaitable[Any]]
@@ -53,6 +54,19 @@ class SubscriptionService:
     async def save_all(self, data: dict) -> None:
         """保存全部订阅数据。"""
         await self._put_kv_data(KV_SUBS_KEY, data)
+
+    @staticmethod
+    def is_enabled(subscriber: object) -> bool:
+        """旧订阅缺少 status 时按已开启处理。"""
+        return isinstance(subscriber, dict) and bool(subscriber.get("status", True))
+
+    async def has_active_subscriptions(self) -> bool:
+        """检查是否有会话需要接收推送。"""
+        for author in (await self.get_all()).values():
+            subscribers = author.get("subscribers") if isinstance(author, dict) else None
+            if isinstance(subscribers, dict) and any(map(self.is_enabled, subscribers.values())):
+                return True
+        return False
 
     async def get_snapshot(self) -> dict:
         """获取不会被并发写入影响的订阅快照。"""
@@ -107,6 +121,11 @@ class SubscriptionService:
                     session_config["recent_deliveries"] = copy.deepcopy(
                         history[:RECENT_DELIVERY_MAX_ITEMS]
                     )
+                delivered = subscribers.get(umo, {}).get("delivered_tweet_ids")
+                if isinstance(delivered, list):
+                    session_config["delivered_tweet_ids"] = list(
+                        delivered[-DELIVERED_IDS_PER_SUBSCRIBER:]
+                    )
                 subscribers[umo] = session_config
                 await self.save_all(subs)
                 return {
@@ -149,6 +168,11 @@ class SubscriptionService:
                 if isinstance(history, list):
                     session_config["recent_deliveries"] = copy.deepcopy(
                         history[:RECENT_DELIVERY_MAX_ITEMS]
+                    )
+                delivered = subscribers.get(umo, {}).get("delivered_tweet_ids")
+                if isinstance(delivered, list):
+                    session_config["delivered_tweet_ids"] = list(
+                        delivered[-DELIVERED_IDS_PER_SUBSCRIBER:]
                     )
                 subscribers[umo] = session_config
                 await self.save_all(subs)
@@ -256,8 +280,30 @@ class SubscriptionService:
                 item for item in previous
                 if isinstance(item, dict) and item.get("tweet_id") != delivery.record["tweet_id"]
             ])[:RECENT_DELIVERY_MAX_ITEMS]
+            delivered = subscriber.get("delivered_tweet_ids", [])
+            if not isinstance(delivered, list):
+                delivered = []
+            tid = str(delivery.record.get("tweet_id") or "")
+            if tid:
+                cleaned = [str(item) for item in delivered if str(item) and str(item) != tid]
+                cleaned.append(tid)
+                subscriber["delivered_tweet_ids"] = cleaned[-DELIVERED_IDS_PER_SUBSCRIBER:]
             changed = True
         return changed
+
+    @staticmethod
+    def is_delivered_to_subscriber(subscriber: object, tweet_id: str) -> bool:
+        """判断单个会话是否已成功投递过该推文，避免多群部分失败重试时重复推送。"""
+        tid = str(tweet_id or "").strip()
+        if not tid or not isinstance(subscriber, dict):
+            return False
+        delivered = subscriber.get("delivered_tweet_ids")
+        if isinstance(delivered, list) and tid in {str(item) for item in delivered}:
+            return True
+        recent = subscriber.get("recent_deliveries")
+        if isinstance(recent, list):
+            return any(isinstance(item, dict) and str(item.get("tweet_id") or "") == tid for item in recent)
+        return False
 
     async def save_recent_deliveries(self, deliveries: tuple[RecentDelivery, ...]) -> None:
         """仅保存历史，用于没有可提交游标的部分成功结果。"""

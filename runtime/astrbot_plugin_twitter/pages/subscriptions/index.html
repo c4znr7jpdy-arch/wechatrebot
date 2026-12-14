@@ -74,7 +74,7 @@
         <h2 id="network-heading">数据源、代理与推送形式</h2>
         <p class="field-hint">可以在这里手动配置订阅，也可以在目标群里发送下方命令。网络设置对本功能所有会话生效。</p>
         <form id="network-form" class="network-grid" novalidate>
-          <label>数据源<select name="data_provider"><option value="fxtwitter">FxTwitter API</option><option value="nitter">Nitter 镜像</option></select></label>
+          <label>数据源<select name="data_provider"><option value="managed">官方免代理通道（月付/年付）</option><option value="fxtwitter">FxTwitter API</option><option value="nitter">Nitter 镜像</option></select></label>
           <label>FxTwitter API 地址<input name="fxtwitter_api_base" type="url" required value="https://api.fxtwitter.com" /></label>
           <label>Nitter 镜像地址<input name="nitter_url" type="url" placeholder="留空使用内置镜像" /></label>
           <div class="proxy-field"><label for="network-proxy">网络代理</label><div class="proxy-input"><input id="network-proxy" name="proxy" type="password" autocomplete="off" placeholder="http://127.0.0.1:7892；留空直连" /><button type="button" class="secondary-button" id="proxy-reveal" aria-label="显示代理地址" aria-pressed="false">显示</button></div></div>

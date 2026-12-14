@@ -7,6 +7,7 @@ AstrBot Twitter 推文转发插件
 
 import asyncio
 import copy
+import random
 import re
 from dataclasses import replace
 from typing import Any
@@ -26,6 +27,7 @@ from .services import (
 )
 from .services.avatar_cache_service import AvatarCacheService
 from .services.network_settings import MODES, NetworkSettings
+from . import twitter_api as _twitter_api
 from .twitter_api import (
     DATA_PROVIDER_FXTWITTER,
     DATA_PROVIDER_NITTER,
@@ -35,6 +37,10 @@ from .twitter_api import (
     TwitterAPI,
     WEBSITE_LIST,
 )
+
+DATA_PROVIDER_MANAGED = getattr(_twitter_api, "DATA_PROVIDER_MANAGED", "managed")
+DEFAULT_MANAGED_API_BASE = getattr(_twitter_api, "DEFAULT_MANAGED_API_BASE", "https://tw.yyslss.online")
+ManagedRelayError = getattr(_twitter_api, "ManagedRelayError", RuntimeError)
 
 try:
     from .twitter_webui import TwitterWebUIController
@@ -93,7 +99,7 @@ class TwitterPlugin(Star):
     def _provider_ready(self) -> bool:
         """返回与数据访问层同步的数据源状态。"""
         if (
-            getattr(self, "data_provider", None) == DATA_PROVIDER_FXTWITTER
+            getattr(self, "data_provider", None) in {DATA_PROVIDER_FXTWITTER, DATA_PROVIDER_MANAGED}
             and hasattr(self, "twitter_api")
         ):
             return bool(self.twitter_api.is_ready)
@@ -104,7 +110,7 @@ class TwitterPlugin(Star):
         ready = bool(value)
         self._provider_ready_state = ready
         if (
-            getattr(self, "data_provider", None) == DATA_PROVIDER_FXTWITTER
+            getattr(self, "data_provider", None) in {DATA_PROVIDER_FXTWITTER, DATA_PROVIDER_MANAGED}
             and hasattr(self, "twitter_api")
         ):
             self.twitter_api.provider_ready = ready
@@ -137,11 +143,20 @@ class TwitterPlugin(Star):
             )
             or DATA_PROVIDER_NITTER
         ).strip().lower()
-        if self.data_provider not in DATA_PROVIDER_OPTIONS:
+        if self.data_provider not in set(DATA_PROVIDER_OPTIONS) | {DATA_PROVIDER_MANAGED}:
             logger.warning(
                 f"未知 Twitter 数据源: {self.data_provider}，已回退为 nitter"
             )
             self.data_provider = DATA_PROVIDER_NITTER
+
+        self.managed_api_base = str(
+            self._cfg(
+                "basic",
+                "twitter_managed_api_base",
+                DEFAULT_MANAGED_API_BASE,
+            )
+            or DEFAULT_MANAGED_API_BASE
+        ).strip().rstrip("/") or DEFAULT_MANAGED_API_BASE
 
         self.fxtwitter_api_base = str(
             self._cfg(
@@ -331,6 +346,7 @@ class TwitterPlugin(Star):
             image_quality=self.image_quality,
             provider=self.data_provider,
             fxtwitter_api_base=self.fxtwitter_api_base,
+            **({"managed_api_base": self.managed_api_base} if self.data_provider == DATA_PROVIDER_MANAGED else {}),
         )
         self._provider_ready = False
 
@@ -482,6 +498,13 @@ class TwitterPlugin(Star):
     def _find_subscription_key(subs: dict, username: str) -> str | None:
         return SubscriptionService.find_key(subs, username)
 
+    async def _ensure_provider_ready(self) -> bool:
+        if self._provider_ready:
+            return True
+        if self.data_provider == DATA_PROVIDER_MANAGED:
+            return await self.network_settings.check()
+        return False
+
     async def _add_subscription(
         self,
         umo: str,
@@ -492,7 +515,8 @@ class TwitterPlugin(Star):
         delivery_mode: str | None = None,
         reject_duplicate: bool = False,
     ) -> dict:
-        return await self.subscription_service.add(
+        await self._ensure_provider_ready()
+        result = await self.subscription_service.add(
             umo,
             username,
             r18=r18,
@@ -500,6 +524,9 @@ class TwitterPlugin(Star):
             delivery_mode=delivery_mode or self.text_render_mode,
             reject_duplicate=reject_duplicate,
         )
+        if result.get("ok"):
+            self._poll_wakeup.set()
+        return result
 
     async def _update_subscription(
         self,
@@ -510,7 +537,10 @@ class TwitterPlugin(Star):
         return await self.subscription_service.update(umo, username, changes)
 
     async def _remove_subscription(self, umo: str, username: str) -> dict:
-        return await self.subscription_service.remove(umo, username)
+        result = await self.subscription_service.remove(umo, username)
+        if result.get("ok"):
+            self._poll_wakeup.set()
+        return result
 
     async def _set_session_subscriptions_status(
         self,
@@ -540,6 +570,9 @@ class TwitterPlugin(Star):
         return await self.polling_service.check_user(username, info)
 
     def _provider_unavailable_message(self) -> str:
+        if self.data_provider == DATA_PROVIDER_MANAGED:
+            detail = getattr(self.twitter_api, "managed_error", "") or getattr(self.network_settings, "error", "")
+            return detail or "官方免代理推特通道暂不可用（仅月付/年付正式订阅开放），请确认授权状态或切换自备代理"
         if self.data_provider == DATA_PROVIDER_FXTWITTER:
             return "FxTwitter API 不可用，请检查配置或网络"
         return "Nitter 镜像站不可用，请检查配置或网络"
@@ -582,16 +615,50 @@ class TwitterPlugin(Star):
             self._poll_wakeup.set()
 
     async def _wait_for_next_poll(self) -> None:
-        """配置更新会唤醒后台检查。"""
+        """配置更新会唤醒后台检查；官方通道遵循服务端背压建议并叠加抖动。"""
+        timeout = float(self.poll_interval * 60)
+        if self.data_provider == DATA_PROVIDER_MANAGED:
+            recommended = getattr(self.polling_service, "last_recommended_poll_seconds", 0)
+            if isinstance(recommended, (int, float)) and recommended > timeout:
+                timeout = float(recommended)
+            timeout *= random.uniform(0.85, 1.15)
         try:
-            await asyncio.wait_for(self._poll_wakeup.wait(), timeout=self.poll_interval * 60)
+            await asyncio.wait_for(self._poll_wakeup.wait(), timeout=timeout)
         except TimeoutError:
             pass
         self._poll_wakeup.clear()
 
     async def _poll_tweets(self) -> None:
         """按全局间隔执行轮询。"""
+        managed_warned = False
         while self._running:
+            if self.data_provider == DATA_PROVIDER_MANAGED:
+                try:
+                    active = await self.subscription_service.has_active_subscriptions()
+                    if not active:
+                        # 仅在用户刚保存设置触发检查时探活一次；平时 0 订阅保持静默。
+                        if self.network_settings.checking:
+                            await self.network_settings.check()
+                        managed_warned = False
+                    else:
+                        if self._provider_ready or await self.network_settings.check():
+                            await self._check_all_subscriptions()
+                            managed_warned = False
+                        elif not managed_warned:
+                            logger.warning(f"官方推特通道暂不可用：{self.network_settings.error}")
+                            managed_warned = True
+                except ManagedRelayError as exc:
+                    self.network_settings.error = str(exc)
+                    if not managed_warned:
+                        logger.warning(f"官方推特通道请求受限（{getattr(exc, 'code', 'error')}）：{exc}")
+                        managed_warned = True
+                except Exception as exc:
+                    logger.error(f"推文轮询出错: {exc}")
+                finally:
+                    self._provider_ready = bool(self.twitter_api.is_ready)
+                await self._wait_for_next_poll()
+                continue
+
             if not self._provider_ready:
                 if not await self.network_settings.check():
                     await self._wait_for_next_poll()
@@ -613,7 +680,7 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """订阅推主，格式: /推特关注 <推主id> [文字|卡片|截图] [r18] [媒体]。"""
-        if not self._provider_ready:
+        if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
 
@@ -672,7 +739,7 @@ class TwitterPlugin(Star):
     @filter.command("推特批量关注", alias={"twitter_batch_follow"})
     async def batch_follow_twitter(self, event: AstrMessageEvent):
         """批量订阅推主。"""
-        if not self._provider_ready:
+        if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
 
@@ -919,7 +986,7 @@ class TwitterPlugin(Star):
         mode: str = "",
     ):
         """立即获取并推送指定推主的最新一条推文。"""
-        if not self._provider_ready:
+        if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
         if not username:
@@ -1084,7 +1151,7 @@ class TwitterPlugin(Star):
                 "请提供推文链接，用法: /推特解析 <Twitter/X 推文链接>"
             )
             return
-        if not self._provider_ready:
+        if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
 
@@ -1109,7 +1176,7 @@ class TwitterPlugin(Star):
         if not match:
             return
 
-        if not self._provider_ready:
+        if not await self._ensure_provider_ready():
             return
 
         async for result in self._handle_tweet_link(

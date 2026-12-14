@@ -7,12 +7,16 @@ from typing import Any
 
 from astrbot.api import logger
 
+from .. import twitter_api as _twitter_api
 from ..twitter_api import (
     DATA_PROVIDER_FXTWITTER,
     DATA_PROVIDER_NITTER,
     FxTwitterTimelineError,
     get_next_website,
 )
+
+DATA_PROVIDER_MANAGED = getattr(_twitter_api, "DATA_PROVIDER_MANAGED", "managed")
+ManagedRelayError = getattr(_twitter_api, "ManagedRelayError", RuntimeError)
 from .subscription_service import RecentDelivery, SubscriptionService
 from .tweet_delivery_service import (
     DeliveryResult,
@@ -58,6 +62,7 @@ class PollingService:
         self._started_monotonic = time.monotonic()
         self._live_since: dict[str, float] = {}
         self._last_completed_checks: dict[str, float] = {}
+        self.last_recommended_poll_seconds: int = 0
 
     @property
     def recovery_gap_seconds(self) -> int:
@@ -199,10 +204,112 @@ class PollingService:
         else:
             tweet_info["retweet"] = None
 
+    async def _check_all_managed(self, subscribe_list: dict) -> None:
+        """官方免代理通道：合并全部活跃推主为单次批量 /sync 请求。"""
+        active_authors: list[tuple[str, dict, str]] = []
+        for username, info in subscribe_list.items():
+            if not isinstance(info, dict):
+                continue
+            subscribers = info.get("subscribers") or {}
+            if not isinstance(subscribers, dict) or not any(
+                SubscriptionService.is_enabled(sub) for sub in subscribers.values()
+            ):
+                continue
+            since_id = await self._live_cursor(username, str(info.get("since_id") or ""))
+            active_authors.append((username, info, since_id))
+
+        if not active_authors:
+            return
+
+        batch_items = [{"username": u, "since_id": s} for u, _, s in active_authors]
+        sync_data = await self.twitter_api.sync_managed_timelines(
+            batch_items,
+            max_per_user=self.settings.max_tweets_per_user,
+        )
+        recommended = sync_data.get("recommended_poll_seconds")
+        if isinstance(recommended, int) and recommended >= 30:
+            self.last_recommended_poll_seconds = recommended
+        results_map = sync_data.get("results") or {}
+        translation_cycle = TranslationCycleState()
+
+        for username, info, since_id in active_authors:
+            entry = results_map.get(username)
+            if not isinstance(entry, dict):
+                continue
+            status = str(entry.get("status") or "upstream_error")
+            if status in {"upstream_error", "warming"}:
+                if status == "upstream_error":
+                    logger.warning(f"官方通道暂无法获取 @{username} 时间线，保留当前游标等待重试")
+                continue
+            if status == "not_found":
+                logger.warning(f"官方通道提示 @{username} 不存在或已停用")
+                continue
+
+            tweets = entry.get("tweets") or []
+            if not tweets:
+                self._last_completed_checks[username.casefold()] = time.monotonic()
+                continue
+
+            processed_ids = self.subscriptions.processed_tweet_ids(info)
+            max_tweets = max(1, int(self.settings.max_tweets_per_user))
+            pushed_count = 0
+            delivery_failed = False
+
+            for tweet_info in tweets:
+                if pushed_count >= max_tweets:
+                    break
+                if not isinstance(tweet_info, dict) or not tweet_info.get("status", True):
+                    continue
+                cursor_id = str(tweet_info.get("cursor_id") or tweet_info.get("tweet_id") or "")
+                tweet_id = str(tweet_info.get("tweet_id") or cursor_id)
+                if not cursor_id.isdigit():
+                    continue
+                if since_id.isdigit() and int(cursor_id) <= int(since_id):
+                    continue
+                if cursor_id in processed_ids or tweet_id in processed_ids:
+                    await self._record_processed_cursor(username, cursor_id)
+                    continue
+                if tweet_info.get("retweet") and not self.settings.include_retweets:
+                    await self._record_processed_cursor(username, cursor_id)
+                    processed_ids.add(cursor_id)
+                    continue
+
+                delivery_result = await self.delivery.push_to_subscribers(
+                    username,
+                    tweet_info,
+                    cycle=translation_cycle,
+                )
+                if not isinstance(delivery_result, DeliveryResult) or delivery_result.state is DeliveryState.FAILED:
+                    delivery_failed = True
+                    await self._save_partial_history(
+                        delivery_result.recent_deliveries if isinstance(delivery_result, DeliveryResult) else ()
+                    )
+                    logger.warning(f"@{username} 推文部分或全部发送失败，保留游标等待重试: {tweet_id}")
+                    break
+
+                await self._record_processed_cursor(
+                    username, cursor_id, delivery_result.recent_deliveries
+                )
+                processed_ids.add(cursor_id)
+                if delivery_result.counts_toward_limit:
+                    pushed_count += 1
+
+            if not delivery_failed:
+                self._last_completed_checks[username.casefold()] = time.monotonic()
+
+        if translation_cycle.skipped:
+            logger.info(
+                f"本轮因翻译服务连续失败，{translation_cycle.skipped} 条推文使用原文"
+            )
+
     async def check_all(self) -> None:
         """检查全部已订阅推主的一轮新推文。"""
         subscribe_list = await self.subscriptions.get_all()
         if not subscribe_list:
+            return
+
+        if self.settings.data_provider == DATA_PROVIDER_MANAGED:
+            await self._check_all_managed(subscribe_list)
             return
 
         results: list[bool] = []

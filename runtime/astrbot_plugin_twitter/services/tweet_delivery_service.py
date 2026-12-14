@@ -395,8 +395,16 @@ class TweetDeliveryService:
         recent_deliveries: list[RecentDelivery] = []
         delivery_failed = False
         retweet_dedup_dirty = False
+        current_tweet_id = str(tweet_info.get("tweet_id") or "")
         for umo, sub_config in subscribers.items():
-            if not sub_config.get("status", True):
+            if not SubscriptionService.is_enabled(sub_config):
+                continue
+            if current_tweet_id and SubscriptionService.is_delivered_to_subscriber(
+                sub_config, current_tweet_id
+            ):
+                logger.debug(
+                    f"跳过已投递会话 {umo}: @{username} -> {current_tweet_id}"
+                )
                 continue
 
             is_r18 = tweet_info.get("is_r18", False)
@@ -606,9 +614,7 @@ class TweetDeliveryService:
                         else {}
                     )
                     sub_config = subscribers.get(umo)
-                    if isinstance(sub_config, dict) and sub_config.get(
-                        "status", True
-                    ):
+                    if SubscriptionService.is_enabled(sub_config):
                         cached_tweet.sub_config = sub_config
                         valid_tweets.append(cached_tweet)
                     elif sub_config is not None:
