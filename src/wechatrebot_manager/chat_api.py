@@ -59,6 +59,8 @@ class ChatApiMixin:
             raise AccountStatusUnavailableError("微信账号状态暂时不可用，请稍后重试。") from exc
         if runtime is None or getattr(runtime, "account_status_available", True) is False:
             raise AccountStatusUnavailableError("微信账号状态暂时不可用，请稍后重试。")
+        if getattr(runtime, "wechat_logged_in", None) is False:
+            return ""
         return str(getattr(runtime, "wechat_identity", "") or "").strip()
 
     def _authorized_history_account(self, account: str) -> str:

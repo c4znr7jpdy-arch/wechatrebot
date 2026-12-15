@@ -94,6 +94,7 @@ class LifecycleView:
             "runtime": {
                 "engine_ready": self.runtime.engine_ready,
                 "connection_ready": self.runtime.connection_ready,
+                "wechat_logged_in": self.runtime.wechat_logged_in,
                 "wechat_identity": self.runtime.wechat_identity,
                 "account_status_available": self.runtime.account_status_available,
                 "hook_ready": self.runtime.hook_ready,
