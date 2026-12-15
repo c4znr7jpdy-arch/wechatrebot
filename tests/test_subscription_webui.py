@@ -51,8 +51,7 @@ def test_preview_free_trial_connects_and_activates_without_start(browser, manage
         expect(page.locator("#modalMessage")).to_contain_text("24 小时")
         expect(page.locator("#modalSubject")).to_be_hidden()
         page.locator("#modalConfirm").click()
-        expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        page.locator("#modalConfirm").click()
+        expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#licenseStateTitle")).to_have_text("免费试用已生效")
         expect(page.locator("#licenseRemaining")).to_contain_text("小时")
         expect(page.locator("#licenseOptions")).not_to_have_attribute("open", "")
@@ -232,9 +231,6 @@ def test_paid_subscription_remains_active_and_compact_after_stop(browser, manage
         page.screenshot(path=str(tmp_path / f"paid-{skin}-{viewport['width']}.png"))
         page.locator('.nav-item[data-page="home"]').click()
         page.locator("#primaryAction").click()
-        expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        expect(page.locator("#primaryAction")).to_be_disabled()
-        page.locator("#modalConfirm").click()
         expect(page.locator("#globalStatus")).to_have_text("机器人可用")
         expect(page.locator("#modalBackdrop")).to_be_hidden()
         assert not errors, errors
@@ -395,10 +391,6 @@ def test_start_requests_consent_before_connecting_wechat(browser, manager_url, v
         expect(page.locator("#modalTitle")).to_have_text("确认绑定当前套餐")
         save_flow_screenshot(page, f"start-binding-consent-{viewport['width']}.png")
         page.locator("#modalConfirm").click()
-        expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        expect(page.locator("#primaryAction")).to_be_disabled()
-        assert page.evaluate("window.flowCalls.start_robot") == 0
-        page.locator("#modalConfirm").click()
         expect(page.locator("#globalStatus")).to_have_text("机器人可用")
         expect(page.locator("#modalBackdrop")).to_be_hidden()
         assert page.evaluate("window.flowCalls") == {
@@ -428,9 +420,14 @@ def test_login_confirmation_preserves_one_start_across_runtime_polls(
           const license = api.get_license_status, connect = api.connect_license_wechat;
           const start = api.start_robot, bind = api.bind_license_account;
           window.loginFlowCalls = {connect: 0, start: 0, bind: 0};
-          window.loginFlowPhase = 'idle'; window.loginFlowLoggedIn = false;
-          window.loginFlowReads = 0;
-          window.completeLogin = async () => { await connect(); window.loginFlowLoggedIn = true; };
+          window.loginFlowPhase = 'idle'; window.loginFlowWindowOpen = false;
+          window.loginFlowLoggedIn = false; window.loginFlowReads = 0;
+          window.openWechatWindow = () => { window.loginFlowWindowOpen = true; };
+          window.completeLogin = async () => {
+            await connect();
+            window.loginFlowWindowOpen = true;
+            window.loginFlowLoggedIn = true;
+          };
           api.get_license_status = async () => {
             const result = structuredClone(await license());
             result.data.current_account = window.loginFlowLoggedIn ? 'wxid_demo_account' : '';
@@ -440,14 +437,21 @@ def test_login_confirmation_preserves_one_start_across_runtime_polls(
             document.body.dataset.loginFlowReads = String(++window.loginFlowReads);
             const status = structuredClone(base), phase = window.loginFlowPhase;
             const loading = phase === 'loading', running = phase === 'running';
+            const windowOpen = window.loginFlowWindowOpen || window.loginFlowLoggedIn;
             Object.assign(status, {state: running ? 'RUNNING' : loading ? 'CORE_STARTING'
-                : phase === 'login' && !window.loginFlowLoggedIn ? 'WAITING_WECHAT' : 'LICENSE_READY',
+                : phase === 'login' && !window.loginFlowLoggedIn
+                  ? (windowOpen ? 'WAITING_WECHAT' : 'CONNECTION_STARTING')
+                  : 'LICENSE_READY',
               title: running ? '机器人可用' : loading ? '正在加载机器人功能'
                 : window.loginFlowLoggedIn ? '机器人未启动' : phase === 'login' ? '等待登录微信' : '机器人未启动',
               message: '', busy: loading, online: running, can_start: !loading && !running,
               can_stop: running, start_pending: loading, error: null});
-            Object.assign(status.runtime, {wechat_identity: window.loginFlowLoggedIn ? 'wxid_demo_account' : '',
-              account_status_available: true, connection_ready: window.loginFlowLoggedIn,
+            Object.assign(status.runtime, {
+              wechat_logged_in: window.loginFlowLoggedIn,
+              wechat_identity: window.loginFlowLoggedIn ? 'wxid_demo_account' : '',
+              account_status_available: windowOpen,
+              connection_ready: windowOpen,
+              hook_ready: windowOpen,
               engine_ready: running, upstream_connected: running, heartbeat_fresh: running});
             status.environment.ready = true;
             return {ok: true, data: status};
@@ -469,28 +473,30 @@ def test_login_confirmation_preserves_one_start_across_runtime_polls(
         if not bound:
             expect(page.locator("#modalTitle")).to_have_text("确认绑定当前套餐")
             page.locator("#modalConfirm").click()
-        expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        expect(page.locator("#modalMessage")).to_contain_text("本次启动会继续加载机器人功能")
-        expect(page.locator("#modalBody")).to_be_focused()
-        page.keyboard.press("Enter")
-        page.keyboard.press("Escape")
-        page.locator("#modalBackdrop").click(position={"x": 3, "y": 3})
-        expect(page.locator("#modalBackdrop")).to_be_visible()
         if not fast_login:
+            expect(page.locator("#modalTitle")).to_have_text("请登录微信")
+            expect(page.locator("#modalMessage")).to_contain_text("自动关闭弹窗并继续启动机器人")
+            expect(page.locator("#modalStatus")).to_be_visible()
+            expect(page.locator("#modalStatusText")).to_have_text("正在检测微信是否登录…")
+            expect(page.locator("#modalProgress")).to_be_visible()
+            expect(page.locator("#modalConfirm")).to_be_hidden()
+            expect(page.locator("#modalCancel")).to_have_text("取消本次启动")
+            expect(page.locator("#modalBody")).to_be_focused()
+            page.keyboard.press("Enter")
+            page.keyboard.press("Escape")
+            page.locator("#modalBackdrop").click(position={"x": 3, "y": 3})
+            expect(page.locator("#modalBackdrop")).to_be_visible()
+            # Opening WeChat on QR screen (hook_ready=true, wechat_logged_in=false) must NOT close the modal.
+            page.evaluate("window.openWechatWindow()")
+            expect(page.locator("#modalStatusText")).to_have_text("已检测到微信窗口，正在检测微信是否登录…")
+            reads = page.evaluate("window.loginFlowReads")
+            expect(page.locator("body")).not_to_have_attribute("data-login-flow-reads", str(reads))
+            expect(page.locator("#modalBackdrop")).to_be_visible()
+            expect(page.locator("#primaryAction")).to_be_disabled()
+            page.locator("#primaryAction").dispatch_event("click")
+            assert page.evaluate("window.loginFlowCalls") == {"connect": 1, "start": 0, "bind": 0}
+            # Completing actual WeChat login closes the modal automatically without any click.
             page.evaluate("window.completeLogin()")
-        page.evaluate("""() => {
-          window.dispatchEvent(new Event('focus'));
-          document.dispatchEvent(new Event('visibilitychange'));
-        }""")
-        reads = page.evaluate("window.loginFlowReads")
-        expect(page.locator("body")).not_to_have_attribute("data-login-flow-reads", str(reads))
-        expect(page.locator("#stateTitle")).to_have_text("微信已登录，正在确认启动")
-        expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        expect(page.locator("#modalBackdrop")).to_be_visible()
-        expect(page.locator("#primaryAction")).to_be_disabled()
-        page.locator("#primaryAction").dispatch_event("click")
-        assert page.evaluate("window.loginFlowCalls") == {"connect": 1, "start": 0, "bind": 0}
-        page.locator("#modalConfirm").click()
         expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#stateTitle")).to_have_text("正在加载机器人功能")
         expect(page.locator("#primaryAction")).to_be_disabled()
@@ -530,22 +536,22 @@ def test_start_waits_for_login_and_recovers_from_connect_or_binding_failure(brow
         expect(page.locator("#modalTitle")).to_have_text("确认绑定当前套餐")
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalTitle")).to_have_text("请登录微信")
+        expect(page.locator("#modalConfirm")).to_be_hidden()
+        expect(page.locator("#modalStatusText")).to_contain_text("正在检测微信是否登录")
         page.keyboard.press("Escape")
         expect(page.locator("#modalBackdrop")).to_be_visible()
         expect(page.locator("#primaryAction")).to_be_disabled()
         page.locator("#modalCancel").click()
+        expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#primaryAction")).to_be_enabled()
         assert page.evaluate("window.bindCount") == 0
         page.locator("#primaryAction").click()
         expect(page.locator("#modalTitle")).to_have_text("确认绑定当前套餐")
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalTitle")).to_have_text("请登录微信")
-        page.locator("#modalConfirm").click()
-        expect(page.locator("#modalError")).to_contain_text("尚未读取到登录的微信账号")
         expect(page.locator("#modalCancel")).to_be_enabled()
-        page.evaluate("window.originalConnect()")
         page.evaluate("window.pywebview.api.bind_license_account = async () => ({ok: false, error: {message: '绑定服务暂时不可达'}})")
-        page.locator("#modalConfirm").click()
+        page.evaluate("window.originalConnect()")
         expect(page.locator("#toastRegion")).to_contain_text("绑定服务暂时不可达")
         expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#primaryAction")).to_be_enabled()
@@ -608,18 +614,19 @@ def test_self_service_rebind_requires_new_account_and_keeps_robot_stopped(browse
         page.locator("#licenseRebind").click()
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalTitle")).to_have_text("请切换微信账号")
-        page.locator("#modalConfirm").click()
-        expect(page.locator("#modalError")).to_contain_text("仍是原绑定微信")
+        expect(page.locator("#modalConfirm")).to_be_hidden()
+        expect(page.locator("#modalStatusText")).to_contain_text("当前仍是原绑定微信")
         assert page.evaluate("window.bindingRemaining") == 1
         assert page.evaluate("window.bindingCalls.rebind") == 0
         page.locator("#modalCancel").click()
+        expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#licenseFeedback")).to_contain_text("已取消换绑，原绑定和换绑次数保留")
         expect(page.locator("#licenseRebind")).to_be_enabled()
         page.locator("#licenseRebind").click()
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalTitle")).to_have_text("请切换微信账号")
         page.evaluate("window.bindingSnapshot.current_account = 'wxid_new_account'")
-        page.locator("#modalConfirm").click()
+        expect(page.locator("#modalBackdrop")).to_be_hidden()
         expect(page.locator("#licenseFeedback")).to_contain_text("微信换绑已完成。机器人保持停止")
         expect(page.locator("#licenseAccount")).to_have_text("wxid_new_account")
         expect(page.locator("#licenseRebindQuota")).to_have_text("0")

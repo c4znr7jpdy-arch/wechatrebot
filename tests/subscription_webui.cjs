@@ -69,24 +69,61 @@ function harness(overrides = {}) {
       }
       throw new Error(`Unexpected API call: ${method}`);
     },
-    confirmAction: config => new Promise(resolve => {
-      const dialog = {...config, settled: false, busy: false,
+    confirmAction: config => new Promise((resolve, reject) => {
+      let cleanup = null;
+      const runCleanup = () => {
+        const fn = cleanup;
+        cleanup = null;
+        if (typeof fn === 'function') {
+          dialog.cleanedUp = true;
+          fn();
+        }
+      };
+      const dialog = {...config, settled: false, busy: false, cleanedUp: false,
+        statusText: config.statusText || '', errorText: '',
         async confirm() {
-          if (dialog.settled || dialog.busy) return;
+          if (dialog.settled || dialog.busy || config.hideConfirm) return;
           dialog.busy = true;
           try {
             await config.onConfirm?.();
             dialog.settled = true;
+            runCleanup();
             resolve(true);
           } finally { dialog.busy = false; }
         },
         async cancel() {
           if (dialog.settled || dialog.busy) return;
           dialog.settled = true;
+          runCleanup();
           try { await config.onCancel?.(); } finally { resolve(false); }
         },
       };
       confirmations.push(dialog);
+      if (typeof config.onOpen === 'function') {
+        const teardown = config.onOpen({
+          isClosed: () => dialog.settled,
+          setStatus: text => { if (!dialog.settled) dialog.statusText = text || ''; },
+          setError: text => { if (!dialog.settled) dialog.errorText = text || ''; },
+          resolve: () => {
+            if (dialog.settled) return false;
+            dialog.settled = true;
+            runCleanup();
+            resolve(true);
+            return true;
+          },
+          reject: error => {
+            if (dialog.settled) return false;
+            dialog.settled = true;
+            runCleanup();
+            reject(error);
+            return true;
+          },
+        });
+        if (typeof teardown === 'function') {
+          if (dialog.settled) { dialog.cleanedUp = true; teardown(); }
+          else cleanup = teardown;
+        }
+      }
     }),
     copyText: async (text, label) => calls.push(['copy', text, label]),
     navigate: async page => routes.push(page),
@@ -188,19 +225,32 @@ async function validSubscriptionStaysActiveWhenStoppedOrDisconnected() {
     assert.equal(h.element('#licenseRedeemTitle').textContent, '兑换激活码');
     assert.doesNotMatch(h.element('#licenseStateMessage').textContent, /暂停|恢复/);
     assert.equal(h.element('#licenseOptions').open, false);
-    h.handlers.connect_license_wechat = () => {
-      h.snapshot.current_account = 'wxid_account_a';
-      return {accepted: true};
-    };
+    let runtime = {state: 'WAITING_WECHAT', environment: {ready: true},
+      runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+        wechat_logged_in: Boolean(current_account), wechat_identity: current_account}};
+    h.handlers.get_status = () => structuredClone(runtime);
+    h.handlers.connect_license_wechat = () => ({accepted: true});
     const pending = h.ui.beforeStart();
     await flush();
     if (!current_account) {
       assert.equal(h.confirmations.length, 1);
       assert.equal(h.confirmations[0].title, '请登录微信');
       assert.equal(h.confirmations[0].dismissible, false);
-      await h.confirmations[0].confirm();
+      assert.equal(h.confirmations[0].hideConfirm, true);
+      assert.equal(h.confirmations[0].indeterminate, true);
+      assert.match(h.confirmations[0].statusText, /正在检测微信是否登录/);
+      // Opening WeChat (hook_ready=true, wechat_logged_in=false) must NOT close the modal.
+      await h.advance(800);
+      assert.equal(h.confirmations[0].settled, false);
+      h.snapshot.current_account = 'wxid_account_a';
+      runtime = {state: 'LICENSE_READY', environment: {ready: true},
+        runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+          wechat_logged_in: true, wechat_identity: 'wxid_account_a'}};
+      await h.advance(800);
+      assert.equal(h.confirmations[0].settled, true);
+      assert.equal(h.confirmations[0].cleanedUp, true);
     }
-    assert.equal(await pending, true, 'A newly connected account must be explicitly confirmed before granting a run');
+    assert.equal(await pending, true, 'An authenticated login must automatically close the dialog and continue');
     assert.equal(h.confirmations.length, current_account ? 0 : 1);
     assert.equal(h.calls.filter(([method]) => method === 'connect_license_wechat').length, current_account ? 0 : 1);
     assert.equal(h.calls.some(([method]) => method === 'start_robot'), false);
@@ -326,10 +376,11 @@ async function startupConsentPrecedesAccountConnection() {
   assert.equal(h.calls.some(([method]) => ['connect_license_wechat', 'bind_license_account', 'start_robot'].includes(method)), false);
   assert.equal(await h.ui.beforeStart(), false, 'A pending confirmation must reject a duplicate start attempt');
   assert.equal(h.confirmations.length, 1);
-  h.handlers.connect_license_wechat = () => {
-    h.snapshot.current_account = 'wxid_account_a';
-    return {accepted: true};
-  };
+  let startRuntime = {state: 'WAITING_WECHAT', environment: {ready: true},
+    runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+      wechat_logged_in: false, wechat_identity: ''}};
+  h.handlers.get_status = () => structuredClone(startRuntime);
+  h.handlers.connect_license_wechat = () => ({accepted: true});
   h.handlers.bind_license_account = account => {
     assert.equal(account, 'wxid_account_a');
     Object.assign(h.snapshot, {state: 'ready', account});
@@ -337,12 +388,23 @@ async function startupConsentPrecedesAccountConnection() {
   };
   await dialog.confirm();
   await flush();
-  assert.equal(h.confirmations.length, 2, 'A fast login still requires the separate explicit login confirmation');
+  assert.equal(h.confirmations.length, 2, 'Waiting for WeChat login opens the auto-detecting login dialog');
   assert.equal(h.confirmations[1].title, '请登录微信');
   assert.equal(h.confirmations[1].dismissible, false);
+  assert.equal(h.confirmations[1].hideConfirm, true);
+  assert.match(h.confirmations[1].statusText, /已检测到微信窗口.*正在检测微信是否登录/);
   assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
-  await h.confirmations[1].confirm();
+  // Still not logged in after a poll tick — opening WeChat does not count as login.
+  await h.advance(800);
+  assert.equal(h.confirmations[1].settled, false);
+  assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
+  h.snapshot.current_account = 'wxid_account_a';
+  startRuntime = {state: 'LICENSE_READY', environment: {ready: true},
+    runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+      wechat_logged_in: true, wechat_identity: 'wxid_account_a'}};
+  await h.advance(800);
   assert.equal(await pending, true);
+  assert.equal(h.confirmations[1].settled, true);
   assert.equal(h.calls.filter(([method]) => method === 'bind_license_account').length, 1);
   assert.equal(h.calls.some(([method]) => method === 'start_robot'), false,
     'The subscription gate returns permission; only the run center starts the robot');
@@ -428,9 +490,12 @@ async function startupConnectionFailuresAndLoginCancellation() {
   await flush();
   assert.equal(h.confirmations[2].title, '请登录微信');
   assert.equal(h.confirmations[2].subject, undefined, 'No cached account may be offered for binding');
-  await assert.rejects(h.confirmations[2].confirm(), /尚未读取到登录的微信账号/);
-  assert.equal(h.confirmations[2].settled, false, 'An unsuccessful login check leaves cancellation available');
+  assert.equal(h.confirmations[2].hideConfirm, true);
+  assert.match(h.confirmations[2].statusText, /正在检测微信是否登录/);
+  await h.advance(800);
+  assert.equal(h.confirmations[2].settled, false, 'Unauthenticated polls leave the dialog open with cancellation available');
   await h.confirmations[2].cancel();
+  assert.equal(h.confirmations[2].cleanedUp, true);
   assert.equal(await waiting, false);
   assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
   assert.equal(h.element('#licenseRefresh').disabled, false);
@@ -514,9 +579,13 @@ async function startupFreshReadCannotRaceAnotherEntry() {
   assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
 }
 
-async function startupLoginWaitsForExplicitConfirmationAndPausesBackgroundReads() {
+async function startupLoginAutoDetectsAuthenticatedAccountAndPausesBackgroundReads() {
   const h = startupHarness({state: 'ready', account: 'wxid_account_a', current_account: ''});
   await h.ui.initialize();
+  let runtime = {state: 'CONNECTION_STARTING', environment: {ready: true},
+    runtime: {connection_ready: false, hook_ready: false, account_status_available: false,
+      wechat_logged_in: false, wechat_identity: ''}};
+  h.handlers.get_status = () => structuredClone(runtime);
   h.handlers.connect_license_wechat = () => ({accepted: true});
   const poll = h.intervals.find(fn => fn.delay === 4000);
   let releaseOld;
@@ -532,27 +601,49 @@ async function startupLoginWaitsForExplicitConfirmationAndPausesBackgroundReads(
   const dialog = h.confirmations[0];
   assert.equal(dialog.title, '请登录微信');
   assert.equal(dialog.dismissible, false);
-  assert.match(dialog.message, /完成登录.*已登录，继续.*无需再次点击启动/);
+  assert.equal(dialog.hideConfirm, true);
+  assert.equal(dialog.indeterminate, true);
+  assert.match(dialog.message, /完成登录.*自动关闭弹窗并继续启动机器人.*无需手动点击/);
+  assert.equal(dialog.statusText, '正在检测微信是否登录…');
 
   releaseOld(stale); await flush();
   assert.equal(settled, false, 'A response accepted before this action must not cancel its login decision');
   assert.equal(h.element('#licenseIdText').textContent, 'license-one');
   const reads = h.calls.filter(([method]) => method === 'get_license_status').length;
-  h.snapshot.current_account = 'wxid_account_a';
+  // Background 4-second poll must stay paused while preparing.
   for (let i = 0; i < 3; i++) { poll(); await flush(); }
   assert.equal(h.calls.filter(([method]) => method === 'get_license_status').length, reads,
     'The four-second background poll must not overwrite the action-owned snapshot while preparing');
-  assert.equal(settled, false, 'Logging in and polling must not substitute for clicking Continue');
+
+  // Opening WeChat (QR screen: hook_ready=true, wechat_logged_in=false) must NOT count as login.
+  runtime = {state: 'WAITING_WECHAT', environment: {ready: true},
+    runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+      wechat_logged_in: false, wechat_identity: ''}};
+  await h.advance(800);
+  assert.equal(settled, false, 'Opening WeChat without logging in must not close the modal');
+  assert.equal(dialog.settled, false);
+  assert.equal(dialog.statusText, '已检测到微信窗口，正在检测微信是否登录…');
+
+  // Even a stale snapshot account while runtime explicitly reports wechat_logged_in=false must not close.
+  h.snapshot.current_account = 'wxid_account_a';
+  await h.advance(800);
+  assert.equal(settled, false, 'wechat_logged_in=false must block premature login completion');
   assert.equal(dialog.settled, false);
   assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
-  await dialog.confirm();
+
+  // Authoritative login (wechat_logged_in=true + wechat_identity) closes automatically without any click.
+  runtime = {state: 'LICENSE_READY', environment: {ready: true},
+    runtime: {connection_ready: true, hook_ready: true, account_status_available: true,
+      wechat_logged_in: true, wechat_identity: 'wxid_account_a'}};
+  await h.advance(800);
   assert.equal(await pending, true);
-  assert.ok(h.calls.filter(([method]) => method === 'get_license_status').length >= reads + 2,
-    'Confirmation and final validation must still read the actual account while preparing');
+  assert.equal(dialog.settled, true);
+  assert.equal(dialog.cleanedUp, true);
   assert.equal(h.confirmations.length, 1);
   assert.equal(h.calls.some(([method]) => method === 'start_robot'), false);
+  const readsAfter = h.calls.filter(([method]) => method === 'get_license_status').length;
   poll(); await flush();
-  assert.ok(h.calls.filter(([method]) => method === 'get_license_status').length > reads + 2,
+  assert.ok(h.calls.filter(([method]) => method === 'get_license_status').length > readsAfter,
     'Normal background refresh resumes after the decision finishes');
 }
 
@@ -566,36 +657,58 @@ async function startupFinalReadRejectsAccountChangedAfterLoginConfirmation() {
   let reads = 0;
   h.handlers.get_license_status = () => ({...h.snapshot,
     current_account: ++reads === 1 ? 'wxid_account_a' : 'wxid_account_b'});
-  await h.confirmations[0].confirm();
+  await h.advance(800);
   await rejected;
-  assert.equal(reads, 2, 'Final validation must re-read the account after the confirmed login');
+  assert.equal(reads, 2, 'Final validation must re-read the account after auto-detected login');
   assert.equal(h.calls.some(([method]) => ['bind_license_account', 'start_robot'].includes(method)), false);
   assert.equal(h.element('#licenseRefresh').disabled, false);
 }
 
 async function confirmedAccountSurvivesAnInterleavedSnapshotReplacement() {
-  const start = script.indexOf('    async function connectAccount(');
+  const start = script.indexOf('    function verifiedLoggedInAccount(');
   const end = script.indexOf('    async function rebindAccount(', start);
   assert.ok(start >= 0 && end > start);
-  const state = {snapshot: {current_account: ''}};
+  const state = {snapshot: {current_account: ''}, runtime: null};
   let dialog;
+  let scheduled = null;
   const context = vm.createContext({state, accountId: value => String(value || ''),
-    readForAction: async () => state.snapshot,
-    checkConnectionRuntime: async () => {}, refreshRuntime: async () => {}, api: async () => ({accepted: true}),
-    confirmAction: async config => {
-      dialog = config;
-      state.snapshot = {current_account: 'wxid_confirmed'};
-      await config.onConfirm();
-      // Model the original race after the onConfirm read, before its promise
-      // continuation consumes the result. The confirmed identity must be local.
-      state.snapshot = {current_account: ''};
-      return true;
+    loginPollIntervalMs: 800,
+    activeLoginCheck: null, activeLoginDifferentFrom: '',
+    window: {
+      setTimeout: fn => { scheduled = fn; return 1; },
+      clearTimeout: () => {},
     },
+    document: {visibilityState: 'visible'},
+    readForAction: async () => state.snapshot,
+    checkConnectionRuntime: async () => state.runtime, refreshRuntime: async () => {},
+    api: async () => ({accepted: true}),
+    confirmAction: config => new Promise(resolve => {
+      let closed = false;
+      dialog = config;
+      config.onOpen({
+        isClosed: () => closed,
+        setStatus: () => {},
+        setError: () => {},
+        resolve: () => {
+          closed = true;
+          // Model an interleaved snapshot replacement before connectAccount returns.
+          state.snapshot = {current_account: ''};
+          resolve(true);
+        },
+        reject: () => { closed = true; resolve(false); },
+      });
+    }),
   });
   vm.runInContext(script.slice(start, end), context);
-  assert.equal(await context.connectAccount({forStart: true}), 'wxid_confirmed');
+  const pending = context.connectAccount({forStart: true});
+  await flush();
+  assert.equal(typeof scheduled, 'function');
+  state.snapshot = {current_account: 'wxid_confirmed'};
+  await scheduled();
+  assert.equal(await pending, 'wxid_confirmed');
   assert.equal(state.snapshot.current_account, '');
   assert.equal(dialog.dismissible, false);
+  assert.equal(dialog.hideConfirm, true);
 }
 
 async function subscriptionOptionsFollowEntitlementAndPreserveExpansion() {
@@ -658,12 +771,16 @@ async function rebindWaitsForADifferentActualAccountAndDoesNotStart() {
   await flush();
   assert.equal(h.calls.filter(([method]) => method === 'stop_robot').length, 1);
   assert.equal(h.confirmations[1].title, '请切换微信账号');
-  await assert.rejects(h.confirmations[1].confirm(), /仍是原绑定微信/);
+  assert.equal(h.confirmations[1].hideConfirm, true);
+  assert.match(h.confirmations[1].statusText, /当前仍是原绑定微信/);
+  await h.advance(800);
+  assert.equal(h.confirmations[1].settled, false, 'Still logged into original account must keep waiting');
   assert.equal(h.calls.some(([method]) => method === 'rebind_license_account'), false);
   assert.equal(h.bindingStatus.rebind_remaining, 3);
   h.snapshot.current_account = 'wxid_account_b';
-  await h.confirmations[1].confirm();
+  await h.advance(800);
   await pending;
+  assert.equal(h.confirmations[1].settled, true);
   assert.equal(h.calls.filter(([method]) => method === 'rebind_license_account').length, 1);
   assert.equal(h.calls.some(([method]) => method === 'start_robot'), false);
   assert.match(h.element('#licenseFeedback').textContent, /换绑已完成.*保持停止.*运行中心/);
@@ -733,7 +850,7 @@ async function rebindStopOrWriteFailurePreservesTheOldBinding() {
   await h.confirmations[0].confirm();
   await flush();
   h.snapshot.current_account = 'wxid_account_b';
-  await h.confirmations[1].confirm();
+  await h.advance(800);
   await pending;
   assert.match(h.element('#licenseFeedback').textContent, /换绑请求失败/);
   assert.equal(h.snapshot.account, 'wxid_account_a');
@@ -1197,6 +1314,30 @@ async function confirmationPromiseSettlesOnCancelAndAllowsFailureRecovery() {
   await resolve(true);
   assert.equal(loginCanceled, 1, 'Duplicate cancellation must not invoke onCancel again');
   assert.equal(h.element('#modalBackdrop').hidden, true);
+
+  let cleanedUp = 0, controller = null;
+  const autoDetect = context.confirmAction({title: '请登录微信', message: '正在等待登录',
+    statusText: '正在检测微信是否登录…', indeterminate: true, hideConfirm: true, dismissible: false,
+    onOpen: ctrl => { controller = ctrl; return () => { cleanedUp += 1; }; }});
+  assert.equal(h.element('#modalConfirm').hidden, true);
+  assert.equal(h.element('#modalConfirm').disabled, true);
+  assert.equal(h.element('#modalStatus').hidden, false);
+  assert.equal(h.element('#modalStatusText').textContent, '正在检测微信是否登录…');
+  assert.equal(h.element('#modalProgress').hidden, false);
+  assert.equal(h.element('#modalProgressBar').classList.contains('is-indeterminate'), true);
+  controller.setStatus('已检测到微信窗口，正在检测微信是否登录…');
+  assert.equal(h.element('#modalStatusText').textContent, '已检测到微信窗口，正在检测微信是否登录…');
+  await resolve(false, true);
+  assert.equal(controller.isClosed(), false);
+  assert.equal(cleanedUp, 0);
+  controller.resolve();
+  assert.equal(await autoDetect, true);
+  assert.equal(controller.isClosed(), true);
+  assert.equal(cleanedUp, 1);
+  assert.equal(h.element('#modalBackdrop').hidden, true);
+  assert.equal(h.element('#modalStatus').hidden, true);
+  assert.equal(h.element('#modalProgress').hidden, true);
+  assert.equal(h.element('#modalConfirm').hidden, false);
 }
 
 function clickTrial(h) {
@@ -1244,12 +1385,11 @@ async function freeTrialRequiresLiveAccountAndQueriesOnlyWhenNeeded() {
     return structuredClone(h.snapshot);
   };
   h.snapshot.current_account = 'wxid_trial_a';
-  const confirmed = h.confirmations[1].confirm();
-  await flush();
+  await h.advance(800);
   await clickTrial(h);
   assert.equal(h.element('#licenseActivateTrial').disabled, true);
   assert.equal(h.calls.filter(([method]) => method === 'activate_free_trial').length, 1);
-  release(); await confirmed; await pending;
+  release(); await pending;
   assert.equal(h.element('#licenseActivateTrial').textContent, '试用进行中');
   assert.match(h.confirmations[0].message, /24 小时/);
   assert.match(h.element('#licenseRemaining').textContent, /23 小时 59 分/);
@@ -1311,10 +1451,13 @@ async function connectionFailuresReturnToTheRuntimeGuidance() {
   assert.doesNotMatch(later.confirmations[1].message, /已发起微信连接/);
   later.handlers.get_status = () => ({state: 'ERROR', environment: {ready: true},
     error: {code: '13001', title: '本地服务配置需要检查', message: '服务配置无法读取。'}});
-  await assert.rejects(later.confirmations[1].confirm(), /服务配置无法读取/);
+  await later.advance(800);
+  await waiting;
+  assert.equal(later.confirmations[1].settled, true);
+  assert.equal(later.confirmations[1].cleanedUp, true);
   assert.deepEqual(later.routes, ['home']);
+  assert.match(later.element('#licenseFeedback').textContent, /服务配置无法读取/);
   assert.equal(later.calls.some(([method]) => ['get_trial_status', 'activate_free_trial', 'start_robot'].includes(method)), false);
-  await later.confirmations[1].cancel(); await waiting;
 }
 
 async function freeTrialStatesFailuresAndAccountChanges() {
@@ -1418,10 +1561,7 @@ async function trialConnectionAwaitsEligibilityAndRecoversFromFailure() {
   const h = harness({can_connect: true});
   await h.ui.initialize();
   await h.ui.onNavigate('subscription');
-  h.handlers.connect_license_wechat = () => {
-    h.snapshot.current_account = 'wxid_trial_a';
-    return {accepted: true};
-  };
+  h.handlers.connect_license_wechat = () => ({accepted: true});
   let release;
   h.handlers.get_trial_status = () => new Promise(resolve => { release = resolve; });
   const pending = clickTrial(h);
@@ -1429,16 +1569,18 @@ async function trialConnectionAwaitsEligibilityAndRecoversFromFailure() {
   assert.equal(h.calls.some(([method]) => method === 'connect_license_wechat'), false);
   await h.confirmations[0].confirm();
   await flush();
-  assert.equal(h.confirmations.length, 2, 'A connection request must still require explicit login confirmation after fast account discovery');
+  assert.equal(h.confirmations.length, 2, 'Waiting for WeChat login opens the auto-detecting login dialog');
   assert.equal(h.confirmations[1].title, '请登录微信');
   assert.equal(h.confirmations[1].dismissible, false);
+  assert.equal(h.confirmations[1].hideConfirm, true);
   assert.equal(h.calls.some(([method]) => method === 'activate_free_trial'), false);
-  await h.confirmations[1].confirm();
-  await flush();
+  h.snapshot.current_account = 'wxid_trial_a';
+  await h.advance(800);
+  assert.equal(h.confirmations[1].settled, true);
   assert.equal(h.calls.filter(([method]) => method === 'get_trial_status').length, 1,
     'Automatic account discovery and the trial action must share the pending eligibility request');
   assert.equal(h.calls.some(([method]) => method === 'activate_free_trial'), false,
-    'Explicit login confirmation must still await the pending eligibility decision');
+    'Auto-detected login must still await the pending eligibility decision');
   assert.equal(h.element('#licenseActivateTrial').disabled, true);
   h.handlers.activate_free_trial = account => {
     assert.equal(account, 'wxid_trial_a');
@@ -1552,7 +1694,7 @@ const completionTimer = setTimeout(() => {
   await startupConnectionFailuresAndLoginCancellation();
   await startupRejectsIdentityOrLicenseChanges();
   await startupFreshReadCannotRaceAnotherEntry();
-  await startupLoginWaitsForExplicitConfirmationAndPausesBackgroundReads();
+  await startupLoginAutoDetectsAuthenticatedAccountAndPausesBackgroundReads();
   await startupFinalReadRejectsAccountChangedAfterLoginConfirmation();
   await confirmedAccountSurvivesAnInterleavedSnapshotReplacement();
   await subscriptionOptionsFollowEntitlementAndPreserveExpansion();

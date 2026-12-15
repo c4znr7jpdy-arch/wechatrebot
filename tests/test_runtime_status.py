@@ -173,9 +173,43 @@ def test_delayed_bridge_health_keeps_refresh_authoritative(monkeypatch):
         payload.update(wechat_logged_in=False, wechat_identity="")
         logged_out = runtime_status.runtime_snapshot(ports)
         assert logged_out.account_status_available and not logged_out.online
+        assert logged_out.wechat_logged_in is False
         assert logged_out.wechat_identity == ""
         assert requests == ["/api/health", "/api/health"]
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_open_wechat_window_without_login_is_not_logged_in() -> None:
+    open_unauthenticated = RuntimeSnapshot(
+        engine_ready=False,
+        connection_ready=True,
+        wechat_identity="",
+        hook_ready=True,
+        upstream_connected=False,
+        heartbeat_fresh=False,
+        account_status_available=True,
+    )
+    assert open_unauthenticated.wechat_logged_in is False
+    assert open_unauthenticated.login_required is True
+
+    hook_disconnected = RuntimeSnapshot(
+        engine_ready=False,
+        connection_ready=True,
+        wechat_identity="wxid_stale",
+        hook_ready=False,
+        account_status_available=True,
+    )
+    assert hook_disconnected.wechat_logged_in is False
+
+    authenticated = RuntimeSnapshot(
+        engine_ready=False,
+        connection_ready=True,
+        wechat_identity="wxid_current",
+        hook_ready=True,
+        account_status_available=True,
+    )
+    assert authenticated.wechat_logged_in is True
+    assert authenticated.login_required is False
