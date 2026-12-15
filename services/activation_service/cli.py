@@ -134,12 +134,14 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "serve":
                 from aiohttp import web
                 from .app import create_app
+                from .free_models import CONFIG_FILENAME
 
                 key = serialization.load_pem_private_key((data_dir / "licensing-private.pem").read_bytes(), password=None)
                 if not isinstance(key, Ed25519PrivateKey):
                     raise LicenseError("invalid_key", "授权服务必须使用独立的 Ed25519 私钥。")
                 app = create_app(store, key, fingerprint(public_key(key))[:16],
-                                 rate_requests=args.rate_per_minute, contact_path=data_dir / CONTACT_FILENAME)
+                                 rate_requests=args.rate_per_minute, contact_path=data_dir / CONTACT_FILENAME,
+                                 models_path=data_dir / CONFIG_FILENAME)
                 if not 1 <= args.admin_port <= 65535 or args.admin_port == args.port:
                     raise LicenseError("invalid_port", "管理端口须为 1 至 65535，并与客户接口端口不同。")
                 _attach_admin(app, store, data_dir, args.host, args.admin_port)

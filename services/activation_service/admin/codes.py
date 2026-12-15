@@ -51,6 +51,58 @@ def _time(value) -> str:
     return datetime.fromtimestamp(value, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def metrics_html(data: dict) -> str:
+    def rate(part: int, total: int) -> str:
+        return f"{part / total:.1%}" if total else "—"
+
+    active = data["monthly"] + data["yearly"]
+    values = (
+        ("有效付费授权", active, f'月卡 {data["monthly"]} · 年卡 {data["yearly"]} · 年卡占比 {rate(data["yearly"], active)}'),
+        ("今日新增试用", data["today"], f'累计试用 {data["trials"]} 个授权，按北京时间统计'),
+        ("未来 7 天到期", data["expiring"], "仅统计有效付费授权"),
+        ("试用转付费率", rate(data["converted"], data["trials"]), f'{data["converted"]} 个试用授权已转付费'),
+        ("累计续费率", rate(data["renewals"], data["buyers"]), f'{data["buyers"]} 个付费授权中有 {data["renewals"]} 个多次购买'),
+        ("累计兑换标价", f'¥{data["gross_fen"] / 100:,.2f}', "按当前月卡和年卡标价估算，未核对收款"),
+    )
+    cards = "".join(f'<section class="panel"><h2>{title}</h2><p class="metric">{number}</p>'
+                    f'<span class="hint">{description}</span></section>' for title, number, description in values)
+    faults = data["faults"]
+    upcoming = "".join(
+        f'<tr><td><a href="{PREFIX}licenses/{escape(row["id"])}">{_value(row["account"] or row["id"])}</a></td>'
+        f'<td>{PLANS[row["plan"]]}</td><td>{_time(row["valid_until"])}</td></tr>' for row in data["upcoming"]
+    )
+    if upcoming:
+        upcoming = ('<section class="panel"><h2>近期到期 · 最近 20 条</h2><div class="scroll">'
+                    '<table class="code-history"><thead><tr><th>绑定微信 / 授权编号</th><th>套餐</th><th>到期时间</th></tr>'
+                    f'</thead><tbody>{upcoming}</tbody></table></div></section>')
+    return (f'<div class="grid">{cards}</div>{upcoming}<section class="panel"><h2>今日请求异常</h2>'
+            f'<p>授权服务错误 {faults.get("service", 0)} 次 · 免费模型错误 {faults.get("model", 0)} 次 · '
+            f'请求限流 {faults.get("rate_limit", 0)} 次</p><p class="hint">仅计服务收到并记录的错误响应。'
+            f'累计授权数 {data["licenses"]}，激活码数 {data["codes"]}。</p></section>')
+
+
+def events_html(events: list[dict]) -> str:
+    labels = {**MODES, "new": "开通", "renewal": "续费", "duration": "开通或续费", "rebind": "更换微信",
+              "claim_trial": "领取试用", "recover_trial": "恢复试用", "revoke_license": "停用授权",
+              "replace_license": "迁移替换", "bind": "绑定微信", "credit_migration": "补偿换电脑次数",
+              "credit_rebind": "补偿微信换绑次数"}
+    rows = []
+    for event in events:
+        detail = labels.get(event["event"], "授权变更")
+        if event["reason"] == "legacy":
+            detail = "保留原套餐微信换绑次数"
+        if event["event"] in {"duration", "new", "renewal"}:
+            detail += " · " + PLANS[event["plan"]]
+        elif event["event"].startswith("credit_") or event["event"] == "rebind_credit":
+            detail += f' +{event["amount"]} 次'
+        if event["reason"] == "reinstall":
+            detail += " · 同机重装"
+        rows.append(f'<tr><td>{_time(event["at"])}</td><td>{escape(detail)}</td></tr>')
+    return ('<details class="panel"><summary>授权变更记录 · 最近 50 条</summary><div class="scroll">'
+            '<table class="code-history"><thead><tr><th>时间</th><th>操作</th></tr></thead><tbody>'
+            + (''.join(rows) or '<tr><td colspan="2">暂无记录</td></tr>') + '</tbody></table></div></details>')
+
+
 def quota_text(record: dict) -> str:
     plan = record.get("license_plan", record.get("plan", ""))
     if not plan:
@@ -64,10 +116,10 @@ def quota_text(record: dict) -> str:
 
 
 def migration_help() -> str:
-    return ('<p class="hint">客户在新电脑打开“订阅与授权”→“授权编号与换机”，复制设备编号发给你；'
-            '尚未生成时先点“获取本机设备编号”。生成换机码后，客户使用现有激活码输入框兑换。</p>'
+    return ('<p class="hint">客户在新电脑打开“订阅与授权”，点击“复制换机资料”。可直接粘贴整段资料或设备编号。'
+            '旧版先点“获取本机设备编号”。生成换机码后，客户使用现有激活码输入框兑换。</p>'
             '<p class="hint">保留原到期时间和绑定微信，不消耗微信换绑次数。旧电脑下次联网校验后失效，'
-            '已有离线凭证最长仍可使用 24 小时。</p>'
+            '旧电脑上已经运行的会话在持续断网时可能运行至订阅截止，请先停止旧机器人。</p>'
             f'<p class="hint">月付增加 {MIGRATION_CREDITS["month"]} 次换电脑额度，年付增加 {MIGRATION_CREDITS["year"]} 次。'
             '只在迁移首次成功兑换时扣 1 次，发码、预览和重复兑换不扣。</p>')
 
@@ -153,11 +205,11 @@ def licenses_html(result: dict) -> str:
     body = f'<section class="panel"><h2>客户授权</h2><p>共 {result["total"]} 条授权 · 第 {result["page"]} 页</p>'
     if not result["items"]:
         return body + '<p class="hint">没有找到客户授权。未兑换的码请到“发码记录”查询。</p></section>'
-    body += '<div class="scroll"><table class="code-history"><thead><tr><th>客户 / 绑定微信</th><th>套餐 / 状态</th><th>到期时间</th><th>微信换绑</th><th>操作</th></tr></thead><tbody>'
+    body += '<div class="scroll"><table class="code-history"><thead><tr><th>客户 / 绑定微信</th><th>套餐 / 状态</th><th>到期时间</th><th>剩余次数</th><th>操作</th></tr></thead><tbody>'
     for row in result["items"]:
         body += (f'<tr><td>{_customer(row)}<br><span class="hint">{_value(row["account"])}</span></td>'
                  f'<td>{_value(PLANS[row["plan"]])}<br>{_value(LICENSE_STATUSES[row["license_status"]])}</td>'
-                 f'<td>{_time(row["valid_until"])}</td><td>剩余 {row["rebind_remaining"]} 次</td>'
+                 f'<td>{_time(row["valid_until"])}</td><td>微信换绑 {row["rebind_remaining"]} 次<br>换电脑 {row["migration_remaining"]} 次</td>'
                  f'<td><a href="{PREFIX}licenses/{escape(row["id"], quote=True)}">查看 / 管理</a></td></tr>')
     return body + '</tbody></table></div></section>'
 
@@ -165,7 +217,8 @@ def licenses_html(result: dict) -> str:
 def license_html(row: dict) -> str:
     fields = (("客户备注", row["note"]), ("绑定微信", row["account"]), ("套餐", PLANS[row["plan"]]),
               ("授权状态", LICENSE_STATUSES[row["license_status"]]), ("到期时间", _time(row["valid_until"])),
-              ("微信换绑次数", f'剩余 {row["rebind_remaining"]} 次，已用 {row["rebind_used"]} 次'))
+              ("微信换绑次数", f'剩余 {row["rebind_remaining"]} 次，已用 {row["rebind_used"]} 次'),
+              ("换电脑次数", quota_text(row)))
     body = f'<p><a href="{PREFIX}codes?tab=licenses">返回客户授权</a></p><section class="panel"><h2>客户授权</h2><dl class="code-details">'
     body += ''.join(f'<dt>{label}</dt><dd>{_value(value)}</dd>' for label, value in fields) + '</dl>'
     return body + (f'<details class="technical-details"><summary>授权编号与当前设备</summary><dl class="code-details">'

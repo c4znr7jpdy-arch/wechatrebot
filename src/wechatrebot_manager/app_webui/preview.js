@@ -367,9 +367,9 @@ window.createPreviewApi = function (helpers) {
     }
     const licenseDemo = licenseParams.get("demo") === "subscription" || licenseParams.has("license");
     const previewLicensePlans = [
-      {id: "trial", name: "1 小时试用", price_fen: 0, duration_seconds: 3600},
-      {id: "monthly", name: "月付", price_fen: 6900, duration_seconds: 30 * 86400},
-      {id: "yearly", name: "年付", price_fen: 69900, duration_seconds: 365 * 86400},
+      {id: "trial", name: "免费试用", price_fen: 0, duration_seconds: 86400, credits: 0},
+      {id: "monthly", name: "月付", price_fen: 6900, duration_seconds: 30 * 86400, credits: 1},
+      {id: "yearly", name: "年付", price_fen: 69900, duration_seconds: 365 * 86400, credits: 10},
     ];
     let previewLicenseState = licenseDemo ? licenseParams.get("license") || "unactivated" : "disabled";
     const previewTrialMode = ["trial-active", "trial-ended", "trial-used"].includes(previewLicenseState) ? previewLicenseState : "";
@@ -379,13 +379,13 @@ window.createPreviewApi = function (helpers) {
       valid_until: previewLicenseState === "expired" ? Math.floor(Date.now() / 1000) - 60 : Math.floor(Date.now() / 1000) + 30 * 86400, can_run: false};
     if (["trial-active", "trial-ended"].includes(previewTrialMode)) {
       previewLicense.plan = "trial";
-      if (previewTrialMode === "trial-active") previewLicense.valid_until = Math.floor(Date.now() / 1000) + 3600;
+      if (previewTrialMode === "trial-active") previewLicense.valid_until = Math.floor(Date.now() / 1000) + previewLicensePlans[0].duration_seconds;
     }
     const previewCodes = new Map();
     const redeemedPreviewCodes = new Set();
     let previewBindingRevision = previewLicense.account ? 2 : 1;
     let previewRebindUsed = 0;
-    const previewRebindLimit = () => ({monthly: 1, month: 1, yearly: 10, year: 10, trial: 0}[previewLicense.plan] || 0);
+    let previewCredits = previewLicense.license_id ? previewLicensePlans.find(item => item.id === previewLicense.plan).credits : 0;
     if (licenseDemo) {
       setPreviewRuntime(false);
       if (!["active", "expired", "offline"].includes(previewLicenseState)) status.runtime.wechat_identity = "";
@@ -426,11 +426,12 @@ window.createPreviewApi = function (helpers) {
       get_license_status: () => ok(licenseSnapshot()),
       get_license_binding_status: () => {
         if (!previewLicense.license_id) return licenseError("unactivated", "请先激活订阅后再查看换绑次数。");
-        const limit = previewRebindLimit();
+        const limit = previewCredits;
         const remaining = Math.max(0, limit - previewRebindUsed);
         return ok({license_id: previewLicense.license_id, account: previewLicense.account, plan: previewLicense.plan,
           revision: previewBindingRevision, rebind_limit: limit, rebind_used: previewRebindUsed,
-          rebind_remaining: remaining, can_rebind: Boolean(licenseSnapshot().authorized && previewLicense.account && remaining)});
+          rebind_remaining: remaining, migration_remaining: previewCredits,
+          can_rebind: Boolean(licenseSnapshot().authorized && previewLicense.account && remaining)});
       },
       get_trial_status: () => status.runtime.wechat_identity ? ok({free_trial: trialSnapshot()})
         : licenseError("account_required", "请先连接微信，再激活免费试用。"),
@@ -440,7 +441,7 @@ window.createPreviewApi = function (helpers) {
         const trial = trialSnapshot();
         if (!trial.eligible) return licenseError("trial_used", "你的试用已结束，可联系群主购买");
         Object.assign(previewLicense, {license_id: "lic_preview_trial", device_id: "a".repeat(64), plan: "trial",
-          account: expectedAccount, valid_until: Math.floor(Date.now() / 1000) + 3600, can_run: false});
+          account: expectedAccount, valid_until: Math.floor(Date.now() / 1000) + previewLicensePlans[0].duration_seconds, can_run: false});
         previewLicenseState = "active";
         return ok(licenseSnapshot());
       },
@@ -467,7 +468,11 @@ window.createPreviewApi = function (helpers) {
         if (!plan) return licenseError("INVALID_CODE", "激活码无效，请检查后重试。");
         const already = redeemedPreviewCodes.has(code);
         if (plan.id === "trial" && previewLicense.license_id && !already) return licenseError("TRIAL_USED", "当前设备已有授权，请使用月付或年付续期码。");
-        const preview = {preview_id: `preview_${previewCodes.size + 1}`, plan: plan.id, mode: previewLicense.license_id ? "renewal" : "activation",
+        const added = already ? 0 : plan.credits;
+        const preview = {preview_id: `preview_${previewCodes.size + 1}`, plan: already ? previewLicense.plan : plan.id,
+          mode: previewLicense.license_id ? "renewal" : "activation",
+          rebind_before: previewCredits - previewRebindUsed, rebind_after: previewCredits - previewRebindUsed + added,
+          migration_before: previewCredits, migration_after: previewCredits + added,
           valid_until: already ? previewLicense.valid_until : Math.floor(Math.max(Date.now() / 1000, previewLicense.license_id ? previewLicense.valid_until : 0)) + plan.duration_seconds,
           license_id: previewLicense.license_id, already_redeemed: already, message: "预览演示：确认后仅改变此页面的演示状态。"};
         previewCodes.set(preview.preview_id, {code, data: preview});
@@ -477,9 +482,13 @@ window.createPreviewApi = function (helpers) {
         const preview = previewCodes.get(previewId);
         if (!preview || preview.code !== code) return licenseError("PREVIEW_EXPIRED", "请重新查看激活码，再确认兑换。");
         const plan = previewLicensePlans.find((item) => item.id === preview.data.plan);
+        if (!redeemedPreviewCodes.has(code)) {
+          previewCredits += plan.credits;
+          previewBindingRevision++;
+        }
         const validUntil = redeemedPreviewCodes.has(code) ? previewLicense.valid_until
           : Math.floor(Math.max(Date.now() / 1000, previewLicense.license_id ? previewLicense.valid_until : 0)) + plan.duration_seconds;
-        Object.assign(previewLicense, {license_id: "lic_preview", valid_until: validUntil, plan: preview.data.plan, can_run: false});
+        Object.assign(previewLicense, {license_id: previewLicense.license_id || "lic_preview", valid_until: validUntil, plan: preview.data.plan, can_run: false});
         redeemedPreviewCodes.add(code);
         previewLicenseState = previewLicense.account ? "active" : "pending";
         return ok(licenseSnapshot());
@@ -501,7 +510,7 @@ window.createPreviewApi = function (helpers) {
         if (status.runtime.engine_ready) return licenseError("robot_running", "请先停止机器人，再更换绑定微信。");
         if (!newAccount || newAccount !== status.runtime.wechat_identity) return licenseError("account_changed", "微信登录账号已变化，请重新读取。");
         if (!licenseSnapshot().authorized) return licenseError("subscription_expired", "订阅暂不可用，请先处理授权问题。");
-        const limit = previewRebindLimit();
+        const limit = previewCredits;
         if (!previewLicense.account || !limit) return licenseError("rebind_unavailable", "当前套餐不支持换绑。");
         if (newAccount === previewLicense.account) return ok(licenseSnapshot());
         if (previousAccount !== previewLicense.account || revision !== previewBindingRevision) return licenseError("binding_changed", "授权绑定已变化，请重新读取。");
@@ -673,6 +682,11 @@ window.createPreviewApi = function (helpers) {
       preview_experience: () => ok({text: "小妹：这是本机预览回复。", uses_recent_context: true, uses_long_term_memory: true, uses_emotion: true, uses_expression: false, uses_voice: false, will_send: false, message: "预览只在管理器中显示，不会发送到微信。"}),
       complete_onboarding: () => { previewExperience.onboarding_complete = true; return ok({onboarding_complete: true}, "基础设置已完成。"); },
       get_providers: () => ok(structuredClone(previewProviders)),
+      get_free_models: () => ok({items: ["demo-chat-fast", "demo-chat-pro"]}),
+      add_free_model: function (model) {
+        return this.save_provider({preset: "free", model, service_kind: "chat", modalities: "text",
+          api_base: "https://example.invalid/free-model/v1"});
+      },
       save_provider: (values) => {
         const preset = previewPresets.find((item) => item.id === values.preset) || previewPresets.at(-1);
         const source = values.preset === "deepseek" ? "deepseek" : values.preset === "custom" ? "custom" : String(values.preset || "custom");
@@ -688,6 +702,7 @@ window.createPreviewApi = function (helpers) {
           .map((item) => makeDefault ? {...item, is_default: false} : item);
         const modalities = inferProviderModalities(serviceKind, values.model, values.modalities);
         const saved = {id, name: preset?.name || values.model, api_base: values.api_base, model: values.model, service_kind: serviceKind, modalities, modality_label: providerCapabilityLabel(serviceKind), configured: true, api_key_configured: true, is_default: makeDefault, is_recommended: false, thinking_supported: providerThinkingSupported(values.api_base, values.model), thinking_enabled: values.thinking_enabled !== false, apply_state: "applied"};
+        if (source === "free") saved.is_free = true;
         previewProviders.unshift(saved);
         return ok(saved, makeDefault ? "回复模型已热更新并立即生效。" : "模型服务已保存，当前回复模型保持不变。");
       },

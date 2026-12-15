@@ -26,6 +26,15 @@ const codeInput = document.getElementById("activation-code");
 const copyButton = document.getElementById("copy-code");
 const copyStatus = document.getElementById("copy-status");
 
+document.querySelector('input[name="device"]')?.addEventListener("paste", event => {
+  const text = event.clipboardData?.getData("text/plain")?.trim() || "";
+  const details = /^新设备编号 ([a-f0-9]{64})(?:\r?\n本机现有授权 [a-f0-9]{32})?$/.exec(text);
+  if (details) {
+    event.preventDefault();
+    event.currentTarget.value = details[1];
+  }
+});
+
 if (codeInput && copyButton && copyStatus) {
   codeInput.addEventListener("click", () => codeInput.select());
   copyButton.addEventListener("click", async () => {

@@ -20,7 +20,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from ..port_config import load_runtime_ports
 from .client import CLOCK_ROLLBACK_TOLERANCE, LicenseClient, _NoRedirect
 from .config import load_channel
-from .protocol import ACCOUNT_PATTERN, LicenseError, parse_json
+from .protocol import ACCOUNT_PATTERN, FREE_MODEL_MARKER, LicenseError, parse_json
 
 _LOG = logging.getLogger(__name__)
 _READ_HOOK_PATHS = frozenset({
@@ -401,6 +401,27 @@ def twitter_relay_authorization(method: str, path: str, raw: bytes = b"") -> str
     if not state.get("enabled"):
         raise LicenseError("licensing_disabled", "当前安装未启用正式订阅授权，无法使用官方免代理推特通道。")
     return guard.client.twitter_relay_authorization(method, path, raw, state.get("run_id", ""))
+
+
+def configure_free_model_transport(client, key: str):
+    """Only the managed provider signs its final serialized OpenAI request."""
+    if key != FREE_MODEL_MARKER:
+        return client
+
+    def authorization(url: str, raw: bytes) -> str:
+        guard = runtime_guard()
+        state = guard.require_core()
+        return guard.client.free_chat_authorization(url, raw, state.get("run_id", ""))
+
+    async def authorize(request):
+        if request.method != "POST":
+            raise LicenseError("invalid_request", "免费模型仅支持聊天请求。")
+        raw = await request.aread()
+        request.headers["Authorization"] = await asyncio.to_thread(authorization, str(request.url), raw)
+
+    client.follow_redirects = False
+    client.event_hooks["request"].append(authorize)
+    return client
 
 
 def guard_bridge_action(function):
