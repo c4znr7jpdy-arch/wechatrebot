@@ -1,6 +1,6 @@
 # WeChat ReBot 商业版
 
-面向 Windows 10/11 客户交付的独立微信机器人白标桌面控制台与可重复分发仓库（当前主干基线 `1.0.37`，Python `3.13.9` x64 / AstrBot `4.26.6` / Edge WebView2）。
+面向 Windows 10/11 客户交付的独立微信机器人白标桌面控制台与可重复分发仓库（当前主干基线 `1.0.38`，Python `3.13.9` x64 / AstrBot `4.26.6` / Edge WebView2）。
 
 > **仓库与安全边界**
 > - 本仓库与开发机历史 `E:\Project` 完全独立，所有第三方及插件固定源码统一由本仓库 `vendor/` 提供，并通过 `vendor/manifest.json` 逐文件校验 SHA-256。
@@ -99,7 +99,7 @@
   shells/
     shell-<16hex>/                 # PyInstaller --onedir 固定启动轻壳（WeChatReBotShell.exe）
   versions/
-    1.0.37/                        # 只读不可变版本槽位（manager/src、app/engine、app/bridge、app/astrbot、legal）
+    1.0.38/                        # 只读不可变版本槽位（manager/src、app/engine、app/bridge、app/astrbot、legal）
   runtime/                         # 独立便携 Python 3.13.9、FFmpeg 与 environment-receipt.json
   cache/                           # layers/ 分层缓存与 runtime-packages/ 环境包缓存
   config/                          # 客户配置、设备授权密钥与端口配置（跨槽位保留）
