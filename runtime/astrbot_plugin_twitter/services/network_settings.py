@@ -42,6 +42,7 @@ class NetworkSettings:
         p = self.plugin
         return {
             "data_provider": p.data_provider,
+            "managed_api_base": getattr(p, "managed_api_base", "https://tw.yyslss.online"),
             "fxtwitter_api_base": p.fxtwitter_api_base,
             "nitter_url": p.custom_nitter_url,
             "proxy": p.proxy or "",
@@ -56,14 +57,17 @@ class NetworkSettings:
 
     def status(self):
         p = self.plugin
-        route = "直连（未配置代理）"
-        if p.proxy:
-            try:
-                parts = urlsplit(p.proxy)
-                host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
-                route = f"代理 {parts.scheme}://{host}:{parts.port}"
-            except ValueError:
-                route = "已配置代理（地址无效）"
+        if p.data_provider == "managed":
+            route = "官方免代理通道（仅月付/年付）"
+        else:
+            route = "直连（未配置代理）"
+            if p.proxy:
+                try:
+                    parts = urlsplit(p.proxy)
+                    host = f"[{parts.hostname}]" if ":" in (parts.hostname or "") else parts.hostname
+                    route = f"代理 {parts.scheme}://{host}:{parts.port}"
+                except ValueError:
+                    route = "已配置代理（地址无效）"
         return {"provider": {"name": p.data_provider, "ready": p._provider_ready,
                              "checking": self.checking, "error": self.error,
                              "route": route},
@@ -73,12 +77,18 @@ class NetworkSettings:
         p = self.plugin
         self.checking, self.error = True, ""
         try:
-            request = (p.twitter_api.check_fxtwitter_available()
-                       if p.data_provider == "fxtwitter"
-                       else p.twitter_api.check_website_available(p.website_list))
+            if p.data_provider == "managed":
+                request = p.twitter_api.check_managed_available()
+            elif p.data_provider == "fxtwitter":
+                request = p.twitter_api.check_fxtwitter_available()
+            else:
+                request = p.twitter_api.check_website_available(p.website_list)
             ready = bool(await asyncio.wait_for(request, timeout=self.timeout))
             if not ready:
-                self.error = "数据源检查失败，请检查代理出口或数据源地址"
+                if p.data_provider == "managed":
+                    self.error = getattr(p.twitter_api, "managed_error", "") or "官方免代理通道暂不可用，请确认付费授权有效后重试"
+                else:
+                    self.error = "数据源检查失败，请检查代理出口或数据源地址"
             p._provider_ready = ready
             return ready
         except TimeoutError:
@@ -98,8 +108,11 @@ class NetworkSettings:
     async def save(self, payload):
         p = self.plugin
         provider = payload.get("data_provider")
-        if provider not in {"nitter", "fxtwitter"}:
-            raise ValueError("请选择 FxTwitter API 或 Nitter 镜像")
+        if provider not in {"managed", "nitter", "fxtwitter"}:
+            raise ValueError("请选择官方免代理通道、FxTwitter API 或 Nitter 镜像")
+        managed_base = network_url(
+            payload.get("managed_api_base", getattr(p, "managed_api_base", "https://tw.yyslss.online"))
+        )
         fx = network_url(payload.get("fxtwitter_api_base", "https://api.fxtwitter.com"))
         nitter = network_url(payload.get("nitter_url", ""), optional=True)
         proxy = network_url(payload.get("proxy", ""), proxy=True, optional=True)
@@ -126,7 +139,8 @@ class NetworkSettings:
         async with p._config_lock:
             previous = copy.deepcopy(dict(p.config))
             basic = dict(p.config.get("basic") or {})
-            basic.update(twitter_data_provider=provider, twitter_fxtwitter_api_base=fx,
+            basic.update(twitter_data_provider=provider, twitter_managed_api_base=managed_base,
+                         twitter_fxtwitter_api_base=fx,
                          twitter_nitter_url=nitter, twitter_proxy=proxy,
                          twitter_pre_download_media=media)
             message = dict(p.config.get("message_format") or {})
@@ -158,6 +172,7 @@ class NetworkSettings:
                 # close 已先解绑旧 client；关闭连接失败不能中断配置应用。
                 logger.warning(f"关闭旧 Twitter 连接失败（{type(exc).__name__}）")
             p.data_provider, p.proxy, p.fxtwitter_api_base = provider, proxy or None, fx
+            p.managed_api_base = managed_base
             p.custom_nitter_url, p.text_render_mode, p.screenshot_theme = nitter, mode, theme
             p.pre_download_media = media
             for key, value in translation.items():
@@ -165,6 +180,10 @@ class NetworkSettings:
             p.website_list = ([nitter] if nitter else []) + p._builtin_websites
             api = p.twitter_api
             api.provider, api.proxy, api.fxtwitter_api_base = provider, p.proxy, fx
+            if hasattr(api, "managed_api_base"):
+                api.managed_api_base = managed_base
+            if hasattr(api, "managed_error"):
+                api.managed_error = ""
             api.nitter_url, api.provider_ready = "", False
             if hasattr(api, "_status_cache"):
                 api._status_cache.clear()

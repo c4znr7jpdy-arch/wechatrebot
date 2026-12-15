@@ -25,6 +25,9 @@ PLANS = {
 }
 MAX_LEASE_SECONDS = 86400
 ACCOUNT_PATTERN = re.compile(r"[A-Za-z0-9_.@:-]{1,128}")
+PAID_PLANS = frozenset({"month", "year"})
+TWITTER_RELAY_BASE = "https://tw.yyslss.online"
+TWITTER_RELAY_ACTION = "twitter-relay"
 
 
 class LicenseError(ValueError):

@@ -5,14 +5,20 @@ Twitter API 交互模块
 
 import asyncio
 import base64
+import importlib.util
+import json
 import re
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
-from bs4 import BeautifulSoup, Tag
+try:
+    from bs4 import BeautifulSoup, Tag
+except ModuleNotFoundError:  # pragma: no cover - optional when only FxTwitter/Managed is used
+    BeautifulSoup = Any  # type: ignore[assignment,misc]
+    Tag = Any  # type: ignore[assignment,misc]
 from astrbot.api import logger
 
 # 内置 Nitter 镜像站列表
@@ -23,10 +29,13 @@ WEBSITE_LIST = [
 # 有效的图片质量选项
 IMAGE_QUALITY_OPTIONS = ("large", "orig")
 
+DATA_PROVIDER_MANAGED = "managed"
 DATA_PROVIDER_NITTER = "nitter"
 DATA_PROVIDER_FXTWITTER = "fxtwitter"
-DATA_PROVIDER_OPTIONS = (DATA_PROVIDER_NITTER, DATA_PROVIDER_FXTWITTER)
+DATA_PROVIDER_OPTIONS = (DATA_PROVIDER_MANAGED, DATA_PROVIDER_NITTER, DATA_PROVIDER_FXTWITTER)
+DEFAULT_MANAGED_API_BASE = "https://tw.yyslss.online"
 DEFAULT_FXTWITTER_API_BASE = "https://api.fxtwitter.com"
+MANAGED_SYNC_BATCH_SIZE = 50
 FXTWITTER_MAX_TIMELINE_PAGES = 4
 FXTWITTER_MAX_TIMELINE_ITEMS = 100
 FXTWITTER_STATUS_CACHE_SIZE = 200
@@ -60,8 +69,23 @@ class FxTwitterTimelineError(RuntimeError):
     """FxTwitter 时间线请求失败或分页结果不完整。"""
 
 
+class ManagedRelayError(RuntimeError):
+    """官方免代理推特通道请求错误。"""
+
+    def __init__(self, code: str, message: str, *, status: int = 0) -> None:
+        self.code = code
+        self.status = status
+        super().__init__(message)
+
+
+def _default_managed_auth(method: str, path: str, raw: bytes) -> str:
+    from wechatrebot_manager.licensing.runtime_guard import twitter_relay_authorization
+
+    return twitter_relay_authorization(method, path, raw)
+
+
 class TwitterAPI:
-    """Twitter 数据访问层，向上提供兼容的 Nitter/FxTwitter 接口。"""
+    """Twitter 数据访问层，向上提供兼容的 Managed/Nitter/FxTwitter 接口。"""
 
     def __init__(
         self,
@@ -72,9 +96,13 @@ class TwitterAPI:
         fxtwitter_api_base: str = DEFAULT_FXTWITTER_API_BASE,
         fxtwitter_max_pages: int = FXTWITTER_MAX_TIMELINE_PAGES,
         fxtwitter_max_items: int = FXTWITTER_MAX_TIMELINE_ITEMS,
+        managed_api_base: str = DEFAULT_MANAGED_API_BASE,
+        managed_auth_provider: Optional[Callable[[str, str, bytes], str]] = None,
     ):
         self.proxy = proxy
         self.nitter_url = nitter_url
+        self.managed_error = ""
+        self.managed_recommended_poll_seconds = 180
         self.image_quality = image_quality if image_quality in IMAGE_QUALITY_OPTIONS else "orig"
         provider = str(provider or DATA_PROVIDER_NITTER).strip().lower()
         self.provider = (
@@ -84,41 +112,289 @@ class TwitterAPI:
             str(fxtwitter_api_base or DEFAULT_FXTWITTER_API_BASE).strip().rstrip("/")
             or DEFAULT_FXTWITTER_API_BASE
         )
+        self.managed_api_base = (
+            str(managed_api_base or DEFAULT_MANAGED_API_BASE).strip().rstrip("/")
+            or DEFAULT_MANAGED_API_BASE
+        )
+        self._managed_auth_provider = managed_auth_provider or _default_managed_auth
         self.fxtwitter_max_pages = max(1, min(int(fxtwitter_max_pages), 10))
         self.fxtwitter_max_items = max(1, min(int(fxtwitter_max_items), 500))
         self.provider_ready = False
         self._client: Optional[httpx.AsyncClient] = None
         self._client_lock = asyncio.Lock()
         self._status_cache: OrderedDict[str, dict] = OrderedDict()
+        self._managed_profile_latest: dict[str, str] = {}
+        self._managed_tweet_cache: OrderedDict[str, dict] = OrderedDict()
 
     @property
     def is_ready(self) -> bool:
         """当前数据源是否已通过初始化检查。"""
-        if self.provider == DATA_PROVIDER_FXTWITTER:
+        if self.provider in {DATA_PROVIDER_FXTWITTER, DATA_PROVIDER_MANAGED}:
             return self.provider_ready
         return bool(self.nitter_url)
+
+    def is_managed_media_url(self, url: str) -> bool:
+        value = str(url or "").strip()
+        return bool(value and value.startswith(f"{self.managed_api_base}/v1/twitter/media/"))
+
+    async def _managed_auth_headers(self, method: str, path: str, raw: bytes = b"") -> dict[str, str]:
+        try:
+            token = await asyncio.to_thread(self._managed_auth_provider, method.upper(), path, raw)
+        except Exception as exc:
+            code = str(getattr(exc, "code", "") or "auth_unavailable")
+            raise ManagedRelayError(code, str(exc) or "当前授权无法使用官方免代理推特通道。") from exc
+        return {"Authorization": token}
+
+    async def _request_managed_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: Optional[dict[str, Any]] = None,
+        authenticated: bool = True,
+        timeout: float = 20.0,
+    ) -> dict[str, Any]:
+        raw = (
+            json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if payload is not None
+            else b""
+        )
+        headers: dict[str, str] = {"Accept": "application/json"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if authenticated:
+            headers.update(await self._managed_auth_headers(method, path, raw))
+
+        client = await self._get_client()
+        url = f"{self.managed_api_base}{path}"
+        try:
+            resp = await client.request(
+                method.upper(),
+                url,
+                content=raw if payload is not None else None,
+                headers=headers,
+                follow_redirects=False,
+                timeout=timeout,
+            )
+        except httpx.TimeoutException as exc:
+            await self._invalidate_client(client)
+            raise ManagedRelayError("timeout", "官方推特通道连接超时，请稍后重试。") from exc
+        except httpx.RequestError as exc:
+            await self._invalidate_client(client)
+            raise ManagedRelayError("network_error", "官方推特通道暂时不可达，请稍后重试。") from exc
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise ManagedRelayError("invalid_response", "官方推特通道响应无效。", status=resp.status_code) from exc
+
+        if not isinstance(data, dict):
+            raise ManagedRelayError("invalid_response", "官方推特通道响应格式无效。", status=resp.status_code)
+        if not data.get("ok"):
+            err = data.get("error") if isinstance(data.get("error"), dict) else {}
+            code = str(err.get("code") or "relay_error")
+            message = str(err.get("message") or "官方推特通道请求失败。")
+            if code in {"paid_plan_required", "license_revoked", "subscription_expired", "lease_expired"}:
+                self.provider_ready = False
+                self.managed_error = message
+            raise ManagedRelayError(code, message, status=resp.status_code)
+        result = data.get("data")
+        if not isinstance(result, dict):
+            raise ManagedRelayError("invalid_response", "官方推特通道缺少数据体。", status=resp.status_code)
+        return result
+
+    async def check_managed_available(self) -> bool:
+        """检查官方免代理推特通道连通性与付费授权资格。"""
+        if self.provider != DATA_PROVIDER_MANAGED:
+            return False
+        self.managed_error = ""
+        try:
+            # Verify paid entitlement locally before touching the relay so trial
+            # users immediately receive the explicit paid-only guidance.
+            await self._managed_auth_headers("GET", "/v1/twitter/health", b"")
+            data = await self._request_managed_json(
+                "GET", "/v1/twitter/health", authenticated=False, timeout=10.0
+            )
+            ready = bool(data.get("status") == "ok" and data.get("upstream_ready", True))
+            self.provider_ready = ready
+            if not ready:
+                self.managed_error = "官方推特通道上游暂不可用，请稍后重试。"
+            return ready
+        except ManagedRelayError as exc:
+            self.managed_error = str(exc)
+            self.provider_ready = False
+            return False
+
+    def _normalize_managed_tweet(self, raw: dict[str, Any]) -> dict[str, Any]:
+        tweet = dict(raw)
+        if tweet.get("date"):
+            tweet["date"] = self._format_fxtwitter_date(tweet["date"])
+        quote = tweet.get("quote")
+        if isinstance(quote, dict) and quote.get("date"):
+            quote = dict(quote)
+            quote["date"] = self._format_fxtwitter_date(quote["date"])
+            tweet["quote"] = quote
+        return tweet
+
+    async def sync_managed_timelines(
+        self,
+        items: list[dict[str, str]],
+        *,
+        max_per_user: int = 5,
+    ) -> dict[str, Any]:
+        """批量同步活跃推主并获取增量完整推文。"""
+        if not items:
+            return {"results": {}, "recommended_poll_seconds": self.managed_recommended_poll_seconds}
+        combined_results: dict[str, dict[str, Any]] = {}
+        recommended = self.managed_recommended_poll_seconds
+        for offset in range(0, len(items), MANAGED_SYNC_BATCH_SIZE):
+            batch = items[offset : offset + MANAGED_SYNC_BATCH_SIZE]
+            data = await self._request_managed_json(
+                "POST",
+                "/v1/twitter/sync",
+                payload={"items": batch, "max_per_user": max(1, min(int(max_per_user), 20))},
+                authenticated=True,
+                timeout=25.0,
+            )
+            rec = data.get("recommended_poll_seconds")
+            if isinstance(rec, int) and rec >= 30:
+                recommended = rec
+            for uname, entry in (data.get("results") or {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                normalized_tweets = []
+                for row in entry.get("tweets") or []:
+                    if isinstance(row, dict):
+                        norm = self._normalize_managed_tweet(row)
+                        tid = str(norm.get("tweet_id") or "")
+                        if tid:
+                            self._managed_tweet_cache[tid] = norm
+                            self._managed_tweet_cache.move_to_end(tid)
+                            while len(self._managed_tweet_cache) > FXTWITTER_STATUS_CACHE_SIZE:
+                                self._managed_tweet_cache.popitem(last=False)
+                        normalized_tweets.append(norm)
+                combined_results[uname] = {
+                    "status": str(entry.get("status") or "upstream_error"),
+                    "latest_id": str(entry.get("latest_id") or ""),
+                    "tweets": normalized_tweets,
+                }
+        self.managed_recommended_poll_seconds = recommended
+        self.provider_ready = True
+        self.managed_error = ""
+        return {"results": combined_results, "recommended_poll_seconds": recommended}
+
+    async def _get_managed_user_info(self, username: str) -> dict:
+        username = str(username or "").strip().lstrip("@")
+        failure = {"status": False, "screen_name": "", "bio": "", "user_name": username}
+        if not username:
+            return failure
+        try:
+            data = await self._request_managed_json(
+                "GET", f"/v1/twitter/profile/{quote(username, safe='')}", authenticated=True, timeout=15.0
+            )
+        except ManagedRelayError as exc:
+            if exc.code == "not_found":
+                return failure
+            raise
+        user_name = str(data.get("username") or data.get("user_name") or username).strip().lstrip("@")
+        latest_id = str(data.get("latest_tweet_id") or "").strip()
+        if latest_id.isdigit():
+            self._managed_profile_latest[user_name.casefold()] = latest_id
+            self._managed_profile_latest[username.casefold()] = latest_id
+        return {
+            "status": bool(data.get("status", True) and user_name),
+            "screen_name": str(data.get("screen_name") or user_name),
+            "bio": str(data.get("bio") or ""),
+            "user_name": user_name or username,
+        }
+
+    async def _get_managed_tweet(self, username: str, tweet_id: str) -> dict:
+        tweet_id = str(tweet_id or "").strip()
+        username = str(username or "").strip().lstrip("@")
+        result = self._empty_tweet_result(username, tweet_id)
+        if not tweet_id.isdigit():
+            return result
+        cached = self._managed_tweet_cache.get(tweet_id)
+        if cached is not None:
+            return dict(cached)
+        path = f"/v1/twitter/status/{tweet_id}"
+        if username:
+            path += f"?username={quote(username, safe='')}"
+        try:
+            data = await self._request_managed_json("GET", path, authenticated=True, timeout=15.0)
+        except ManagedRelayError as exc:
+            if exc.code == "not_found":
+                return result
+            raise
+        return self._normalize_managed_tweet(data)
+
+    async def _get_managed_timeline_items(self, username: str, since_id: str = "", limit: int = 0) -> list[dict]:
+        username = str(username or "").strip().lstrip("@")
+        if not username:
+            return []
+        if not since_id:
+            cached_latest = self._managed_profile_latest.pop(username.casefold(), "")
+            if cached_latest.isdigit():
+                return [{
+                    "tweet_id": cached_latest,
+                    "cursor_id": cached_latest,
+                    "username": username,
+                    "is_retweet": False,
+                    "retweeter_username": "",
+                    "retweeter_screen_name": "",
+                }]
+        data = await self.sync_managed_timelines(
+            [{"username": username, "since_id": since_id}],
+            max_per_user=limit if limit > 0 else 5,
+        )
+        entry = (data.get("results") or {}).get(username) or {}
+        items: list[dict] = []
+        for tweet in entry.get("tweets") or []:
+            rt = tweet.get("retweet") or {}
+            items.append({
+                "tweet_id": str(tweet.get("tweet_id") or ""),
+                "cursor_id": str(tweet.get("cursor_id") or tweet.get("tweet_id") or ""),
+                "username": str(tweet.get("username") or username),
+                "is_retweet": bool(rt),
+                "retweeter_username": str(rt.get("retweeter_username") or "") if isinstance(rt, dict) else "",
+                "retweeter_screen_name": str(rt.get("retweeter_screen_name") or "") if isinstance(rt, dict) else "",
+                "tweet_info": tweet,
+            })
+        if not since_id and not items and str(entry.get("latest_id") or "").isdigit():
+            lid = str(entry["latest_id"])
+            items.append({
+                "tweet_id": lid,
+                "cursor_id": lid,
+                "username": username,
+                "is_retweet": False,
+                "retweeter_username": "",
+                "retweeter_screen_name": "",
+            })
+        if not since_id:
+            items.reverse()
+        return items[:limit] if limit > 0 else items
 
     async def _get_client(self) -> httpx.AsyncClient:
         """获取或创建异步 HTTP 客户端"""
         async with self._client_lock:
             if self._client is None or self._client.is_closed:
-                proxy = self.proxy if self.proxy else None
+                proxy = None if self.provider == DATA_PROVIDER_MANAGED else (self.proxy if self.proxy else None)
                 headers = (
                     FXTWITTER_REQUEST_HEADERS
-                    if self.provider == DATA_PROVIDER_FXTWITTER
+                    if self.provider in {DATA_PROVIDER_FXTWITTER, DATA_PROVIDER_MANAGED}
                     else NITTER_REQUEST_HEADERS
                 )
                 self._client = httpx.AsyncClient(
                     proxy=proxy,
                     trust_env=False,
-                    http2=True,
+                    http2=importlib.util.find_spec("h2") is not None,
                     timeout=httpx.Timeout(
                         connect=10.0,
                         read=30.0,
                         write=30.0,
                         pool=10.0,
                     ),
-                    follow_redirects=True,
+                    follow_redirects=self.provider != DATA_PROVIDER_MANAGED,
                     headers=dict(headers),
                 )
             return self._client
@@ -253,10 +529,23 @@ class TwitterAPI:
             raise ValueError("empty URL")
 
         client = await self._get_client()
+        extra_headers: dict[str, str] = {}
+        follow_redirects = True
+        if self.is_managed_media_url(url):
+            parsed = urlsplit(url)
+            rel_path = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+            extra_headers.update(await self._managed_auth_headers("GET", rel_path, b""))
+            follow_redirects = False
         if max_bytes is not None:
             async with client.stream(
-                "GET", url, timeout=timeout, headers={"Accept-Encoding": "identity"}
+                "GET",
+                url,
+                timeout=timeout,
+                headers={"Accept-Encoding": "identity", **extra_headers},
+                follow_redirects=follow_redirects,
             ) as resp:
+                if resp.status_code == 413 and self.is_managed_media_url(url):
+                    raise ManagedRelayError("media_too_large", "媒体超过官方通道单文件上限。", status=413)
                 resp.raise_for_status()
                 declared_size = resp.headers.get("Content-Length", "")
                 if declared_size.isdigit() and int(declared_size) > max_bytes:
@@ -267,7 +556,9 @@ class TwitterAPI:
                         raise ValueError("媒体文件超过下载大小限制")
                     data.extend(chunk)
                 return bytes(data)
-        resp = await client.get(url, timeout=timeout)
+        resp = await client.get(url, timeout=timeout, headers=extra_headers, follow_redirects=follow_redirects)
+        if resp.status_code == 413 and self.is_managed_media_url(url):
+            raise ManagedRelayError("media_too_large", "媒体超过官方通道单文件上限。", status=413)
         resp.raise_for_status()
         return resp.content
 
@@ -344,14 +635,27 @@ class TwitterAPI:
             return None
 
         client = await self._get_client()
+        managed = self.is_managed_media_url(url)
         try:
-            resp = await client.head(url, timeout=15.0)
+            head_headers = {}
+            if managed:
+                parsed = urlsplit(url)
+                rel = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
+                head_headers.update(await self._managed_auth_headers("HEAD", rel, b""))
+            resp = await client.head(url, timeout=15.0, headers=head_headers, follow_redirects=not managed)
+            if resp.status_code == 413 and managed:
+                raise ManagedRelayError("media_too_large", "视频超过官方通道单文件上限（25 MB）。", status=413)
             if resp.status_code < 400:
                 size = self._parse_content_length(resp.headers.get("content-length", ""))
                 if size is not None:
                     return size
+        except ManagedRelayError:
+            raise
         except Exception as e:
             logger.debug(f"HEAD 探测远程文件大小失败: {url}, {e}")
+
+        if managed:
+            return None
 
         try:
             async with client.stream(
@@ -420,6 +724,8 @@ class TwitterAPI:
         返回:
             {"status": bool, "screen_name": str, "bio": str, "user_name": str}
         """
+        if self.provider == DATA_PROVIDER_MANAGED:
+            return await self._get_managed_user_info(username)
         if self.provider == DATA_PROVIDER_FXTWITTER:
             return await self._get_fxtwitter_user_info(username)
 
@@ -754,6 +1060,10 @@ class TwitterAPI:
         self, username: str, since_id: str = "", limit: int = 0
     ) -> list[dict]:
         """获取用户时间线条目，包含转帖元数据。"""
+        if self.provider == DATA_PROVIDER_MANAGED:
+            return await self._get_managed_timeline_items(
+                username, since_id=since_id, limit=limit
+            )
         if self.provider == DATA_PROVIDER_FXTWITTER:
             return await self._get_fxtwitter_timeline_items(
                 username, since_id=since_id, limit=limit
@@ -1250,6 +1560,8 @@ class TwitterAPI:
             推文信息字典，包含 text, images, videos, quote, is_r18,
             screen_name, retweet 等
         """
+        if self.provider == DATA_PROVIDER_MANAGED:
+            return await self._get_managed_tweet(username, tweet_id)
         if self.provider == DATA_PROVIDER_FXTWITTER:
             return await self._get_fxtwitter_tweet(username, tweet_id)
 

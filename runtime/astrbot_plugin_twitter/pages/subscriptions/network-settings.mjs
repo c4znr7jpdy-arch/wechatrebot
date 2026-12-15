@@ -54,7 +54,7 @@ export async function initNetworkSettings(bridge, onSettings) {
   const render = (data) => {
     if (data.error) { status.textContent = data.error; status.dataset.state = "error"; return; }
     const p = data.provider;
-    const name = p.name === "fxtwitter" ? "FxTwitter" : "Nitter";
+    const name = p.name === "managed" ? "官方免代理通道" : p.name === "fxtwitter" ? "FxTwitter" : "Nitter";
     status.dataset.state = p.checking ? "checking" : p.ready ? "ready" : "error";
     status.textContent = p.checking ? `正在检查 ${name}（最长 20 秒）`
       : p.ready ? `${name} 已连接` : p.error || `${name} 不可用`;

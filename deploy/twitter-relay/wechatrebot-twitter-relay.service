@@ -1,0 +1,19 @@
+[Unit]
+Description=WeChatReBot managed Twitter relay service
+Requires=docker.service
+After=docker.service network-online.target mihomo.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/wechatrebot-twitter-relay.env
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=30
+ExecStartPre=-/usr/bin/docker rm -f wechatrebot-twitter-relay
+ExecStart=/usr/bin/docker run --rm --name wechatrebot-twitter-relay --network mihomo-net --user ${TWITTER_RELAY_USER} --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m --cap-drop ALL --security-opt no-new-privileges --memory 160m --memory-swap 160m --cpus 0.5 --pids-limit 48 --publish 127.0.0.1:8093:8093 --mount type=bind,source=/var/cache/wechatrebot-twitter-relay,target=/cache/media --env-file /etc/wechatrebot-twitter-relay.env --log-opt max-size=5m --log-opt max-file=2 ${TWITTER_RELAY_IMAGE}
+ExecStop=/usr/bin/docker stop --time 20 wechatrebot-twitter-relay
+
+[Install]
+WantedBy=multi-user.target

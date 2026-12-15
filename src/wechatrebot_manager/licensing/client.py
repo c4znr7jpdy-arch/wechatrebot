@@ -17,7 +17,8 @@ from .cache import LeaseCache, empty_state
 from .config import LicenseChannel, load_channel
 from .device import DeviceIdentity, Protection, WindowsProtection, boot_session_id, load_device, stable_machine_id
 from .protocol import (
-    ACCOUNT_PATTERN, CODE_MODES, PLANS, LicenseError, canonical, display_time, integer,
+    ACCOUNT_PATTERN, CODE_MODES, PAID_PLANS, PLANS, TWITTER_RELAY_ACTION,
+    LicenseError, canonical, display_time, encode, integer,
     parse_json, sign_request, verify_lease,
 )
 
@@ -354,6 +355,42 @@ class LicenseClient:
         if not isinstance(data, dict):
             raise LicenseError("invalid_response", "授权服务响应无效，请稍后重试。")
         return data, nonce, max(0, self.clock.monotonic() - started)
+
+    def twitter_relay_authorization(self, method: str, path: str, raw: bytes, run_id: str) -> str:
+        """Build a stateless lease + device-proof Authorization header for paid Twitter relay."""
+        channel, device, state, payload = self._load()
+        self._channel_required(channel)
+        now, clock_error = self._now(state)
+        if (
+            not device
+            or not payload
+            or not state.get("lease")
+            or self._reason(state, payload, now, clock_error)
+            or not self._grant_matches(state["run_grant"], payload, now)
+            or not run_id
+            or state["run_grant"]["run_id"] != run_id
+        ):
+            raise LicenseError("automation_paused", "当前运行授权不可用，请重新验证后启动机器人。")
+        if payload["plan"] not in PAID_PLANS:
+            raise LicenseError(
+                "paid_plan_required",
+                "官方免代理推特通道仅对月付/年付正式订阅开放，请升级正式套餐或配置自备代理。",
+            )
+        if now >= payload["lease_until"]:
+            raise LicenseError("lease_expired", "本地授权凭证已过期，请联网刷新授权后重试。")
+        self._boot_id()
+        proof = sign_request(
+            device.key,
+            TWITTER_RELAY_ACTION,
+            {
+                "method": method.upper(),
+                "path": path,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            },
+            int(now),
+            secrets.token_hex(16),
+        )
+        return "Bearer " + encode(canonical({"lease": state["lease"], "proof": proof}))
 
     @staticmethod
     def _account(account: str) -> str:
