@@ -13,7 +13,10 @@ from aiohttp import web
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from wechatrebot_manager.licensing.contact import CONTACT_ENDPOINT, load_contact
-from wechatrebot_manager.licensing.protocol import LicenseError, issue_lease, parse_json, verify_request
+from wechatrebot_manager.licensing.protocol import (
+    FREE_MODEL_BASE, FREE_MODEL_CHAT, PLANS, LicenseError, issue_lease, parse_json, verify_request,
+)
+from .free_models import FreeModelGateway
 from .store import LicenseStore, lease_payload
 
 _LOG = logging.getLogger(__name__)
@@ -26,17 +29,22 @@ def _error(code: str, message: str, status: int) -> web.Response:
 def create_app(
     store: LicenseStore, key: Ed25519PrivateKey, key_id: str, *,
     clock: Callable[[], float] = time.time, rate_requests: int = 120,
-    contact_path: Path | None = None,
+    contact_path: Path | None = None, models_path: Path | None = None,
 ) -> web.Application:
     if not isinstance(key, Ed25519PrivateKey) or not key_id or rate_requests < 1:
         raise ValueError("Signing key, key ID and a positive rate limit are required")
+    gateway = FreeModelGateway(store, models_path, clock)
+    model_paths = {FREE_MODEL_BASE + FREE_MODEL_CHAT, "/v1/free-models"}
+
     @web.middleware
     async def boundary(request: web.Request, handler):
         # Never trust arbitrary Forwarded/X-Forwarded-For headers. A local reverse
         # proxy must also apply a per-client limit before forwarding to this port.
+        peer = request.remote or "unknown"
+        is_model = request.path in model_paths
         try:
             allowed = await asyncio.to_thread(
-                store.allow_peer, request.remote or "unknown", clock(), requests=rate_requests,
+                store.allow_peer, "models:" + peer if is_model else peer, clock(), requests=rate_requests,
             )
             if not allowed:
                 response = _error("rate_limited", "请求过于频繁，请稍后重试。", 429)
@@ -45,6 +53,8 @@ def create_app(
                 response = await handler(request)
         except LicenseError as exc:
             status = 401 if exc.code in {"invalid_request", "request_replayed"} else 409
+            if exc.code == "models_unavailable":
+                status = 503
             response = _error(exc.code, str(exc), status)
         except web.HTTPRequestEntityTooLarge:
             response = _error("request_too_large", "请求数据过大。", 413)
@@ -57,6 +67,12 @@ def create_app(
             # Do not log bodies, codes, signatures or exception messages.
             _LOG.error("Activation request failed (%s)", type(exc).__name__)
             response = _error("service_unavailable", "授权服务暂不可用，请稍后重试。", 503)
+        if response.status >= 500 or response.status == 429 or response.get("stream_interrupted"):
+            category = "rate_limit" if response.status == 429 else ("model" if is_model else "service")
+            try:
+                await asyncio.to_thread(store.record_fault, int(clock()), category)
+            except (sqlite3.Error, OSError):
+                _LOG.warning("Cannot record service fault count")
         response.headers.update({"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         return response
 
@@ -72,11 +88,20 @@ def create_app(
             data = await asyncio.to_thread(store.trial_status, device, body, now)
         elif action == "binding-status":
             data = await asyncio.to_thread(store.binding_status, device, body, now)
+        elif action == "free-models":
+            data = await gateway.catalog(device, body)
         else:
             if action == "redeem":
                 record = await asyncio.to_thread(store.redeem, device, value["public_key"], body, now)
             elif action == "trial-claim":
-                record = await asyncio.to_thread(store.claim_trial, device, value["public_key"], body, now)
+                # Managers without a duration declaration reject claims over one hour after commit.
+                legacy = "trial_seconds" not in body
+                if not legacy:
+                    seconds = body.pop("trial_seconds")
+                    if type(seconds) is not int or seconds != PLANS["trial"]["seconds"]:
+                        raise LicenseError("invalid_data", "试用时长不匹配，请更新管理器后重试。")
+                record = await asyncio.to_thread(store.claim_trial, device, value["public_key"], body, now,
+                                                 legacy_client=legacy)
             else:
                 record = await asyncio.to_thread(getattr(store, action), device, body, now)
             # Sign after the transaction: a transient signing/delivery failure
@@ -93,7 +118,9 @@ def create_app(
         return web.json_response({"ok": True, "data": record, "server_time": int(clock())})
 
     app = web.Application(middlewares=[boundary], client_max_size=16 * 1024)
-    app.router.add_post("/v1/{action:preview|redeem|refresh|bind|rebind|binding-status|trial-status|trial-claim}", dispatch)
+    app.cleanup_ctx.append(gateway.lifecycle)
+    app.router.add_post("/v1/{action:preview|redeem|refresh|bind|rebind|binding-status|trial-status|trial-claim|free-models}", dispatch)
+    app.router.add_post(FREE_MODEL_BASE + FREE_MODEL_CHAT, gateway.chat)
     app.router.add_get(CONTACT_ENDPOINT, contact)
     app.router.add_get("/health", health)
     return app

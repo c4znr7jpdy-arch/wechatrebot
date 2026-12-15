@@ -223,9 +223,15 @@
     });
 
     subscription = window.createSubscriptionPage({
-      api, escapeHtml, confirmAction, copyText, navigate, toast, refreshRuntime: refreshStatus,
+      api, escapeHtml, confirmAction, copyText, navigate, toast, refreshRuntime: refreshStatus, openModels,
       openMaintenance: async () => { await navigate("settings"); setSettingsSection("system", true); },
     });
+  }
+
+  async function openModels() {
+    await navigate("settings");
+    setSettingsSection("model");
+    showProviderOverview();
   }
 
   function safeImageUrl(value) {
@@ -1232,6 +1238,7 @@
       if (!state.webSearchUnconfirmed) $("#webSearchNote").textContent = "当前服务商密钥将在保存时清除。";
     });
     $("#manageMemories").addEventListener("click", openMemoryManager);
+    $("#addFreeModel").addEventListener("click", addFreeModel);
     $("#providerForm").addEventListener("submit", saveProvider);
     $("#reloadProviderServices").addEventListener("click", reloadProviderServices);
     $("#providerForm").addEventListener("input", updateProviderDirty);
@@ -1523,7 +1530,7 @@
     toast: (...args) => toast(...args),
   });
 
-  const { applyProviderPreset, beginNewProvider, bindProviderModelCombobox, clearProviderModels, clearProviderTest, deleteProvider, deleteSelectedProvider, discoverProviderModels, editProvider, guardProviderDraft, inferProviderModalities, isProviderSaving, providerCapabilityLabel, providerThinkingSupported, reloadProviderServices, renderProviderServices, requestProviderOverview, saveProvider, setProviderDefault, setProviderThinking, showProviderOverview, syncProviderServiceKind, syncProviderThinkingControl, testSelectedProvider, testProviderCard, testAllProviders, setDefaultEmbeddingProvider, updateProviderDirty } = createPageController("createModelServices", {
+  const { addFreeModel, applyProviderPreset, beginNewProvider, bindProviderModelCombobox, clearProviderModels, clearProviderTest, deleteProvider, deleteSelectedProvider, discoverProviderModels, editProvider, guardProviderDraft, inferProviderModalities, isProviderSaving, providerCapabilityLabel, providerThinkingSupported, reloadProviderServices, renderProviderServices, requestProviderOverview, saveProvider, setProviderDefault, setProviderThinking, showProviderOverview, syncProviderServiceKind, syncProviderThinkingControl, testSelectedProvider, testProviderCard, testAllProviders, setDefaultEmbeddingProvider, updateProviderDirty } = createPageController("createModelServices", {
     $,
     $$,
     api: (...args) => api(...args),
@@ -1589,7 +1596,7 @@
     copyText: (...args) => copyText(...args),
     escapeHtml,
     navigate: (...args) => navigate(...args),
-    openModels: async () => { await navigate("settings"); setSettingsSection("model"); showProviderOverview(); },
+    openModels,
     refreshRuntime: (...args) => refreshStatus(...args),
     reportError: (...args) => reportError(...args),
     state,

@@ -19,7 +19,7 @@ LEASE_DOMAIN = b"wechatrebot.license.v1\n"
 REQUEST_DOMAIN = b"wechatrebot.license.request.v1\n"
 CODE_MODES = frozenset({"new", "renewal", "recovery", "migration", "rebind_credit"})
 PLANS = {
-    "trial": {"name": "一小时试用", "price_fen": 0, "months": 0, "seconds": 3600},
+    "trial": {"name": "免费试用", "price_fen": 0, "months": 0, "seconds": 86400},
     "month": {"name": "月付", "price_fen": 6900, "months": 1, "seconds": 0},
     "year": {"name": "年付", "price_fen": 69900, "months": 12, "seconds": 0},
 }
@@ -28,6 +28,11 @@ ACCOUNT_PATTERN = re.compile(r"[A-Za-z0-9_.@:-]{1,128}")
 PAID_PLANS = frozenset({"month", "year"})
 TWITTER_RELAY_BASE = "https://tw.yyslss.online"
 TWITTER_RELAY_ACTION = "twitter-relay"
+FREE_MODEL_BASE = "/free-model/v1"
+FREE_MODEL_CHAT = "/chat/completions"
+FREE_MODEL_ACTION = "free-model-chat"
+FREE_MODEL_MARKER = "wechatrebot-managed-chat"  # Non-secret placeholder for the OpenAI SDK.
+FREE_MODEL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._:/+@-]{0,127}")
 
 
 class LicenseError(ValueError):

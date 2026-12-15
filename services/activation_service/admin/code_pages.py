@@ -7,8 +7,8 @@ import json
 
 from wechatrebot_manager.licensing.protocol import LicenseError
 from .auth import PREFIX
-from .codes import (FILTERS, STATUSES, checked_reference, detail_html, history_html, license_html,
-                    licenses_html, migration_help, quota_text, reference_fields, tabs_html)
+from .codes import (FILTERS, STATUSES, checked_reference, detail_html, events_html, history_html, license_html,
+                    licenses_html, migration_help, reference_fields, tabs_html)
 
 
 class CodePages:
@@ -123,7 +123,20 @@ class CodePages:
                     redeem_by=now + self._number(form.get("valid_days", "30"), "兑换期限", maximum=365) * 86400,
                     actor="admin-web")
                 return await self.redirect(request, "codes/" + result["code_id"], "激活码已生成，可复制交付客户。")
-            if action == "note":
+            if action == "compensate":
+                if form.get("confirm") != "on":
+                    raise LicenseError("confirmation_required", "请先核对客户和补偿次数。")
+                license_id = str(form.get("license_id", ""))
+                await asyncio.to_thread(
+                    self.store.compensate, license_id=license_id,
+                    revision=self._number(form.get("revision"), "授权版本"),
+                    reference=checked_reference(form, session), now=now,
+                    amount=self._number(form.get("amount"), "补偿次数", maximum=100),
+                    kind=str(form.get("kind", "")), reason=str(form.get("reason", "")),
+                )
+                destination = "licenses/" + license_id
+                message = "补偿次数已入账，订阅截止时间不变。"
+            elif action == "note":
                 code_id, license_id = str(form.get("code_id", "")), str(form.get("license_id", ""))
                 await asyncio.to_thread(self.store.admin_update_note, now=now, note=str(form.get("note", "")),
                                         code_id=code_id, license_id=license_id)
@@ -175,16 +188,35 @@ class CodePages:
         session, now = request["admin_session"], int(self.clock())
         record = await asyncio.to_thread(self.store.admin_license_detail, request.match_info["license_id"], now=now)
         history = await asyncio.to_thread(self.store.admin_code_history, now=now, license_id=record["id"])
-        body = tabs_html("licenses") + license_html(record) + self._note_form(session, record, license=True)
+        body = tabs_html("licenses") + license_html(record) + events_html(record["events"])
+        body += self._note_form(session, record, license=True)
         if record["status"] != "revoked":
             body += '<details class="panel" id="change-computer"><summary>更换电脑</summary>' + migration_help()
-            body += '<p>' + escape(quota_text(record)) + '</p>' + self._service_form(session, record, "migration") + '</details>'
+            body += self._service_form(session, record, "migration") + '</details>'
             body += ('<details class="panel"><summary>恢复原授权</summary><p class="hint">原码无法找回时使用。'
                      '只恢复当前设备上的原授权，不增加时长；换电脑或重装后设备编号改变，请使用“更换电脑”。</p>'
                      + self._service_form(session, record, "recovery") + '</details>')
+            if record["plan"] != "trial":
+                body += self._compensation_form(session, record)
             body += self._revoke_form(session, record["id"], license=True)
         body += history_html(history) + self._pagination(session, "history", history, {"license_id": record["id"]})
         return await self.render(request, "客户授权详情", body + self._script())
+
+    def _compensation_form(self, session, record):
+        hidden = ''.join(self._hidden(key, value) for key, value in {
+            "action": "compensate", "license_id": record["id"], "revision": record["revision"]}.items())
+        fields = (hidden + reference_fields(session, int(self.clock()))
+                  + '<label>补偿类型<select name="kind"><option value="migration">换电脑</option>'
+                    '<option value="rebind">微信换绑</option></select></label>'
+                    '<label>补偿次数<input name="amount" type="number" min="1" max="100" value="1" required></label>'
+                    '<label>补偿原因<select name="reason"><option value="support">售后处理</option>'
+                    '<option value="reinstall">同机重装（限补 1 次换电脑）</option></select></label>'
+                    '<label><input type="checkbox" name="confirm" required>已核实客户、设备和补偿次数</label>'
+                    '<button type="submit">确认补偿</button>')
+        return ('<details class="panel"><summary>同机重装与售后补偿</summary>'
+                '<p class="hint">同机重装后编号未变，请使用恢复原授权。编号改变时，核实后可补偿 1 次换电脑，'
+                '随后生成换机码。补偿立即生效，不延长时长。已发但未兑换的换机码需要重新生成。</p>'
+                + self.form(session, "codes", fields) + '</details>')
 
     def _service_form(self, session, record, mode):
         fields = ''.join(self._hidden(key, value) for key, value in {

@@ -17,8 +17,8 @@ from .cache import LeaseCache, empty_state
 from .config import LicenseChannel, load_channel
 from .device import DeviceIdentity, Protection, WindowsProtection, boot_session_id, load_device, stable_machine_id
 from .protocol import (
-    ACCOUNT_PATTERN, CODE_MODES, PAID_PLANS, PLANS, TWITTER_RELAY_ACTION,
-    LicenseError, canonical, display_time, encode, integer,
+    ACCOUNT_PATTERN, CODE_MODES, FREE_MODEL_ACTION, FREE_MODEL_BASE, FREE_MODEL_CHAT, FREE_MODEL_ID,
+    PAID_PLANS, PLANS, TWITTER_RELAY_ACTION, LicenseError, canonical, display_time, encode, integer,
     parse_json, sign_request, verify_lease,
 )
 
@@ -53,6 +53,8 @@ _ERROR_MESSAGES = {
     "rate_limited": "请求过于频繁，请稍后重试。",
     "invalid_data": "授权请求格式无效，请检查输入。",
     "service_unavailable": "授权服务暂时无法连接，有效离线凭证仍可使用。",
+    "models_unavailable": "免费模型暂时不可用，请稍后重试或添加自备模型。",
+    "models_disabled": "管理员尚未开放免费模型，可先添加自备模型。",
 }
 
 
@@ -271,6 +273,7 @@ class LicenseClient:
             authorized=authorized, can_connect=authorized, can_run=can_run,
             account=payload["account"], license_id=payload["license_id"], plan=payload["plan"],
             valid_until=payload["valid_until"], lease_until=payload["lease_until"],
+            can_restart_offline=bool(not reason and payload["account"] and now < payload["lease_until"]),
             expires_text=display_time(payload["valid_until"]),
             remaining_seconds=max(0, int(payload["valid_until"] - now)),
             last_error=state["last_error"], refresh_after=state["refresh_after"],
@@ -299,7 +302,12 @@ class LicenseClient:
         else:
             result.update(state="ready", message="授权成功，请手动启动自动化。")
         if authorized and state["last_error"] == "service_unavailable":
-            result["message"] += " 授权服务暂不可达，当前有效离线凭证仍可使用。"
+            if result["can_restart_offline"]:
+                result["message"] += " 本次开机内，离线凭证到期前可重新启动机器人。重启电脑后须联网验证。"
+            elif can_run:
+                result["message"] += " 本次可继续运行，停止后须联网验证才能再次启动。"
+            else:
+                result["message"] += " 授权服务暂不可达，请联网重新验证。"
         return result
 
     def snapshot(self, account: str = "") -> dict:
@@ -329,12 +337,15 @@ class LicenseClient:
             raise LicenseError("invalid_data", "请输入完整的激活码。")
         return value.strip()
 
-    def _request(self, channel: LicenseChannel, device: DeviceIdentity, state: dict,
-                 action: str, body: dict) -> tuple[dict, str, float]:
+    def _sign(self, device: DeviceIdentity, state: dict, action: str, body: dict) -> dict:
         self._boot_id()  # Do not consume an activation code when boot identity cannot be verified.
         now, clock_error = self._now(state)
-        nonce = secrets.token_hex(16)
-        signed = sign_request(device.key, action, body, int(self.clock.time() if clock_error else now), nonce)
+        return sign_request(device.key, action, body, int(self.clock.time() if clock_error else now), secrets.token_hex(16))
+
+    def _request(self, channel: LicenseChannel, device: DeviceIdentity, state: dict,
+                 action: str, body: dict) -> tuple[dict, str, float]:
+        signed = self._sign(device, state, action, body)
+        nonce = signed["nonce"]
         started = self.clock.monotonic()
         try:
             response = self.transport(f"{channel.service_url}/v1/{action}", signed)
@@ -392,6 +403,35 @@ class LicenseClient:
         )
         return "Bearer " + encode(canonical({"lease": state["lease"], "proof": proof}))
 
+    def free_models(self) -> dict:
+        """A catalogue read does not create a device, activate a trial or change the run grant."""
+        channel, device, state, payload = self._load()
+        self._channel_required(channel)
+        now, clock_error = self._now(state)
+        reason = self._reason(state, payload, now, clock_error)
+        if not device or not payload or reason:
+            raise LicenseError(reason or "unactivated", "请先激活免费试用或验证有效订阅，再读取免费模型。")
+        data, _, _ = self._request(channel, device, state, "free-models", {"license_id": payload["license_id"]})
+        items = data.get("items")
+        if (not isinstance(items, list) or len(items) > 1000
+                or any(not isinstance(item, str) or not FREE_MODEL_ID.fullmatch(item) for item in items)):
+            raise LicenseError("invalid_response", "免费模型列表无效，请稍后重试。")
+        return {"items": list(dict.fromkeys(items)), "api_base": channel.service_url + FREE_MODEL_BASE}
+
+    def free_chat_authorization(self, url: str, raw: bytes, run_id: str) -> str:
+        channel, device, state, payload = self._load()
+        self._channel_required(channel)
+        now, clock_error = self._now(state)
+        if (url != channel.service_url + FREE_MODEL_BASE + FREE_MODEL_CHAT or not device or not payload
+                or self._reason(state, payload, now, clock_error) or not self._grant_matches(state["run_grant"], payload, now)
+                or not run_id or state["run_grant"]["run_id"] != run_id):
+            raise LicenseError("automation_paused", "当前运行授权不可用，请重新验证后启动机器人。")
+        signed = self._sign(device, state, FREE_MODEL_ACTION, {
+            "license_id": payload["license_id"], "revision": payload["revision"],
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+        return "Bearer " + encode(canonical(signed))
+
     @staticmethod
     def _account(account: str) -> str:
         if not isinstance(account, str) or not ACCOUNT_PATTERN.fullmatch(account):
@@ -415,7 +455,7 @@ class LicenseClient:
                         or type(data["eligible"]) is not bool or type(data["recoverable"]) is not bool
                         or data["eligible"] != (status == "eligible")
                         or data["recoverable"] != (status == "active")
-                        or remaining > 3600 or (status == "active" and (not deadline or not remaining))
+                        or remaining > PLANS["trial"]["seconds"] or (status == "active" and (not deadline or not remaining))
                         or (status != "active" and remaining)):
                     raise ValueError()
             except (KeyError, TypeError, ValueError, LicenseError) as exc:
@@ -441,7 +481,7 @@ class LicenseClient:
                 if payload["plan"] == "trial" and payload["valid_until"] <= now:
                     raise LicenseError("trial_used", "你的试用已结束，可联系群主购买")
             data, nonce, elapsed = self._request(channel, device, state, "trial-claim", {
-                "account": account, "machine_id": machine_id,
+                "account": account, "machine_id": machine_id, "trial_seconds": PLANS["trial"]["seconds"],
             })
             approved = {"mode": "trial", "replaces_license_id": payload["license_id"] if payload else ""}
             return self._accept(channel, device, state, payload, data, nonce, elapsed,
@@ -477,6 +517,13 @@ class LicenseClient:
                     raise ValueError()
                 if "previous_valid_until" in data:
                     integer(data["previous_valid_until"])
+                for kind in ("rebind", "migration"):
+                    before, after = kind + "_before", kind + "_after"
+                    if before in data or after in data:
+                        integer(data[before])
+                        integer(data[after])
+                        if data["already_redeemed"] and data[before] != data[after]:
+                            raise ValueError()
                 if data["mode"] == "rebind_credit":
                     for name in ("rebind_credits", "rebind_before", "rebind_after"):
                         integer(data[name])
@@ -502,6 +549,7 @@ class LicenseClient:
             )} | {"message": str(data.get("message", ""))[:300], "replaces_license_id": replaced}
             result.update({key: data[key] for key in (
                 "account", "previous_valid_until", "rebind_credits", "rebind_before", "rebind_after",
+                "migration_before", "migration_after",
             ) if key in data})
             if reactivating and not data["already_redeemed"]:
                 result["message"] = ("旧授权保持撤销；确认后新开通授权，从本次兑换起算，不继承旧授权的剩余时长。"
@@ -553,7 +601,7 @@ class LicenseClient:
                 raise LicenseError("identity_mismatch", "返回的授权身份不匹配，请重新验证。")
         if approved and approved["mode"] == "trial":
             if (payload["plan"] != "trial" or payload["status"] != "active" or not payload["account"]
-                    or not payload["issued_at"] < payload["valid_until"] <= payload["issued_at"] + 3600
+                    or not payload["issued_at"] < payload["valid_until"] <= payload["issued_at"] + PLANS["trial"]["seconds"]
                     or (old and old["plan"] == "trial" and payload["valid_until"] != old["valid_until"])):
                 raise LicenseError("invalid_lease", "试用授权响应无效，请重新验证。")
             permitted_switch = bool(old and old["plan"] != "trial"
@@ -700,6 +748,8 @@ class LicenseClient:
                     raise ValueError()
                 for field in ("revision", "rebind_limit", "rebind_used", "rebind_remaining"):
                     integer(data[field])
+                if "migration_remaining" in data:
+                    integer(data["migration_remaining"])
                 if (data["revision"] < state["revision"]
                         or data["rebind_remaining"] != max(0, data["rebind_limit"] - data["rebind_used"])
                         or (data["can_rebind"] and (not data["account"] or not data["rebind_remaining"]))):
@@ -707,7 +757,7 @@ class LicenseClient:
             except (KeyError, TypeError, ValueError) as exc:
                 raise LicenseError("invalid_response", "换绑次数暂时无法读取，请重新查询。") from exc
             return {field: data[field] for field in ("license_id", "account", "plan", "revision",
-                    "rebind_limit", "rebind_used", "rebind_remaining", "can_rebind")}
+                    "rebind_limit", "rebind_used", "rebind_remaining", "can_rebind", "migration_remaining") if field in data}
 
     def rebind(self, account: str, *, expected_account: str, expected_revision: int) -> dict:
         account, expected_account = self._account(account), self._account(expected_account)
