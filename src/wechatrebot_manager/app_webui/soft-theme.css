@@ -743,6 +743,11 @@ html[data-skin="soft"] .modal-actions .button {
   border-radius: var(--radius-pill);
 }
 
+html[data-skin="soft"] .modal-status {
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+}
+
 html[data-skin="soft"] .modal-progress {
   border-radius: var(--radius-pill);
   background: var(--surface-muted);

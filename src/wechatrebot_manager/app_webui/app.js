@@ -382,7 +382,8 @@
     const current = status?.state || "STOPPED";
     if (state.startPreparing && ["STOPPED", "LICENSE_READY"].includes(current)
       && status?.environment?.ready && !status?.error) {
-      const loggedIn = status.runtime?.account_status_available !== false && Boolean(status.runtime?.wechat_identity);
+      const loggedIn = status.runtime?.account_status_available !== false
+        && status.runtime?.wechat_logged_in !== false && Boolean(status.runtime?.wechat_identity);
       return {...startingStatus(status),
         title: loggedIn ? "微信已登录，正在确认启动" : "正在准备启动机器人",
         message: loggedIn ? "正在核对当前账号与授权，确认后会继续启动，无需再次点击启动。" : "正在检查授权与微信连接，请按提示完成确认。"};
@@ -880,15 +881,18 @@
     };
   }
 
-  function confirmAction({title, message, subject = null, confirmText = "确认", cancelText = "取消", pendingText = "处理中…", pendingMessage = "", field = null, intent = "danger", dismissible = true, onConfirm, onCancel}) {
+  function confirmAction({title, message, subject = null, confirmText = "确认", cancelText = "取消", pendingText = "处理中…", pendingMessage = "", statusText = "", indeterminate = false, hideConfirm = false, field = null, intent = "danger", dismissible = true, onConfirm, onCancel, onOpen}) {
     const backdrop = $("#modalBackdrop");
     const cancel = $("#modalCancel");
     const confirm = $("#modalConfirm");
+    const status = $("#modalStatus");
+    const statusLabel = $("#modalStatusText");
     $("#modalTitle").textContent = title;
     $("#modalSubject").hidden = !subject;
     $("#modalSubjectLabel").textContent = subject?.label || "";
     $("#modalSubjectValue").textContent = subject?.value || "";
     $("#modalMessage").textContent = message;
+    confirm.hidden = Boolean(hideConfirm);
     confirm.textContent = confirmText;
     cancel.textContent = cancelText;
     confirm.className = `button ${["primary", "secondary", "danger"].includes(intent) ? intent : "danger"}`;
@@ -896,9 +900,13 @@
       ? `<select id="modalInput">${(field.options || []).map((option) => `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(field.value ?? "") ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}</select>`
       : (field ? `<input id="modalInput" type="${escapeHtml(field.type || "text")}" value="${escapeHtml(field.value || "")}">` : "");
     $("#modalField").innerHTML = field ? `<label class="modal-field"><span>${escapeHtml(field.label)}</span>${fieldControl}</label>` : "";
-    $("#modalProgress").hidden = true;
-    $("#modalProgressBar").style.width = "0%";
-    $("#modalProgressBar").classList.remove("is-indeterminate");
+    if (status && statusLabel) {
+      statusLabel.textContent = statusText || "";
+      status.hidden = !statusText;
+    }
+    $("#modalProgress").hidden = !indeterminate;
+    $("#modalProgressBar").style.width = indeterminate ? "36%" : "0%";
+    $("#modalProgressBar").classList.toggle("is-indeterminate", Boolean(indeterminate));
     $("#modalError").hidden = true;
     $("#modalError").textContent = "";
     backdrop.dataset.busy = "false";
@@ -908,16 +916,42 @@
     const updateScrollFocus = () => { body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1; };
     updateScrollFocus();
     cancel.disabled = false;
-    confirm.disabled = false;
+    confirm.disabled = Boolean(hideConfirm);
     let complete;
-    const completed = new Promise((resolve) => { complete = resolve; });
+    let fail;
+    const completed = new Promise((resolve, reject) => { complete = resolve; fail = reject; });
     const restoreFocus = document.activeElement;
     syncShellInteractivity();
     // Login returns from another window; do not leave Enter focused on Cancel.
     if (dismissible) cancel.focus();
     else body.focus();
-    const close = () => { backdrop.hidden = true; syncShellInteractivity(); restoreFocus?.focus(); };
+    let cleanup = null;
+    const runCleanup = () => {
+      const fn = cleanup;
+      cleanup = null;
+      if (typeof fn === "function") fn();
+    };
+    const close = () => {
+      runCleanup();
+      backdrop.hidden = true;
+      if (status) status.hidden = true;
+      $("#modalProgress").hidden = true;
+      $("#modalProgressBar").style.width = "0%";
+      $("#modalProgressBar").classList.remove("is-indeterminate");
+      confirm.hidden = false;
+      syncShellInteractivity();
+      restoreFocus?.focus();
+    };
     let settled = false;
+    const settle = (ok, {error = null} = {}) => {
+      if (settled) return false;
+      settled = true;
+      backdrop.dataset.busy = "false";
+      close();
+      if (error) fail(error);
+      else complete(ok);
+      return true;
+    };
     modalResolve = async (confirmed, {implicit = false} = {}) => {
       if (settled || backdrop.dataset.busy === "true" || (implicit && !dismissible)) return;
       if (!confirmed) {
@@ -927,6 +961,7 @@
         finally { complete(false); }
         return;
       }
+      if (hideConfirm) return;
       backdrop.dataset.busy = "true";
       confirm.disabled = true;
       confirm.textContent = pendingText;
@@ -950,11 +985,34 @@
         reportError(error);
       } finally {
         backdrop.dataset.busy = "false";
-        confirm.disabled = false;
+        confirm.disabled = Boolean(hideConfirm);
         confirm.textContent = confirmText;
         cancel.disabled = false;
       }
     };
+    if (typeof onOpen === "function") {
+      const teardown = onOpen({
+        isClosed: () => settled,
+        setStatus: (text) => {
+          if (settled || !status || !statusLabel) return;
+          statusLabel.textContent = text || "";
+          status.hidden = !text;
+          updateScrollFocus();
+        },
+        setError: (text) => {
+          if (settled) return;
+          $("#modalError").textContent = text || "";
+          $("#modalError").hidden = !text;
+          updateScrollFocus();
+        },
+        resolve: () => settle(true),
+        reject: (error) => settle(false, {error}),
+      });
+      if (typeof teardown === "function") {
+        if (settled) teardown();
+        else cleanup = teardown;
+      }
+    }
     return completed;
   }
 

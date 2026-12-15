@@ -133,6 +133,15 @@ class RuntimeSnapshot:
         return base and all(value is True for value in confirmations)
 
     @property
+    def wechat_logged_in(self) -> bool:
+        return (
+            self.connection_ready
+            and self.account_status_available
+            and self.hook_ready is not False
+            and bool(self.wechat_identity)
+        )
+
+    @property
     def login_required(self) -> bool:
         # An unreachable HOOK cannot confirm that the account logged out.
         # None keeps the legacy three-field snapshot contract intact.
