@@ -1,0 +1,657 @@
+diff --git a/search.py b/search.py
+index b2823bc..c3b3eb9 100644
+--- a/search.py
++++ b/search.py
+@@ -27,6 +27,21 @@ from .title_search import (
+ logger = logging.getLogger("jiang_short_drama")
+ _TITLE_SEARCH_TIMEOUT_SECONDS = 22.0
+ _MAX_REMOTE_BODY_BYTES = 5_000_000
++_RECOMMEND_CATALOG_TIMEOUT_SECONDS = 5.0
++_RECOMMEND_CONNECT_TIMEOUT_SECONDS = 2.5
++_RECOMMEND_HLS_TIMEOUT_SECONDS = 4.0
++_RECOMMEND_CLASS_CACHE_TTL_SECONDS = 6 * 3600
++_RECOMMEND_SOURCE_COOLDOWN_SECONDS = 180.0
++_RECOMMEND_GRACE_SECONDS = 0.8
++_RECOMMEND_HLS_TAIL_GRACE_SECONDS = 1.2
++_RECOMMEND_TOP_CATEGORY_ALIASES: dict[str, tuple[str, ...]] = {
++    "短剧": ("短剧", "爽文短剧", "ai短剧", "漫剧", "ai漫剧"),
++    "电视剧": ("电视剧", "连续剧"),
++    "电影": ("电影",),
++    "动漫": ("动漫", "动画"),
++    "综艺": ("综艺",),
++    "体育": ("体育赛事", "体育"),
++}
+ 
+ 
+ async def _read_bounded_body(
+@@ -343,7 +358,8 @@ def _media_type_ids(
+     selected = {
+         str(row.get("type_id"))
+         for row in rows
+-        if _is_recommendation_category(
++        if row.get("type_id") is not None
++        and _is_recommendation_category(
+             media_type,
+             str(row.get("type_name") or ""),
+         )
+@@ -352,7 +368,9 @@ def _media_type_ids(
+         descendants = {
+             str(row.get("type_id"))
+             for row in rows
+-            if str(row.get("type_pid")) in selected
++            if row.get("type_id") is not None
++            and row.get("type_pid") is not None
++            and str(row.get("type_pid")) in selected
+         }
+         expanded = selected | descendants
+         if expanded == selected:
+@@ -366,6 +384,44 @@ def _is_recommendation_category(media_type: str, category: str) -> bool:
+     return is_media_category(media_type, category)
+ 
+ 
++def _primary_recommendation_type_ids(
++    classes: Iterable[dict[str, Any]],
++    media_type: str,
++) -> tuple[str, ...]:
++    """Select umbrella category IDs for direct ?t=<id> queries without narrowing to one sub-genre."""
++    aliases = _RECOMMEND_TOP_CATEGORY_ALIASES.get(media_type, ())
++    ranked: list[tuple[int, str]] = []
++    seen: set[str] = set()
++    for row in classes:
++        if not isinstance(row, dict):
++            continue
++        type_id = str(row.get("type_id") or "").strip()
++        name = str(row.get("type_name") or "").strip()
++        if not type_id or not name or type_id in seen:
++            continue
++        normalized = normalize_title(name)
++        if not normalized or any(
++            word in normalized for word in ("擦边", "伦理", "里番", "福利")
++        ):
++            continue
++        if not _is_recommendation_category(media_type, name):
++            continue
++        priority = -1
++        for index, alias in enumerate(aliases):
++            if normalized == normalize_title(alias):
++                priority = 100 - index * 10
++                break
++        if priority < 0:
++            if media_type == "短剧":
++                priority = 30 if "短剧" in normalized else 15
++            else:
++                continue
++        seen.add(type_id)
++        ranked.append((priority, type_id))
++    ranked.sort(key=lambda item: (-item[0], item[1]))
++    return tuple(type_id for _, type_id in ranked)
++
++
+ def recommendation_candidates(
+     payload: dict[str, Any],
+     source_name: str,
+@@ -799,6 +855,19 @@ class ShortDramaSearcher:
+             str,
+             tuple[float, tuple[SearchResult, ...]],
+         ] = {}
++        self._recommendation_inflight: dict[
++            str,
++            tuple[int, asyncio.Task[tuple[SearchResult, ...]]],
++        ] = {}
++        self._source_classes_cache: dict[
++            str,
++            tuple[float, tuple[dict[str, Any], ...]],
++        ] = {}
++        self._source_recommend_type_cache: dict[
++            tuple[str, str],
++            tuple[float, str | None],
++        ] = {}
++        self._source_cooldown_until: dict[str, float] = {}
+         self._people_cache: dict[
+             str,
+             tuple[float, tuple[SearchResult, ...]],
+@@ -1126,11 +1195,39 @@ class ShortDramaSearcher:
+         if cached and cached[0] > time.monotonic() and len(cached[1]) >= wanted:
+             return cached[1][:wanted]
+ 
++        inflight = self._recommendation_inflight.get(cache_key)
++        if inflight and not inflight[1].done() and inflight[0] >= wanted:
++            shared = await asyncio.shield(inflight[1])
++            return shared[:wanted]
++
++        task = asyncio.create_task(
++            self._load_recommendations(wanted, media_type=media_type, cache_key=cache_key)
++        )
++        if inflight is None or inflight[1].done() or wanted > inflight[0]:
++            self._recommendation_inflight[cache_key] = (wanted, task)
++
++        def _cleanup_inflight(finished: asyncio.Task[tuple[SearchResult, ...]]) -> None:
++            current = self._recommendation_inflight.get(cache_key)
++            if current and current[1] is finished:
++                self._recommendation_inflight.pop(cache_key, None)
++            if not finished.cancelled():
++                finished.exception()
++
++        task.add_done_callback(_cleanup_inflight)
++        return await asyncio.shield(task)
++
++    async def _load_recommendations(
++        self,
++        wanted: int,
++        *,
++        media_type: str | None,
++        cache_key: str,
++    ) -> tuple[SearchResult, ...]:
++        started = time.monotonic()
+         timeout = aiohttp.ClientTimeout(
+-            total=self.timeout_seconds,
+-            connect=min(5.0, self.timeout_seconds),
++            total=min(_RECOMMEND_CATALOG_TIMEOUT_SECONDS, self.timeout_seconds),
++            connect=min(_RECOMMEND_CONNECT_TIMEOUT_SECONDS, self.timeout_seconds),
+         )
+-        semaphore = asyncio.Semaphore(self.max_concurrent)
+         headers = {
+             "User-Agent": (
+                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+@@ -1138,6 +1235,22 @@ class ShortDramaSearcher:
+             ),
+             "Accept": "application/json,text/plain,*/*",
+         }
++        now = time.monotonic()
++        active_sources = [
++            source
++            for source in self.sources
++            if self._source_cooldown_until.get(source.url, 0.0) <= now
++        ]
++        if not active_sources:
++            active_sources = list(self.sources)
++
++        source_semaphore = asyncio.Semaphore(
++            max(self.max_concurrent, min(len(active_sources), 12))
++        )
++        probe_semaphore = asyncio.Semaphore(
++            min(12, max(self.max_concurrent * 3, 8))
++        )
++        failed_sources: set[str] = set()
+         candidates: list[Recommendation] = []
+         async with aiohttp.ClientSession(
+             timeout=timeout,
+@@ -1145,30 +1258,85 @@ class ShortDramaSearcher:
+             trust_env=False,
+             connector=_public_connector(),
+         ) as session:
++            target_pool = max(wanted * 2, 24)
+             for page in range(1, 11):
+-                page_results = await asyncio.gather(
+-                    *(
+-                        self._recommendation_source_page(
++                page_sources = [
++                    source
++                    for source in active_sources
++                    if source.url not in failed_sources
++                ]
++                if not page_sources:
++                    break
++                tasks = {
++                    asyncio.create_task(
++                        self._fetch_recommendation_source_for_page(
+                             session,
+-                            semaphore,
++                            source_semaphore,
+                             source,
+                             page,
+                             media_type,
++                            failed_sources,
+                         )
+-                        for source in self.sources
+                     )
+-                )
+-                candidates.extend(
+-                    recommendation
+-                    for result in page_results
+-                    for recommendation in result
+-                )
++                    for source in page_sources
++                }
++                pending = set(tasks)
++                grace_deadline: float | None = None
++                sources_with_hits = 0
++                try:
++                    while pending:
++                        wait_timeout: float | None = None
++                        if grace_deadline is not None:
++                            wait_timeout = max(0.0, grace_deadline - time.monotonic())
++                            if wait_timeout <= 0:
++                                break
++                        done, pending = await asyncio.wait(
++                            pending,
++                            timeout=wait_timeout,
++                            return_when=asyncio.FIRST_COMPLETED,
++                        )
++                        if not done:
++                            break
++                        for finished in done:
++                            if finished.cancelled():
++                                continue
++                            try:
++                                result = finished.result()
++                            except Exception:
++                                continue
++                            if result:
++                                sources_with_hits += 1
++                                candidates.extend(result)
++                        unique_count = len(
++                            {normalize_title(item.title) for item in candidates}
++                        )
++                        if (
++                            grace_deadline is None
++                            and unique_count >= wanted
++                            and (
++                                unique_count >= target_pool
++                                or sources_with_hits >= min(2, len(page_sources))
++                            )
++                        ):
++                            grace_deadline = (
++                                time.monotonic() + _RECOMMEND_GRACE_SECONDS
++                            )
++                finally:
++                    for leftover in pending:
++                        leftover.cancel()
++                    if pending:
++                        await asyncio.gather(*pending, return_exceptions=True)
++
+                 unique_count = len(
+                     {normalize_title(item.title) for item in candidates}
+                 )
+                 if unique_count >= wanted:
+                     break
+ 
++            cooldown_until = time.monotonic() + _RECOMMEND_SOURCE_COOLDOWN_SECONDS
++            for failed_url in failed_sources:
++                self._source_cooldown_until[failed_url] = cooldown_until
++
+             unique: dict[str, Recommendation] = {}
+             for candidate in candidates:
+                 key = normalize_title(candidate.title)
+@@ -1183,23 +1351,12 @@ class ShortDramaSearcher:
+                 reverse=True,
+             )
+ 
+-            # Probe bounded batches so stale newest records do not consume all
+-            # recommendation slots.  Continue to older pages only within the
+-            # existing ten-page collection; no source URL is rewritten here.
+-            available_results: list[SearchResult] = []
+-            batch_size = max(wanted * 4, wanted)
+-            for start in range(0, len(ordered_candidates), batch_size):
+-                batch = ordered_candidates[start : start + batch_size]
+-                available_results.extend(
+-                    await self._filter_available_results(
+-                        session,
+-                        semaphore,
+-                        (item.result for item in batch),
+-                    )
+-                )
+-                if len(available_results) >= wanted:
+-                    break
+-            ordered = tuple(available_results[:wanted])
++            ordered = await self._select_available_recommendations(
++                session,
++                probe_semaphore,
++                ordered_candidates,
++                wanted,
++            )
+         now = time.monotonic()
+         self._recommendation_cache = {
+             key: value
+@@ -1208,13 +1365,111 @@ class ShortDramaSearcher:
+         }
+         self._recommendation_cache[cache_key] = (now + 10 * 60, ordered)
+         logger.info(
+-            "[SHORT_DRAMA] recommendations media=%s selected=%s candidates=%s",
++            "[SHORT_DRAMA] recommendations media=%s selected=%s candidates=%s elapsed=%.2fs",
+             media_type or "all",
+             len(ordered),
+             len(candidates),
++            time.monotonic() - started,
+         )
+         return ordered
+ 
++    async def _select_available_recommendations(
++        self,
++        session: aiohttp.ClientSession,
++        semaphore: asyncio.Semaphore,
++        ordered_candidates: list[Recommendation],
++        wanted: int,
++    ) -> tuple[SearchResult, ...]:
++        """Probe HLS availability in bounded waves and stop once top slots are confirmed."""
++        available_results: list[SearchResult] = []
++        probe_budget = min(_RECOMMEND_HLS_TIMEOUT_SECONDS, self.timeout_seconds)
++        pos = 0
++        while pos < len(ordered_candidates) and len(available_results) < wanted:
++            needed = wanted - len(available_results)
++            wave_size = min(len(ordered_candidates) - pos, max(needed + 4, 16))
++            wave = [
++                item.result
++                for item in ordered_candidates[pos : pos + wave_size]
++            ]
++            pos += wave_size
++
++            async def probe_index(index: int, item: SearchResult) -> tuple[int, bool]:
++                try:
++                    ok = await asyncio.wait_for(
++                        self._probe_hls_available(
++                            session,
++                            semaphore,
++                            item.episodes[0].url,
++                        ),
++                        timeout=probe_budget,
++                    )
++                    return index, bool(ok)
++                except asyncio.TimeoutError:
++                    return index, False
++
++            pending = {
++                asyncio.create_task(probe_index(index, item))
++                for index, item in enumerate(wave)
++            }
++            outcomes: dict[int, bool] = {}
++            tail_deadline: float | None = None
++            try:
++                while pending:
++                    wait_timeout: float | None = None
++                    if tail_deadline is not None:
++                        wait_timeout = max(0.0, tail_deadline - time.monotonic())
++                        if wait_timeout <= 0:
++                            break
++                    done, pending = await asyncio.wait(
++                        pending,
++                        timeout=wait_timeout,
++                        return_when=asyncio.FIRST_COMPLETED,
++                    )
++                    if not done:
++                        break
++                    for finished in done:
++                        if finished.cancelled():
++                            continue
++                        try:
++                            idx, ok = finished.result()
++                            outcomes[idx] = ok
++                        except Exception:
++                            continue
++                    prefix_ok = 0
++                    for idx in range(len(wave)):
++                        if idx not in outcomes:
++                            break
++                        if outcomes[idx]:
++                            prefix_ok += 1
++                    if prefix_ok >= needed:
++                        break
++                    total_ok = sum(1 for ok in outcomes.values() if ok)
++                    if tail_deadline is None and total_ok >= needed:
++                        tail_deadline = (
++                            time.monotonic() + _RECOMMEND_HLS_TAIL_GRACE_SECONDS
++                        )
++            finally:
++                for leftover in pending:
++                    leftover.cancel()
++                if pending:
++                    await asyncio.gather(*pending, return_exceptions=True)
++
++            kept = 0
++            for idx, item in enumerate(wave):
++                if outcomes.get(idx):
++                    available_results.append(item)
++                    kept += 1
++                    if len(available_results) >= wanted:
++                        break
++            unavailable = sum(1 for ok in outcomes.values() if not ok)
++            if unavailable:
++                logger.info(
++                    "[SHORT_DRAMA] filtered unavailable HLS results=%s kept=%s",
++                    unavailable,
++                    kept,
++                )
++        return tuple(available_results[:wanted])
++
+     async def recommend_titles(self, limit: int = 20) -> tuple[str, ...]:
+         """兼容旧调用：只返回最新可播放短剧的剧名。"""
+         results = await self.recommend_results(limit)
+@@ -1717,45 +1972,223 @@ class ShortDramaSearcher:
+             )
+             return source.name, [], 0
+ 
+-    async def _recommendation_source_page(
++    async def _fetch_recommendation_payload(
+         self,
+         session: aiohttp.ClientSession,
+         semaphore: asyncio.Semaphore,
+         source: Source,
+-        page: int,
+-        media_type: str | None,
+-    ) -> list[Recommendation]:
++        params: dict[str, Any],
++        *,
++        failed_sources: set[str] | None = None,
++    ) -> tuple[dict[str, Any] | None, bool]:
+         if not _safe_public_https_url(source.url):
+-            return []
++            return None, False
++        is_list = params.get("ac") == "list"
+         try:
+             async with semaphore:
+                 await self._wait_catalog_request(source)
+                 async with session.get(
+                     source.url,
+-                    params={"ac": "detail", "pg": page},
++                    params=params,
+                     allow_redirects=False,
+                 ) as response:
+                     if response.status != 200:
+                         logger.info(
+-                            "[SHORT_DRAMA] recommendation source=%s page=%s status=%s",
++                            "[SHORT_DRAMA] recommendation source=%s params=%s status=%s",
+                             source.name,
+-                            page,
++                            params,
+                             response.status,
+                         )
+-                        return []
++                        if not is_list and failed_sources is not None:
++                            failed_sources.add(source.url)
++                        return None, False
+                     raw = await _read_bounded_body(response)
+                     if len(raw) > _MAX_REMOTE_BODY_BYTES:
+-                        return []
+-            return recommendation_candidates(
+-                _decode_json(raw),
++                        return None, False
++            return _decode_json(raw), False
++        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
++            logger.info(
++                "[SHORT_DRAMA] recommendation source=%s unavailable: %s: %s",
+                 source.name,
+-                media_type,
++                type(exc).__name__,
++                exc,
+             )
+-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError) as exc:
++            if failed_sources is not None:
++                failed_sources.add(source.url)
++            return None, True
++        except (ValueError, TypeError) as exc:
+             logger.info(
+-                "[SHORT_DRAMA] recommendation source=%s unavailable: %s: %s",
++                "[SHORT_DRAMA] recommendation source=%s invalid payload: %s: %s",
+                 source.name,
+                 type(exc).__name__,
+                 exc,
+             )
++            if not is_list and failed_sources is not None:
++                failed_sources.add(source.url)
++            return None, False
++
++    async def _fetch_recommendation_source_for_page(
++        self,
++        session: aiohttp.ClientSession,
++        semaphore: asyncio.Semaphore,
++        source: Source,
++        page: int,
++        media_type: str | None,
++        failed_sources: set[str],
++    ) -> list[Recommendation]:
++        extra_classes: tuple[dict[str, Any], ...] = ()
++        chosen_type_id: str | None = None
++        now = time.monotonic()
++
++        if media_type:
++            cached_classes = self._source_classes_cache.get(source.url)
++            if cached_classes and cached_classes[0] > now:
++                extra_classes = cached_classes[1]
++            else:
++                list_payload, transport_failed = await self._fetch_recommendation_payload(
++                    session,
++                    semaphore,
++                    source,
++                    {"ac": "list"},
++                    failed_sources=failed_sources,
++                )
++                if transport_failed:
++                    return []
++                if isinstance(list_payload, dict):
++                    extra_classes = tuple(
++                        row
++                        for row in (list_payload.get("class") or ())
++                        if isinstance(row, dict)
++                    )
++                self._source_classes_cache[source.url] = (
++                    time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                    extra_classes,
++                )
++
++            type_key = (source.url, media_type)
++            cached_type = self._source_recommend_type_cache.get(type_key)
++            if cached_type and cached_type[0] > time.monotonic():
++                chosen_type_id = cached_type[1]
++            else:
++                primary_ids = _primary_recommendation_type_ids(
++                    extra_classes,
++                    media_type,
++                )
++                if primary_ids:
++                    primary = primary_ids[0]
++                    results = await self._recommendation_source_page(
++                        session,
++                        semaphore,
++                        source,
++                        page,
++                        media_type,
++                        type_id=primary,
++                        extra_classes=extra_classes,
++                        failed_sources=failed_sources,
++                    )
++                    if source.url in failed_sources:
++                        return []
++                    if results:
++                        self._source_recommend_type_cache[type_key] = (
++                            time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                            primary,
++                        )
++                        self._source_cooldown_until.pop(source.url, None)
++                        return results
++                    # Parent container category (e.g. 金鹰 t=30) returned empty:
++                    # prefer unfiltered detail with cached class tree first so
++                    # all child genres are mixed together instead of one niche.
++                    results = await self._recommendation_source_page(
++                        session,
++                        semaphore,
++                        source,
++                        page,
++                        media_type,
++                        extra_classes=extra_classes,
++                        failed_sources=failed_sources,
++                    )
++                    if source.url in failed_sources:
++                        return []
++                    if results:
++                        self._source_recommend_type_cache[type_key] = (
++                            time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                            None,
++                        )
++                        self._source_cooldown_until.pop(source.url, None)
++                        return results
++                    if len(primary_ids) > 1:
++                        secondary = primary_ids[1]
++                        results = await self._recommendation_source_page(
++                            session,
++                            semaphore,
++                            source,
++                            page,
++                            media_type,
++                            type_id=secondary,
++                            extra_classes=extra_classes,
++                            failed_sources=failed_sources,
++                        )
++                        if source.url in failed_sources:
++                            return []
++                        if results:
++                            self._source_recommend_type_cache[type_key] = (
++                                time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                                secondary,
++                            )
++                            self._source_cooldown_until.pop(source.url, None)
++                            return results
++                    self._source_recommend_type_cache[type_key] = (
++                        time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                        None,
++                    )
++                    return []
++                self._source_recommend_type_cache[type_key] = (
++                    time.monotonic() + _RECOMMEND_CLASS_CACHE_TTL_SECONDS,
++                    None,
++                )
++
++        results = await self._recommendation_source_page(
++            session,
++            semaphore,
++            source,
++            page,
++            media_type,
++            type_id=chosen_type_id,
++            extra_classes=extra_classes,
++            failed_sources=failed_sources,
++        )
++        if source.url not in failed_sources:
++            self._source_cooldown_until.pop(source.url, None)
++        return results
++
++    async def _recommendation_source_page(
++        self,
++        session: aiohttp.ClientSession,
++        semaphore: asyncio.Semaphore,
++        source: Source,
++        page: int,
++        media_type: str | None,
++        *,
++        type_id: str | None = None,
++        extra_classes: tuple[dict[str, Any], ...] = (),
++        failed_sources: set[str] | None = None,
++    ) -> list[Recommendation]:
++        params: dict[str, Any] = {"ac": "detail", "pg": page}
++        if type_id:
++            params["t"] = type_id
++        payload, _ = await self._fetch_recommendation_payload(
++            session,
++            semaphore,
++            source,
++            params,
++            failed_sources=failed_sources,
++        )
++        if payload is None:
+             return []
++        if extra_classes and not payload.get("class"):
++            payload = {**payload, "class": list(extra_classes)}
++        return recommendation_candidates(
++            payload,
++            source.name,
++            media_type,
++        )
