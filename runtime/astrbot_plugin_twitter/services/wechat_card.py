@@ -60,13 +60,23 @@ def format_tweet_time(tweet: dict) -> str:
     return parsed.astimezone(china_tz).strftime("%Y/%m/%d %H:%M")
 
 
-async def build_card(username: str, tweet: dict, translated_text: str | None = None, *, avatar_cache=None):
+async def build_card(
+    username: str,
+    tweet: dict,
+    translated_text: str | None = None,
+    *,
+    avatar_cache=None,
+    twitter_api=None,
+):
     bridge = TweetPageBridge()
     snapshot = dict(tweet, username=tweet.get("username") or username,
                     display_date=format_tweet_time(tweet))
     if translated_text:
         snapshot["translated_text"] = translated_text
-    url, avatar = await bridge.create_urls(snapshot, avatar_cache)
+    if twitter_api is not None:
+        url, avatar = await bridge.create_urls(snapshot, avatar_cache, twitter_api=twitter_api)
+    else:
+        url, avatar = await bridge.create_urls(snapshot, avatar_cache)
     author = str(tweet.get("username") or username).lstrip("@")
     summary = compact_summary(translated_text or tweet.get("text") or "")
     return Comp.Share(

@@ -181,11 +181,19 @@ class TweetMessageService:
                     logger.warning(
                         f"{context_label}视频超过大小限制，已改为链接: {video_url}"
                     )
-                    chain.append(
-                        Comp.Plain(
-                            str(self.video_limit_message(video_url, size_bytes))
+                    if is_managed:
+                        size_note = f"（约 {size_bytes / 1024 / 1024:.1f} MB）" if size_bytes else ""
+                        chain.append(
+                            Comp.Plain(
+                                f"\n视频大小超过 {self.settings.video_max_size_mb} MB{size_note}，请通过原推文链接查看"
+                            )
                         )
-                    )
+                    else:
+                        chain.append(
+                            Comp.Plain(
+                                str(self.video_limit_message(video_url, size_bytes))
+                            )
+                        )
                     continue
 
                 if is_managed:
@@ -576,7 +584,8 @@ class TweetMessageService:
                 return []
             try:
                 return [await build_card(username, tweet_info, translated_text,
-                                         avatar_cache=self.avatar_cache)]
+                                         avatar_cache=self.avatar_cache,
+                                         twitter_api=self.twitter_api)]
             except Exception as exc:
                 logger.warning(f"推文卡片构建失败，回退文字: {type(exc).__name__}")
         if mode != "screenshot":
@@ -666,8 +675,15 @@ class TweetMessageService:
 
         return [component for component in chain if component is not None]
 
+    def _should_inline_screenshot_url(self, url: str) -> bool:
+        """官方中转媒体必须带鉴权预下载；其余媒体按原代理预下载开关处理。"""
+        is_managed = getattr(self.twitter_api, "is_managed_media_url", None)
+        if callable(is_managed) and is_managed(url):
+            return True
+        return bool(self.settings.pre_download_media and self.settings.proxy)
+
     async def prepare_screenshot_media(self, tweet_info: dict) -> dict:
-        """头像始终走缓存，其他截图媒体仍按原代理预下载开关处理。"""
+        """头像始终走缓存；官方中转媒体强制带鉴权预下载，其他媒体按原代理开关处理。"""
         result = copy.deepcopy(tweet_info)
         for author in (result, result.get("quote") or {}):
             author["avatar"] = (
@@ -675,38 +691,46 @@ class TweetMessageService:
                 if self.avatar_cache is not None
                 else None
             )
-        if not (self.settings.pre_download_media and self.settings.proxy):
-            return result
 
-        result["images"] = [
-            await self.download_to_data_uri_safe(str(url)) or str(url)
-            for url in (result.get("images") or [])
-        ]
+        async def _inline_images(items: list) -> list:
+            out = []
+            for raw in items or []:
+                url = str(raw)
+                if self._should_inline_screenshot_url(url):
+                    data_uri = await self.download_to_data_uri_safe(url)
+                    if data_uri:
+                        out.append(data_uri)
+                    elif not (
+                        callable(getattr(self.twitter_api, "is_managed_media_url", None))
+                        and self.twitter_api.is_managed_media_url(url)
+                    ):
+                        out.append(url)
+                else:
+                    out.append(url)
+            return out
 
-        previews = result.get("video_previews") or []
-        for preview in previews:
-            if isinstance(preview, dict):
+        async def _inline_previews(previews: list) -> None:
+            for preview in previews or []:
+                if not isinstance(preview, dict):
+                    continue
                 poster = str(preview.get("poster") or "").strip()
-                if poster:
+                if poster and self._should_inline_screenshot_url(poster):
                     data_uri = await self.download_to_data_uri_safe(poster)
                     if data_uri:
                         preview["poster"] = data_uri
+                    elif (
+                        callable(getattr(self.twitter_api, "is_managed_media_url", None))
+                        and self.twitter_api.is_managed_media_url(poster)
+                    ):
+                        preview["poster"] = ""
+
+        result["images"] = await _inline_images(result.get("images") or [])
+        await _inline_previews(result.get("video_previews") or [])
 
         quote = result.get("quote") or None
         if quote:
-            quote["images"] = [
-                await self.download_to_data_uri_safe(str(url)) or str(url)
-                for url in (quote.get("images") or [])
-            ]
-
-            quote_previews = quote.get("video_previews") or []
-            for preview in quote_previews:
-                if isinstance(preview, dict):
-                    poster = str(preview.get("poster") or "").strip()
-                    if poster:
-                        data_uri = await self.download_to_data_uri_safe(poster)
-                        if data_uri:
-                            preview["poster"] = data_uri
+            quote["images"] = await _inline_images(quote.get("images") or [])
+            await _inline_previews(quote.get("video_previews") or [])
 
         return result
 
