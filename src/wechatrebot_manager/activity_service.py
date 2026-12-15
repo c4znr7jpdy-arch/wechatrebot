@@ -32,6 +32,13 @@ _INBOUND_MEDIA_INCOMPLETE = re.compile(
     r"inbound media download incomplete message=\d+ message_type=(?:34|47) "
     r"expected_size=\d+ actual_size=(?:None|\d+))\s*"
 )
+_NITTER_UNAVAILABLE = re.compile(
+    r"\[(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\] "
+    r"\[(?:Core|Plug)\] \[(?:WARN|WARNING)\](?: \[v[^\]\r\n]+\])? "
+    r"\[(?:astrbot|回复引擎)_plugin_twitter\.(?:"
+    r"twitter_api:\d+\]: 所有 Nitter 镜像站均不可用|"
+    r"main:\d+\]: Nitter 暂不可用，推特推送将自动重试。数据源[^\r\n]+)\s*"
+)
 _GROUP_REPLY_POLICY_SKIP = re.compile(
     r"\A\[(?:\d{4}-\d{2}-\d{2}[ T])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\] "
     r"\[Core\] \[(?:ERROR|ERRO)\](?: \[v[^\]\r\n]+\])? "
@@ -272,6 +279,8 @@ def classify_log_code(text: str, *, source: str = "") -> str:
     if (source in {"wechat-connection", "message-forward"}
             and _INBOUND_MEDIA_INCOMPLETE.fullmatch(text)):
         return "12006"
+    if source in {"engine-service", "engine-runtime"} and _NITTER_UNAVAILABLE.fullmatch(text):
+        return "17007"
     # 1403 also covers real permission/configuration failures. Only this known
     # policy refusal, without chained failures and with matching send-error and
     # final exception, is a skip.

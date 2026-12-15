@@ -88,7 +88,9 @@ class NetworkSettings:
                 if p.data_provider == "managed":
                     self.error = getattr(p.twitter_api, "managed_error", "") or "官方免代理通道暂不可用，请确认付费授权有效后重试"
                 else:
-                    self.error = "数据源检查失败，请检查代理出口或数据源地址"
+                    reason = p.twitter_api.nitter_check_error if p.data_provider == "nitter" else ""
+                    detail = f"（{reason}）" if reason else ""
+                    self.error = f"数据源检查失败{detail}，请检查代理出口或数据源地址"
             p._provider_ready = ready
             return ready
         except TimeoutError:
