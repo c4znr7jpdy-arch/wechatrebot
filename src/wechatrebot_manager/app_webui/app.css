@@ -712,6 +712,11 @@ tbody tr:hover { background: #fbfdff; }
 .modal-subject dd { margin: 5px 0 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
 .modal p { margin: 0; color: var(--muted); }
 #modalMessage { white-space: pre-wrap; line-height: 1.75; }
+.modal-status { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 10px 12px; color: var(--ink); background: var(--surface-inset, var(--blue-100)); border: 1px solid var(--line); border-radius: 9px; font-size: 13px; line-height: 1.5; }
+.modal-status[hidden] { display: none; }
+.modal-status-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--blue-600); animation: modal-status-pulse 1.4s ease-in-out infinite; }
+@keyframes modal-status-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.82); } }
+@media (prefers-reduced-motion: reduce) { .modal-status-dot { animation: none; } }
 .modal-progress { height: 8px; margin-top: 18px; overflow: hidden; background: var(--blue-100); border-radius: 999px; }
 .modal-progress span { display: block; width: 0; height: 100%; background: var(--blue-600); border-radius: inherit; transition: width .2s ease; }
 .modal-progress span.is-indeterminate { animation: update-progress-sweep 1.3s ease-in-out infinite alternate; }

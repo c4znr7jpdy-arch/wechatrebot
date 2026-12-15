@@ -11,8 +11,11 @@
       binding: null, bindingPromise: null, bindingError: "", bindingEpoch: 0,
       trial: null, trialAccount: null, trialLoading: false, trialPromise: null, trialEpoch: 0, trialError: ""};
     const contactRefreshMs = 60000;
+    const loginPollIntervalMs = 800;
     const trialWarningSeconds = 30 * 60;
     let warnedTrial = "";
+    let activeLoginCheck = null;
+    let activeLoginDifferentFrom = "";
     const monotonicNow = () => typeof performance !== "undefined" && typeof performance.now === "function"
       ? performance.now() : Date.now();
     const pausedStates = new Set(["expired", "subscription_expired", "revoked", "license_revoked", "license_unavailable",
@@ -681,7 +684,7 @@
       const environment = runtime?.environment;
       const problem = environment?.ready === false ? environment
         : runtime?.state === "ERROR" ? runtime.error : null;
-      if (!problem) return;
+      if (!problem) return runtime;
       await navigate("home");
       await refreshRuntime();
       const message = [problem.title, problem.message, ...(problem.solutions || [])].filter(Boolean).join(" ");
@@ -690,36 +693,164 @@
       throw error;
     }
 
+    function verifiedLoggedInAccount(snapshot = state.snapshot, runtimeStatus = state.runtime) {
+      const account = accountId(snapshot?.current_account);
+      if (!account) return "";
+      const runtime = runtimeStatus?.runtime;
+      if (runtime) {
+        if (runtime.account_status_available === false || runtime.wechat_logged_in === false) return "";
+        if (runtime.connection_ready && runtime.hook_ready !== false
+          && Object.hasOwn(runtime, "wechat_identity") && !accountId(runtime.wechat_identity)) return "";
+      }
+      return account;
+    }
+
+    function loginDetectStatusText({differentFrom = "", runtimeStatus = state.runtime, current = ""} = {}) {
+      const runtime = runtimeStatus?.runtime;
+      const windowReady = runtimeStatus?.state === "WAITING_WECHAT"
+        || Boolean(runtime && runtime.account_status_available !== false
+          && runtime.connection_ready && runtime.hook_ready !== false && !runtime.wechat_identity);
+      if (differentFrom) {
+        if (current && current === differentFrom) {
+          return "当前仍是原绑定微信，正在检测新微信账号是否登录…";
+        }
+        return windowReady
+          ? "已检测到微信窗口，正在检测新微信账号是否登录…"
+          : "正在检测新微信账号是否登录…";
+      }
+      return windowReady
+        ? "已检测到微信窗口，正在检测微信是否登录…"
+        : "正在检测微信是否登录…";
+    }
+
     async function connectAccount({differentFrom = "", forStart = false} = {}) {
       await readForAction();
-      if (!differentFrom && accountId(state.snapshot.current_account)) return accountId(state.snapshot.current_account);
-      const requestedConnection = !accountId(state.snapshot.current_account);
-      let confirmedAccount = "";
+      const initialAccount = accountId(state.snapshot.current_account);
+      if (!differentFrom && initialAccount) return initialAccount;
+      const requestedConnection = !initialAccount;
+      let latestRuntime = state.runtime;
       if (requestedConnection) {
         await checkConnectionRuntime(true);
         const response = await api("connect_license_wechat");
         if (response?.accepted === false) throw new Error(response.message || "微信连接尚未开始，请稍后重试。");
         await refreshRuntime();
-        await checkConnectionRuntime();
-        await readForAction();
+        latestRuntime = await checkConnectionRuntime();
+        const snapshot = await readForAction();
+        const immediate = verifiedLoggedInAccount(snapshot, latestRuntime);
+        if (!differentFrom && immediate) return immediate;
       }
       if (differentFrom || requestedConnection) {
-        const confirmed = await confirmAction({title: differentFrom ? "请切换微信账号" : "请登录微信",
-          message: differentFrom ? "请在微信窗口切换并登录新的微信账号，再继续读取。取消不会更改绑定或扣除换绑次数。"
-            : forStart ? "请在微信窗口完成登录，再点击“已登录，继续”。本次启动会继续加载机器人功能，无需再次点击启动；取消则结束本次启动。"
-              : "微信连接请求已提交。请等待微信窗口打开，完成登录后再继续读取实际账号；取消不会绑定账号或启动机器人。",
-          confirmText: differentFrom ? "已切换，继续" : "已登录，继续", cancelText: forStart ? "取消本次启动" : "取消",
-          pendingText: "正在读取账号…", intent: "primary", dismissible: false, onConfirm: async () => {
-            await checkConnectionRuntime();
-            await readForAction();
-            const account = accountId(state.snapshot.current_account);
-            if (!account) throw new Error("尚未读取到登录的微信账号，请完成登录后重试。");
-            if (account === differentFrom) throw new Error("仍是原绑定微信，请切换到新的微信账号后重试。");
-            confirmedAccount = account;
-          }});
-        if (!confirmed) return "";
+        let confirmedAccount = "";
+        const detected = await confirmAction({
+          title: differentFrom ? "请切换微信账号" : "请登录微信",
+          message: differentFrom
+            ? "请在微信窗口切换并登录新的微信账号。检测到新账号登录后将自动关闭弹窗并继续换绑，无需手动点击；取消不会更改绑定或扣除换绑次数。"
+            : forStart
+              ? "请在微信窗口完成登录。检测到已登录后将自动关闭弹窗并继续启动机器人，无需手动点击；取消则结束本次启动。"
+              : "微信连接请求已提交。请等待微信窗口打开并完成登录，检测到已登录后将自动关闭弹窗并继续读取实际账号；取消不会绑定账号或启动机器人。",
+          cancelText: forStart ? "取消本次启动" : "取消",
+          statusText: loginDetectStatusText({
+            differentFrom,
+            runtimeStatus: latestRuntime,
+            current: accountId(state.snapshot.current_account),
+          }),
+          indeterminate: true,
+          hideConfirm: true,
+          dismissible: false,
+          onOpen: (dialog) => {
+            let pollTimer = 0;
+            let checking = false;
+            let recheckRequested = false;
+
+            const schedule = () => {
+              if (dialog.isClosed()) return;
+              window.clearTimeout(pollTimer);
+              pollTimer = window.setTimeout(() => { void probe(); }, loginPollIntervalMs);
+            };
+
+            const triggerProbe = () => {
+              if (dialog.isClosed()) return;
+              if (checking) {
+                recheckRequested = true;
+                return;
+              }
+              void probe();
+            };
+
+            const probe = async () => {
+              if (dialog.isClosed() || checking) return;
+              checking = true;
+              recheckRequested = false;
+              window.clearTimeout(pollTimer);
+              pollTimer = 0;
+              try {
+                const runtimeStatus = await checkConnectionRuntime();
+                if (dialog.isClosed()) return;
+                const snapshot = await readForAction();
+                if (dialog.isClosed()) return;
+                const account = verifiedLoggedInAccount(snapshot, runtimeStatus);
+                if (account && account !== differentFrom) {
+                  confirmedAccount = account;
+                  dialog.setError("");
+                  dialog.setStatus(differentFrom ? "已检测到新微信账号登录，正在继续…" : "已检测到微信登录，正在继续…");
+                  dialog.resolve();
+                  return;
+                }
+                dialog.setError("");
+                dialog.setStatus(loginDetectStatusText({differentFrom, runtimeStatus, current: account}));
+              } catch (error) {
+                if (dialog.isClosed()) return;
+                if (error?.product) {
+                  dialog.reject(error);
+                  return;
+                }
+                dialog.setError(error?.message || "微信登录状态检测失败，正在重试…");
+              } finally {
+                checking = false;
+                if (!dialog.isClosed()) {
+                  if (recheckRequested) {
+                    recheckRequested = false;
+                    void probe();
+                  } else {
+                    schedule();
+                  }
+                }
+              }
+            };
+
+            const onFocus = () => triggerProbe();
+            const onVisibility = () => {
+              if (document.visibilityState !== "hidden") triggerProbe();
+            };
+            activeLoginCheck = triggerProbe;
+            activeLoginDifferentFrom = differentFrom;
+            if (typeof window.addEventListener === "function") {
+              window.addEventListener("focus", onFocus);
+            }
+            if (typeof document.addEventListener === "function") {
+              document.addEventListener("visibilitychange", onVisibility);
+            }
+            schedule();
+            return () => {
+              if (activeLoginCheck === triggerProbe) {
+                activeLoginCheck = null;
+                activeLoginDifferentFrom = "";
+              }
+              window.clearTimeout(pollTimer);
+              pollTimer = 0;
+              if (typeof window.removeEventListener === "function") {
+                window.removeEventListener("focus", onFocus);
+              }
+              if (typeof document.removeEventListener === "function") {
+                document.removeEventListener("visibilitychange", onVisibility);
+              }
+            };
+          },
+        });
+        if (!detected) return "";
+        return confirmedAccount;
       }
-      return confirmedAccount;
+      return "";
     }
 
     async function rebindAccount() {
@@ -826,7 +957,18 @@
         $("#licenseModelCheck").hidden = true;
         if (page === "subscription") { refreshContactIfNeeded(); await load(); await Promise.all([loadFreeTrial(), loadBindingStatus()]); }
       },
-      updateRuntime(runtime) { state.runtime = runtime; if (state.initialized) renderControls(); },
+      updateRuntime(runtime) {
+        state.runtime = runtime;
+        if (state.initialized) renderControls();
+        if (!activeLoginCheck) return;
+        const identity = runtime?.runtime?.account_status_available !== false
+          && runtime?.runtime?.wechat_logged_in !== false
+          ? accountId(runtime?.runtime?.wechat_identity) : "";
+        if (runtime?.state === "ERROR" || runtime?.environment?.ready === false
+          || (identity && identity !== activeLoginDifferentFrom)) {
+          activeLoginCheck();
+        }
+      },
       needsEntry() { return Boolean(state.snapshot?.enabled && !hasValidAuthorization()); },
       async beforeStart() {
         if (state.busy || state.preparing) return false;
