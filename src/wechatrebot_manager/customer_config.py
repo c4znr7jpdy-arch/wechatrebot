@@ -11,6 +11,7 @@ from .brand import BrandProfile
 from .feature_policy import RETIRED_PLUGIN_MODULES
 from .embedding_default import EMBEDDING_MODULE, selected_embedding_id
 from .json_io import write_json_atomic
+from .licensing.protocol import FREE_MODEL_MARKER
 from .provider import (
     provider_service_label,
     DEFAULT_PROVIDER_MODEL,
@@ -275,6 +276,7 @@ class ProviderService:
             "model": self.model,
             "configured": self.configured,
             "api_key_configured": bool(self.api_key),
+            **({"is_free": True} if self.api_key == FREE_MODEL_MARKER else {}),
             "is_default": self.is_default,
             "is_default_embedding": self.is_default_embedding,
             "is_recommended": self.is_recommended,

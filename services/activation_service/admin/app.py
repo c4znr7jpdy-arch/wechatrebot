@@ -20,6 +20,8 @@ from ..contact import CONTACT_FILENAME, clear_contact, parse_expiry
 from ..store import LicenseStore
 from .auth import AuthStore, COOKIE, PREFIX, SESSION_SECONDS
 from .code_pages import CodePages
+from .codes import metrics_html
+from .models import model_settings, update_models
 from .github import GitHubError, GitHubReleases
 from .release_cache import ReleaseReadCache
 from .release_editor import ReleaseEditor, is_pending_version
@@ -47,7 +49,7 @@ def _page(title: str, body: str, *, session: dict | None = None, message: str = 
     navigation = ""
     if session and session["authenticated"]:
         navigation = ('<nav>' + "".join(f'<a href="{PREFIX}{path}">{name}</a>' for path, name in (
-            ("", "概览"), ("contact", "联系二维码"), ("codes", "激活码"), ("releases", "发布版本")))
+            ("", "概览"), ("contact", "联系二维码"), ("codes", "激活码"), ("models", "免费模型"), ("releases", "发布版本")))
             + _form(session, "logout", '<button type="submit">退出</button>') + '</nav>')
     text = (_TEMPLATES / "layout.html").read_text("utf-8").format(
         title=escape(title), navigation=navigation, body=body,
@@ -175,9 +177,7 @@ def create_admin_app(store: LicenseStore, data_dir: Path, *, clock=time.time,
         return response
 
     async def overview(request):
-        counts = await asyncio.to_thread(store.admin_counts)
-        cards = ''.join(f'<section class="panel"><h2>{name}</h2><p class="metric">{counts[key]}</p></section>'
-                        for key, name in (("licenses", "授权数"), ("codes", "激活码数"), ("trials", "试用标识数")))
+        metrics = await asyncio.to_thread(store.admin_metrics, now=int(clock()))
         backup = "尚无备份时间记录"
         try:
             value = json.loads((data_dir / "backup-status.json").read_text("utf-8"))
@@ -185,10 +185,22 @@ def create_admin_app(store: LicenseStore, data_dir: Path, *, clock=time.time,
         except FileNotFoundError:
             pass
         release_reads.snapshot("stable")
-        body = (f'<p class="status">授权数据库连接正常</p><div class="grid">{cards}</div>'
+        body = (f'<p class="status">授权数据库连接正常</p>{metrics_html(metrics)}'
                 '<section class="panel">' + _release_status(request["admin_session"], "overview")
                 + f'</div><p>最近备份：{escape(backup)}</p></section>' + _release_script())
         return await render(request, "概览", body)
+
+    models_lock = asyncio.Lock()
+
+    async def models(request):
+        if request.method == "POST":
+            async with models_lock:
+                scope = await asyncio.to_thread(update_models, data_dir, request["admin_form"])
+                await audit("free_models_update", scope=scope)
+            message = "已关闭免费模型。" if scope == "disabled" else "已保存免费模型配置，请在客户端读取列表并测试。"
+            return await redirect(request, "models", message)
+        body = await asyncio.to_thread(model_settings, data_dir, request["admin_session"], _form, _field)
+        return await render(request, "免费模型", body)
 
     async def contact(request):
         session = request["admin_session"]
@@ -371,7 +383,8 @@ def create_admin_app(store: LicenseStore, data_dir: Path, *, clock=time.time,
     app.router.add_get("/codes/{code_id}", code_pages.code_detail)
     app.router.add_get("/licenses/{license_id}", code_pages.license_detail)
     app.router.add_get("/contact/image", contact_image)
-    for path, handler in (("login", login), ("contact", contact), ("codes", code_pages.show), ("releases", release_page)):
+    for path, handler in (("login", login), ("contact", contact), ("models", models),
+                          ("codes", code_pages.show), ("releases", release_page)):
         app.router.add_get("/" + path, handler)
         app.router.add_post("/" + path, handler)
     app.router.add_post("/logout", logout)

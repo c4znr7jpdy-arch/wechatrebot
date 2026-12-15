@@ -1,11 +1,58 @@
 """Administrator-only authorization search, encrypted notes and code history."""
 from __future__ import annotations
 
-from wechatrebot_manager.licensing.protocol import LicenseError
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from wechatrebot_manager.licensing.protocol import PLANS, LicenseError
 from .code_history import KEY_FILENAME, decrypt_note, decrypt_payload, encrypt_note, encrypt_payload, load_key
 
 
+def _day_start(now: int) -> int:
+    local = datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
+    return int(local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
+
+
 class RecordsMixin:
+    def record_fault(self, now: int, category: str) -> None:
+        day = _day_start(now)
+        with self.connection(write=True) as db:
+            db.execute("INSERT INTO service_faults VALUES(?,?,1) ON CONFLICT(day,category) "
+                       "DO UPDATE SET total=total+1", (day, category))
+            db.execute("DELETE FROM service_faults WHERE day<?", (day - 30 * 86400,))
+
+    def admin_metrics(self, *, now: int) -> dict:
+        from .rebinding import PURCHASES
+
+        today = _day_start(now)
+        with self.connection() as db:
+            db.execute("BEGIN")
+            result = dict(db.execute("""
+                WITH trial_ids AS (SELECT DISTINCT license_id FROM trials),
+                     purchases AS (SELECT license_id,COUNT(*) AS orders FROM (
+                """ + PURCHASES + """
+                     ) GROUP BY license_id)
+                SELECT COUNT(*) AS licenses,(SELECT COUNT(*) FROM codes) AS codes,
+                       COUNT(t.license_id) AS trials,
+                       COUNT(*) FILTER (WHERE t.license_id IS NOT NULL AND l.created_at>=?) AS today,
+                       COUNT(*) FILTER (WHERE t.license_id IS NOT NULL AND p.orders>0) AS converted,
+                       COUNT(p.license_id) AS buyers,
+                       COUNT(*) FILTER (WHERE p.orders>=2) AS renewals,
+                       COUNT(*) FILTER (WHERE l.status='active' AND l.valid_until>? AND l.plan='month') AS monthly,
+                       COUNT(*) FILTER (WHERE l.status='active' AND l.valid_until>? AND l.plan='year') AS yearly,
+                       COUNT(*) FILTER (WHERE l.status='active' AND l.plan<>'trial' AND l.valid_until>?
+                                       AND l.valid_until<=?) AS expiring
+                FROM licenses l LEFT JOIN trial_ids t ON l.id=t.license_id LEFT JOIN purchases p ON l.id=p.license_id
+            """, (today, now, now, now, now + 7 * 86400)).fetchone())
+            result["gross_fen"] = sum(PLANS[row["plan"]]["price_fen"] * row["quantity"] for row in db.execute(
+                "SELECT plan,COUNT(*) AS quantity FROM codes WHERE redeemed_at IS NOT NULL "
+                "AND mode IN ('new','renewal','duration') AND plan IN ('month','year') GROUP BY plan"))
+            result["faults"] = dict(db.execute("SELECT category,total FROM service_faults WHERE day=?", (today,)))
+            result["upcoming"] = [dict(row) for row in db.execute(
+                "SELECT id,account,plan,valid_until FROM licenses WHERE status='active' AND plan<>'trial' "
+                "AND valid_until>? AND valid_until<=? ORDER BY valid_until,id LIMIT 20", (now, now + 7 * 86400))]
+            return result
+
     def inspect(self, *, license_id: str = "", owner_ref: str = "") -> dict:
         from .store import _LICENSE_QUOTA_SELECT, _owner
         with self.connection() as db:
@@ -31,11 +78,6 @@ class RecordsMixin:
                 "FROM codes WHERE owner_hash=? ORDER BY issued_at DESC", (owner_hash,),
             )]
             return {"licenses": licenses, "codes": codes}
-
-    def admin_counts(self) -> dict[str, int]:
-        with self.connection() as db:
-            return {name: db.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0]
-                    for name in ("licenses", "codes", "trials")}
 
     def _history_key(self, db, *, create: bool = False) -> bytes:
         existing = db.execute("SELECT id,encrypted_payload FROM codes WHERE encrypted_payload<>'' LIMIT 1").fetchone()
@@ -198,7 +240,17 @@ class RecordsMixin:
             row = db.execute(_LICENSE_QUOTA_SELECT + " WHERE l.id=?", (_text(license_id),)).fetchone()
             if row is None:
                 raise LicenseError("license_unavailable", "找不到该授权，请核对客户信息。")
-            return self._admin_license_item(db, row, now)
+            result = self._admin_license_item(db, row, now)
+            result["events"] = [dict(item) for item in db.execute("""
+                SELECT redeemed_at AS at,mode AS event,plan,rebind_credits AS amount,'' AS reason FROM codes
+                WHERE redeemed_license=? AND redeemed_at IS NOT NULL
+                UNION ALL SELECT happened_at,'rebind','',1,'' FROM rebindings WHERE license_id=?
+                UNION ALL SELECT happened_at,'credit_' || kind,'',amount,reason FROM service_credits WHERE license_id=?
+                UNION ALL SELECT happened_at,event,'',0,'' FROM audit
+                    WHERE object_id=? AND event IN ('claim_trial','recover_trial','revoke_license','bind','replace_license')
+                ORDER BY at DESC LIMIT 50
+            """, (license_id,) * 4)]
+            return result
 
     def admin_update_note(self, *, now: int, note: str, code_id: str = "", license_id: str = "") -> None:
         from .store import _text

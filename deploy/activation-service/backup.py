@@ -27,7 +27,7 @@ CONTACT = "wechat-contact.json"
 MANIFEST = "manifest.json"
 FORMAT = "wechatrebot-activation-backup-v1"
 _NAME = re.compile(r"backup-(\d{8}T\d{12}Z)-[0-9a-f]{12}")
-ADMIN_FILES = {"admin-auth.json", "admin-github.json"}
+ADMIN_FILES = {"admin-auth.json", "admin-github.json", "free-models.json"}
 _CONTENT = {DATABASE, PRIVATE_KEY, HISTORY_KEY, CONTACT, *ADMIN_FILES}
 _STAGING_FILES = _CONTENT | {MANIFEST, *(DATABASE + suffix for suffix in ("-journal", "-wal", "-shm"))}
 

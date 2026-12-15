@@ -201,9 +201,16 @@
               </div>
             </dl>
             <p class="subscription-pause-note" id="licensePausedInfo" hidden>机器人未运行。微信和本机数据保留，处理授权问题后可手动启动；未运行期间的任务不会补发。</p>
+            <div class="button-row">
+              <button class="button secondary small" id="licenseCheckModel" type="button">检查模型配置</button>
+              <button class="button ghost small" id="licenseModels" type="button">配置模型</button>
+            </div>
+            <p id="licenseModelCheck" class="subtle" role="status" hidden></p>
             <details class="subscription-support">
               <summary>授权信息</summary>
-              <p>续费可直接兑换新的月卡或年卡码；增加微信换绑次数可兑换次数码。换电脑时提供新电脑的设备编号，领取换机码。</p>
+              <p>月卡和年卡每次兑换分别增加 1 次和 10 次换电脑及微信换绑机会，余额独立累计。原设备编号未变可补领原授权。重装后编号变化或换电脑，请在新安装上复制资料并联系管理员。</p>
+              <p id="licenseMigrationQuota"></p>
+              <button class="button secondary small" type="button" id="licenseCopyMigration" disabled>复制换机资料</button>
               <div><span>绑定微信</span><code id="licenseAccount">尚未绑定</code></div>
               <div><span>授权编号</span><code id="licenseIdText">尚未激活</code><button class="button ghost small" id="licenseCopyId" type="button" disabled>复制授权编号</button></div>
               <div><span>本机设备编号</span><code id="licenseDeviceText">尚未生成</code><div class="button-row"><button class="button ghost small" id="licensePrepareDevice" type="button" disabled hidden>获取本机设备编号</button><button class="button ghost small" id="licenseCopyDevice" type="button" disabled>复制设备编号</button></div></div>
@@ -213,7 +220,7 @@
           <details id="licenseOptions" open>
           <summary id="licenseOptionsTitle">激活授权</summary>
           <section class="subscription-plans-section" aria-labelledby="subscriptionPlansTitle">
-            <div class="section-heading"><h2 id="subscriptionPlansTitle">选择套餐</h2><p>免费试用可直接激活；月付、年付请入群联系管理员。模型费用自理。</p></div>
+            <div class="section-heading"><h2 id="subscriptionPlansTitle">选择套餐</h2><p>试用和付费期间均可在模型服务中选用免费模型。自配模型费用自理，购买月卡或年卡请入群联系管理员。</p></div>
             <div class="subscription-plans" id="licensePlans"><p class="subtle">正在读取套餐…</p></div>
           </section>
 
@@ -417,7 +424,7 @@
               <section class="provider-overview-card panel" id="providerOverview" aria-labelledby="providerOverviewTitle">
                 <div class="provider-overview-heading">
                   <div><h2 id="providerOverviewTitle" tabindex="-1">模型服务</h2></div>
-                  <span class="status-badge" id="providerStatus">正在读取</span>
+                  <div class="button-row"><span class="status-badge" id="providerStatus">正在读取</span><button type="button" class="button secondary small" id="addFreeModel" data-action-bound disabled>添加免费模型</button></div>
                 </div>
                 <div class="provider-service-list" id="providerServiceList" aria-live="polite"><div class="loading-row">正在读取模型服务…</div></div>
               </section>

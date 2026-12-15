@@ -204,6 +204,42 @@ window.createModelServices = function (helpers) {
     if (await refreshProviderServices()) toast("模型列表已重新读取。");
   }
 
+  async function addFreeModel() {
+    const button = $("#addFreeModel");
+    if (button.disabled || providerMutationBusy || providerSaveBusy || providerReadBusy) return;
+    button.disabled = true;
+    button.textContent = "读取免费模型…";
+    const generation = providerEditorGeneration;
+    try {
+      const {items} = await api("get_free_models");
+      if (generation !== providerEditorGeneration || button.closest("[hidden]")) return;
+      const installed = new Set(visibleProviderServices().filter(item => item.is_free).map(item => item.model));
+      const options = items.filter(name => !installed.has(name)).map(name => ({value: name, label: name}));
+      if (!options.length) {
+        toast(items.length ? "可用的免费模型均已添加，可在列表中切换使用。" : "暂无免费模型，请稍后重试或添加自备模型。");
+        return;
+      }
+      button.textContent = "添加免费模型";
+      await confirmAction({
+        title: "添加免费模型", intent: "primary", confirmText: "确认添加",
+        message: "试用和付费期间均可免费使用，无需填写密钥。使用时，消息、上下文和相关工具结果会经运营方的 Sub2API 转交模型服务商。已有回复模型保持不变，首个聊天模型将用于回复。",
+        field: {type: "select", label: "免费聊天模型", options},
+        onConfirm: async (model) => {
+          if (providerMutationBusy || providerSaveBusy) throw new Error("模型正在保存，请稍后重试。");
+          beginProviderMutation();
+          try {
+            await api("add_free_model", model);
+            await refreshProviderServices("免费模型已添加");
+          } finally { finishProviderMutation(); }
+        },
+      });
+    } catch (error) { reportError(error); }
+    finally {
+      button.disabled = false;
+      button.textContent = "添加免费模型";
+    }
+  }
+
   async function saveProvider(event) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -496,7 +532,7 @@ window.createModelServices = function (helpers) {
               <details class="provider-card-menu">
                 <summary aria-label="打开 ${escapeHtml(item.name)} 操作菜单" title="更多操作">${icon("i-more")}</summary>
                 <div class="provider-card-menu-popover" role="menu">
-                  <button type="button" role="menuitem" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑服务</button>
+                  ${item.is_free ? "" : `<button type="button" role="menuitem" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑服务</button>`}
                   <button class="danger" type="button" role="menuitem" data-action-bound disabled data-provider-delete="${escapeHtml(item.id)}">删除服务</button>
                 </div>
               </details>
@@ -504,7 +540,7 @@ window.createModelServices = function (helpers) {
           </header>
           <div class="provider-service-body">
             <div class="provider-card-tags">
-              <span class="provider-kind-tag" data-provider-kind="${escapeHtml(kind)}">${escapeHtml(providerCapabilityLabel(kind))}</span>
+              <span class="provider-kind-tag" data-provider-kind="${escapeHtml(kind)}">${item.is_free ? "免费对话" : escapeHtml(providerCapabilityLabel(kind))}</span>
               <span class="provider-card-status ${active ? "active" : item.configured ? "ready" : "incomplete"}">${statusText}</span>
               ${item.configured ? "" : '<span>缺少 API Key / Token Plan</span>'}
             </div>
@@ -514,7 +550,7 @@ window.createModelServices = function (helpers) {
             </div>` : ""}
           </div>
           <footer class="provider-service-actions">
-            <button class="provider-card-action" type="button" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑</button>
+            ${item.is_free ? "" : `<button class="provider-card-action" type="button" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑</button>`}
             <button class="provider-card-action" type="button" data-action-bound disabled data-provider-test="${escapeHtml(item.id)}">测试</button>
             ${switchAction}
             <button class="provider-card-action danger" type="button" data-action-bound disabled data-provider-delete="${escapeHtml(item.id)}">删除</button>
@@ -808,6 +844,7 @@ window.createModelServices = function (helpers) {
   }
 
   return {
+    addFreeModel,
     applyProviderPreset,
     beginNewProvider,
     bindProviderModelCombobox,

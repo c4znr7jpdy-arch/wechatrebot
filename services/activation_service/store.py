@@ -23,10 +23,10 @@ from wechatrebot_manager.licensing.protocol import (
 )
 from .code_history import encrypt_payload
 from .records import RecordsMixin
-from .rebinding import REBINDING_SCHEMA, RebindingMixin
+from .rebinding import PLAN_CREDITS as MIGRATION_CREDITS, PURCHASES, REBINDING_SCHEMA, RebindingMixin
 
 PREVIEW_SECONDS = 300
-MIGRATION_CREDITS = {"month": 1, "year": 10}
+LEGACY_TRIAL_SECONDS = 3600
 CARD_MODES = frozenset({"duration", "rebind_credit"})
 _CODE = re.compile(r"WRB[A-Z2-7]{32}")
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}")
@@ -79,6 +79,10 @@ CREATE INDEX IF NOT EXISTS nonces_expiry ON nonces(expires_at);
 CREATE TABLE IF NOT EXISTS rate_limits (
     peer_hash TEXT PRIMARY KEY, tokens REAL NOT NULL, updated_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS service_faults (
+    day INTEGER NOT NULL, category TEXT NOT NULL, total INTEGER NOT NULL,
+    PRIMARY KEY(day,category)
+);
 CREATE INDEX IF NOT EXISTS rate_limits_expiry ON rate_limits(updated_at);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, happened_at INTEGER NOT NULL,
@@ -87,18 +91,15 @@ CREATE TABLE IF NOT EXISTS audit (
 );
 """
 
-# Successful code redemptions are the sole migration-quota ledger, including
-# records issued before quota enforcement. Trial operations never enter it.
+# Successful purchases and operator credits fund migrations. Trial operations never enter it.
 # Historical overuse cannot become debt against a later purchase. Replay the
 # balance with a zero floor; for same-second records, credits precede migrations.
 _MIGRATION_LEDGER = """
 WITH migration_events AS (
-    SELECT c.id,c.redeemed_at,c.redeemed_license AS license_id,
-           CASE WHEN c.mode IN ('new','renewal','duration') THEN credits.amount ELSE -1 END AS delta
-    FROM codes c JOIN (
-""" + " UNION ALL ".join(f"SELECT '{plan}' AS plan,{amount} AS amount" for plan, amount in MIGRATION_CREDITS.items()) + """
-    ) credits ON credits.plan=c.plan
-    WHERE c.redeemed_at IS NOT NULL AND c.mode IN ('new','renewal','duration','migration')
+""" + PURCHASES + """
+    UNION ALL SELECT reference_hash,happened_at,license_id,amount FROM service_credits WHERE kind='migration'
+    UNION ALL SELECT id,redeemed_at,redeemed_license,-1 FROM codes
+        WHERE redeemed_at IS NOT NULL AND mode='migration' AND plan<>'trial'
 ), migration_balances AS (
     SELECT license_id,delta,SUM(delta) OVER (
         PARTITION BY license_id ORDER BY redeemed_at,CASE WHEN delta>0 THEN 0 ELSE 1 END,id
@@ -166,7 +167,7 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version not in {0, 1, 2, 3, 4}:
+            if version not in {0, 1, 2, 3, 4, 5}:
                 raise ValueError("Unsupported activation database schema")
             if version == 1:
                 db.execute("ALTER TABLE codes ADD COLUMN redeemed_replaces_id TEXT REFERENCES licenses(id)")
@@ -186,7 +187,9 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             ):
                 if name not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
-            db.execute("PRAGMA user_version=4")
+            if version < 5:
+                self._preserve_plan_credits(db)
+            db.execute("PRAGMA user_version=5")
             db.execute("COMMIT")
 
     @contextmanager
@@ -338,7 +341,7 @@ class LicenseStore(RecordsMixin, RebindingMixin):
                     "recoverable": status == "active", "account": account,
                     "valid_until": deadline, "remaining_seconds": max(0, deadline - now)}
 
-    def claim_trial(self, device: str, public_key: str, body: dict, now: int) -> dict:
+    def claim_trial(self, device: str, public_key: str, body: dict, now: int, *, legacy_client: bool = False) -> dict:
         account, account_hash, machine_hash = self._trial_request(body)
         with self.connection(write=True) as db:
             status, original = self._trial_context(db, device, machine_hash, account_hash, now)
@@ -347,6 +350,8 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             if status not in {"eligible", "active"}:
                 raise LicenseError("trial_used", "此设备或微信账号已使用过试用，请购买正式授权。")
             if original:
+                if legacy_client and original["valid_until"] > now + LEGACY_TRIAL_SECONDS:
+                    raise LicenseError("device_identity_required", "请更新管理器后恢复一天试用。")
                 license_id = original["id"]
                 # Reinstall recovery on the same machine/account rotates the
                 # signing identity, never the grant or its original deadline.
@@ -356,7 +361,7 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             else:
                 license_id = self._apply_grant(db, {"mode": "new", "plan": "trial",
                                                    "owner_hash": account_hash}, None,
-                                               device, public_key, now)
+                                               device, public_key, now, legacy_trial=legacy_client)
                 self._bind_account(db, device, license_id, account, account_hash, now)
             self._remember_trial(db, "machine", machine_hash, license_id)
             self._remember_trial(db, "device", device, license_id)
@@ -577,10 +582,12 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             message = "该码已兑换，将恢复原授权，不增加时长。" if redeemed else "确认后兑换激活码。"
             if replaced and not redeemed:
                 message = "确认后将停用本机原试用或已到期授权，迁入原授权，到期时间不变。"
+            credits = self.preview_credits(db, code, target, redeemed, now)
             if not redeemed and code["mode"] == "migration" and target["plan"] in MIGRATION_CREDITS:
-                remaining = self._migration_quota(db, target["id"])["migration_remaining"]
+                remaining = credits["migration_before"]
                 message += f"本次迁移成功后扣除 1 次换电脑次数，当前剩余 {remaining} 次；发码和预览不扣次数。"
             result = {
+                **credits,
                 "preview_id": preview_id, "expires_at": now + PREVIEW_SECONDS,
                 "plan": target["plan"] if redeemed else code["plan"], "mode": code["mode"],
                 "valid_until": self._projected_until(code, target, redeemed, now),
@@ -590,9 +597,7 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             if target:
                 result.update(account=target["account"], previous_valid_until=target["valid_until"])
             if code["mode"] == "rebind_credit":
-                before = self._binding_status(db, target, now)["rebind_remaining"]
-                result.update(rebind_credits=code["rebind_credits"], rebind_before=before,
-                              rebind_after=before + (0 if redeemed else code["rebind_credits"]))
+                result["rebind_credits"] = code["rebind_credits"]
                 result["message"] = ("该次数码已兑换，不重复增加次数。" if redeemed else
                     f'微信换绑次数增加 {code["rebind_credits"]} 次，套餐和到期时间不变。')
                 if target["valid_until"] <= now:
@@ -649,9 +654,9 @@ class LicenseStore(RecordsMixin, RebindingMixin):
         return machine_hash
 
     @classmethod
-    def _apply_grant(cls, db, code, target, device: str, public_key: str, now: int) -> str:
+    def _apply_grant(cls, db, code, target, device: str, public_key: str, now: int, *, legacy_trial: bool = False) -> str:
         mode = code["mode"]
-        until = cls._projected_until(code, target, False, now)
+        until = now + LEGACY_TRIAL_SECONDS if legacy_trial else cls._projected_until(code, target, False, now)
         anchor = datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai")).day
         if mode == "new":
             license_id = secrets.token_hex(16)
