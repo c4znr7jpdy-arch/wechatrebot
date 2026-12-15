@@ -631,6 +631,7 @@ class TwitterPlugin(Star):
     async def _poll_tweets(self) -> None:
         """按全局间隔执行轮询。"""
         managed_warned = False
+        nitter_warned = False
         while self._running:
             if self.data_provider == DATA_PROVIDER_MANAGED:
                 try:
@@ -659,15 +660,18 @@ class TwitterPlugin(Star):
                 await self._wait_for_next_poll()
                 continue
 
-            if not self._provider_ready:
-                if not await self.network_settings.check():
-                    await self._wait_for_next_poll()
-                    continue
-
             try:
-                await self._check_all_subscriptions()
+                if self._provider_ready or await self.network_settings.check():
+                    nitter_warned = False
+                    await self._check_all_subscriptions()
+                elif self.data_provider == DATA_PROVIDER_NITTER:
+                    # 首次关注和链接解析也需要后台检查，仅在推送受影响时告警。
+                    active = await self.subscription_service.has_active_subscriptions()
+                    if active and not nitter_warned:
+                        logger.warning(f"Nitter 暂不可用，推特推送将自动重试。{self.network_settings.error}")
+                    nitter_warned = active
             except Exception as exc:
-                logger.error(f"推文轮询出错: {exc}")
+                logger.error(f"推文轮询出错（{type(exc).__name__}）")
             finally:
                 if self.data_provider == DATA_PROVIDER_FXTWITTER:
                     self._provider_ready = bool(self.twitter_api.is_ready)

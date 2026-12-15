@@ -49,3 +49,40 @@ diff --git a/core/page_api.py b/core/page_api.py
  
          persona_payload = body.get("persona")
          if isinstance(persona_payload, dict) and str(persona_payload.get("prompt") or "").strip():
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -232,14 +232,10 @@
+         self._message_capture_diag_last[reason] = now
+ 
+         platform = "unknown"
+-        group_id = "unknown"
+-        sender_id = "unknown"
+         message_type = "unknown"
+         if event:
+             for name, getter in (
+                 ("platform", event.get_platform_name),
+-                ("group_id", event.get_group_id),
+-                ("sender_id", event.get_sender_id),
+                 ("message_type", event.get_message_type),
+             ):
+                 try:
+@@ -248,17 +244,12 @@
+                     value = "error"
+                 if name == "platform":
+                     platform = value
+-                elif name == "group_id":
+-                    group_id = value
+-                elif name == "sender_id":
+-                    sender_id = value
+                 elif name == "message_type":
+                     message_type = value
+ 
+-        preview = (message_text or "").replace("\n", " ")[:60]
+         msg = (
+             f"[消息采集] {reason} count={count}, platform={platform}, "
+-            f"type={message_type}, group={group_id}, sender={sender_id}, preview={preview!r}"
++            f"type={message_type}"
+         )
+ 
+         if level == "info" or count <= 3:
