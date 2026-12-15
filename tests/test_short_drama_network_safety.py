@@ -26,6 +26,7 @@ def _load_patched_search(tmp_path: Path):
         "astrbot-plugin-jiang_short_drama--zzzz-network-safety.patch",
         "astrbot-plugin-jiang_short_drama--zzzzzzzz-catalog-sources.patch",
         "astrbot-plugin-jiang_short_drama--zzzzzzzzz-title-search.patch",
+        "astrbot-plugin-jiang_short_drama--zzzzzzzzzz-recommend-speed.patch",
     ):
         patch = ROOT / "patches" / name
         subprocess.run(["git", "apply", "--check", str(patch)], cwd=checkout, check=True)
