@@ -1,6 +1,6 @@
 name: jiang_instant_memo
 display_name: 速记备忘
-desc: 用自然语言记事、按会话检索和设置提醒，个人提醒仅发送到核实过的本人私聊。
+desc: 用自然语言记事、按会话检索和设置提醒，核实本人身份后私聊发送个人提醒。
 version: v1.0.0
 author: WeChat ReBot
 support_platforms:

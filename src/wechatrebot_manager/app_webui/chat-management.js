@@ -1,10 +1,10 @@
 /* Chat management controller; the shell supplies shared services explicitly. */
 window.createChatManagement = function (helpers) {
   "use strict";
-  document.addEventListener("click", (event) => {
-    const action = event.target.closest?.("[data-grant-links]");
-    if (!action) return;
-    const form = action.closest("form");
+  window.document?.addEventListener("click", (event) => {
+    const action = event.target?.closest?.("[data-grant-links]");
+    const form = action?.closest("form");
+    if (!form) return;
     for (const input of form.querySelectorAll('input[name="allowed_features"]')) {
       if (["astrbot_plugin_parser","astrbot_plugin_twitter","jiang_bili"].includes(input.value) && !input.disabled && !input.checked) {
         input.checked = true;
