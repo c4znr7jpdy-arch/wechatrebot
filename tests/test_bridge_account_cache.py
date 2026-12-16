@@ -680,3 +680,32 @@ def test_queued_message_is_retired_when_automation_restarts(inbound, guard, brid
         await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_hot_room_keeps_room_for_unrelated_message(inbound):
+    async def run():
+        app, enqueue = inbound
+        delivered = []
+        released, seen = asyncio.Event(), asyncio.Event()
+        async def deliver(event):
+            if event.content == "slow":
+                await released.wait()
+            delivered.append(event.content)
+            if event.content == "independent":
+                seen.set()
+        app._deliver_message = deliver
+        enqueue(GROUP, 'slow', message_type=43)
+        for i in range(20):
+            enqueue(GROUP, f'text-{i}')
+        enqueue("other@chatroom", "independent")
+        task = asyncio.create_task(app._consume_events())
+        try:
+            await asyncio.wait_for(seen.wait(), 3)
+            assert delivered == ["independent"]
+            released.set()
+            await asyncio.wait_for(app.event_queue.join(), 3)
+            assert delivered[1:] == ["slow", *(f'text-{i}' for i in range(20))]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    asyncio.run(run())
