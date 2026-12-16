@@ -5,6 +5,7 @@ Twitter API 交互模块
 
 import asyncio
 import base64
+import uuid
 import importlib.util
 import json
 import re
@@ -242,18 +243,23 @@ class TwitterAPI:
         items: list[dict[str, str]],
         *,
         max_per_user: int = 5,
+        lookup: bool = False,
     ) -> dict[str, Any]:
         """批量同步活跃推主并获取增量完整推文。"""
         if not items:
             return {"results": {}, "recommended_poll_seconds": self.managed_recommended_poll_seconds}
         combined_results: dict[str, dict[str, Any]] = {}
         recommended = self.managed_recommended_poll_seconds
+        cycle = uuid.uuid4().hex
+        parts = (len(items) + MANAGED_SYNC_BATCH_SIZE - 1) // MANAGED_SYNC_BATCH_SIZE
         for offset in range(0, len(items), MANAGED_SYNC_BATCH_SIZE):
             batch = items[offset : offset + MANAGED_SYNC_BATCH_SIZE]
             data = await self._request_managed_json(
                 "POST",
                 "/v1/twitter/sync",
-                payload={"items": batch, "max_per_user": max(1, min(int(max_per_user), 20))},
+                payload={"items": batch, "max_per_user": max(1, min(int(max_per_user), 20)),
+                         "cycle": cycle, "part": offset // MANAGED_SYNC_BATCH_SIZE,
+                         "parts": parts, "lookup": lookup},
                 authenticated=True,
                 timeout=25.0,
             )
@@ -346,7 +352,7 @@ class TwitterAPI:
                 }]
         data = await self.sync_managed_timelines(
             [{"username": username, "since_id": since_id}],
-            max_per_user=limit if limit > 0 else 5,
+            max_per_user=limit if limit > 0 else 5, lookup=True,
         )
         entry = (data.get("results") or {}).get(username) or {}
         items: list[dict] = []

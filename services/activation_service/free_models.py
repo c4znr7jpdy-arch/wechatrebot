@@ -82,6 +82,9 @@ class FreeModelGateway:
     def __init__(self, store: LicenseStore, path: Path | None, clock):
         self.store, self.path, self.clock = store, path, clock
         self._catalog_lock = asyncio.Lock()
+        self._catalog_tasks: dict[str, asyncio.Task] = {}
+        self._retry_after = 0.0
+        self._failed_key = ""
         self._cached_key = ""
         self._expires_at = 0.0
         self._items: tuple[str, ...] = ()
@@ -94,12 +97,35 @@ class FreeModelGateway:
             timeout=aiohttp.ClientTimeout(total=150, sock_connect=8, sock_read=90),
             cookie_jar=aiohttp.DummyCookieJar(),
         ) as self.session:
-            yield
+            try:
+                yield
+            finally:
+                pending = list(self._catalog_tasks.values())
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
 
     async def _models(self, config: ModelConfig) -> tuple[str, ...]:
         if config.models is not None:
             return config.models
         digest = hashlib.sha256(config.key.encode()).hexdigest()
+        if self._cached_key == digest and time.monotonic() < self._expires_at:
+            return self._items
+        task = self._catalog_tasks.get(digest)
+        if task is None or task.done():
+            task = asyncio.create_task(self._refresh_models(config, digest))
+            self._catalog_tasks[digest] = task
+            def done(result):
+                if self._catalog_tasks.get(digest) is result:
+                    self._catalog_tasks.pop(digest, None)
+                if not result.cancelled():
+                    result.exception()
+            task.add_done_callback(done)
+        return await asyncio.shield(task)
+
+    async def _refresh_models(self, config: ModelConfig, digest: str) -> tuple[str, ...]:
+        if digest == self._failed_key and self._retry_after > time.monotonic():
+            await asyncio.sleep(max(0, self._retry_after - time.monotonic()))
         async with self._catalog_lock:
             if self._cached_key == digest and time.monotonic() < self._expires_at:
                 return self._items
@@ -119,6 +145,7 @@ class FreeModelGateway:
                 if len(items) > 1000:
                     raise ValueError()
             except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
+                self._failed_key, self._retry_after = digest, time.monotonic() + 1
                 raise LicenseError("models_unavailable", "暂时无法读取免费模型。") from None
             self._cached_key, self._items, self._expires_at = digest, items, time.monotonic() + 120
             return items
