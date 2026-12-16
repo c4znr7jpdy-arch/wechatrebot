@@ -102,3 +102,18 @@ def test_model_cannot_introduce_unverified_claims():
                                   {"fallback":"未找到","strict": True},
                                   AsyncMock(return_value="承诺退款 999 元")))
     assert "999" not in result
+
+
+@pytest.mark.parametrize("question,facts", [
+    ("月度套餐价格是多少", ["问：年度套餐价格是多少\n答：300 元"]),
+    ("蓝色款多少钱", ["红色款价格是 25 元"]),
+    ("套餐价格是多少", ["问：套餐价格是多少\n答：套餐价格是 20 元", "套餐价格是 30 元。"]),
+    ("A10售价", ["问：A100售价\n答：900 元"]),
+    ("保修多久", ["保修时请提供凭证。"]),
+    ("支持退货吗", ["支持退货。", "不支持退货。"]),
+])
+def test_service_never_returns_a_different_products_terms(question, facts):
+    model = AsyncMock(return_value=facts[0])
+    answer = asyncio.run(grounded(question, [{"content": f} for f in facts],
+                                  {"fallback":"请核实"}, model))
+    assert answer == "请核实"

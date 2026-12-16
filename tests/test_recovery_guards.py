@@ -76,3 +76,40 @@ def test_same_account_restore_only(tmp_path):
         service.restore_backup(archive)
     owner[0]="wxid_a"
     assert service.restore_backup(archive)["restored_file_count"] > 0
+
+
+def test_stopped_backup_identity_only_comes_from_fresh_pre_stop_probe():
+    from types import SimpleNamespace
+    from wechatrebot_manager.app_shell import ApplicationApi
+
+    app = ApplicationApi.__new__(ApplicationApi)
+    login = SimpleNamespace(wechat_logged_in=True, wechat_identity="A",
+                            account_status_available=True, account_session="s1")
+    app._lifecycle = SimpleNamespace(fresh_runtime_snapshot=lambda: login)
+    active = [True]
+    app._runtime_active = lambda: active[0]
+    authorized = ["A"]
+    app._license_client = lambda: SimpleNamespace(snapshot=lambda account:
+        {"authorized": authorized[0] == account, "account": authorized[0]})
+    app._prepare_maintenance_identity("request_stop")
+    active[0] = False
+    assert app._verified_maintenance_account() == "A"
+    authorized[0] = "B"
+    assert not app._verified_maintenance_account()
+    app._prepare_maintenance_identity("start")
+    authorized[0] = "A"
+    assert not app._verified_maintenance_account()
+    active[0] = True
+    app._maintenance_account = "A"
+    login.wechat_identity = "B"
+    assert not app._verified_maintenance_account()
+    login.account_status_available = False
+    app._prepare_maintenance_identity("force_stop")
+    active[0] = False
+    assert not app._verified_maintenance_account()
+    active[0] = True
+    login.account_status_available = True
+    login.wechat_logged_in = False
+    app._prepare_maintenance_identity("request_stop")
+    active[0] = False
+    assert not app._verified_maintenance_account()

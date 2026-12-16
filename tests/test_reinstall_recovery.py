@@ -110,3 +110,44 @@ def test_same_journal_restored_and_then_diverged(tmp_path):
     assert s.sync(strict=True) == 3
     assert len(s.messages("client",account_id="wxid_a")) == 7
     assert not s.sync(strict=True)
+
+
+def test_backfill_and_original_image_verify_each_row_even_if_last_three_match(tmp_path, monkeypatch):
+    s = service(tmp_path)
+    p = s.bridge_source
+    write_rows(p, "", "unowned", 5, key="8"*32)
+    monkeypatch.setattr("wechatrebot_manager.chat_history._media_previews", lambda raw: ["tiny"])
+    s.sync(strict=True)
+    with s._connect() as db:
+        db.execute("UPDATE import_sources SET account_backfill_complete=0, account_backfill_cursor=0")
+    with closing(sqlite3.connect(p)) as db, db:
+        db.execute("UPDATE messages SET account_id='wxid_a'")
+        db.execute("UPDATE messages SET content='unrelated' WHERE id=1")
+    rows = s.messages("client", account_id="wxid_a")
+    assert {r["content"] for r in rows} == {f"unowned-{i}" for i in range(1, 5)}
+    visible = next(row for row in rows if row["content"] == "unowned-1")
+    assert s.image_source_id("client", visible["id"], 0, account_id="wxid_a") == 2
+    with closing(sqlite3.connect(p)) as db, db:
+        db.execute("UPDATE messages SET content='replaced' WHERE id=2")
+    with pytest.raises(ValueError):
+        s.image_source_id("client", visible["id"], 0, account_id="wxid_a")
+
+
+def test_old_unverified_path_is_not_migrated_by_matching_tail_only(tmp_path):
+    s = service(tmp_path)
+    p = s.bridge_source
+    write_rows(p, "", "legacy", 6)
+    s.sync(strict=True)
+    with s._connect() as db:
+        previous = str(p.resolve()).casefold()
+        db.execute("UPDATE messages SET source_key=?", (previous,))
+        db.execute("UPDATE import_sources SET source_key=?,account_backfill_complete=0", (previous,))
+    p.rename(p.with_suffix(".saved"))
+    write_rows(p, "wxid_b", "legacy", 6, key="9"*32)
+    with closing(sqlite3.connect(p)) as db, db:
+        db.execute("UPDATE messages SET content='new account message' WHERE id=1")
+    results = {row["content"] for row in s.messages("client", account_id="wxid_b")}
+    assert "legacy-0" not in results
+    assert "new account message" in results
+    with s._connect() as db:
+        assert db.execute("SELECT count(*) FROM messages WHERE account_id=''").fetchone()[0] == 6

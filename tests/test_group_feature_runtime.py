@@ -228,3 +228,34 @@ def test_permission_storage_failure_is_denied(permission_runtime, monkeypatch):
     monkeypatch.setattr(sys.modules["astrbot.core.star.session_plugin_manager"].SessionPluginManager,
                         "is_plugin_enabled_for_session", failed)
     assert not asyncio.run(plugin_allowed(context, event, "voice"))
+
+
+def test_exact_service_mode_stops_interference_and_grant_loss(permission_runtime, monkeypatch):
+    from unittest.mock import AsyncMock
+    root, disabled, stars, event, config, platform, context = permission_runtime
+    modules = ["jiang_knowledge_base", "astrbot_plugin_angel_heart", "astrbot_plugin_proactive_chat",
+               "astrbot_plugin_self_learning", "meme_manager", "jiang_repeater"]
+    stars[:] = [SimpleNamespace(root_dir_name=m, name="friendly_" + m, activated=True,
+                               reserved=False) for m in modules]
+    _private_policy(root, allowed_features=modules)
+    expected = ("wxid_bot", "wechat:FriendMessage:friend")
+    def resolve(account, origin):
+        return {"mode": "service", "fallback": "请核实"} if (account, origin) == expected else {"mode": "chat"}
+    monkeypatch.setitem(sys.modules, "astrbot.core.jiang.service",
+                        SimpleNamespace(account_mode=resolve, service_question=lambda *a: True))
+    event.stop_event = lambda: None
+    event.message_str = "价格？"
+    event.is_at_or_wake_command = True
+    event.send = AsyncMock()
+    event.plain_result = lambda text: text
+    assert asyncio.run(event_plugins(event, ["*"], stars)) == ["friendly_jiang_knowledge_base", "jiang_knowledge_base"]
+    assert not asyncio.run(plugin_allowed(context, event, "jiang_repeater"))
+    disabled.add("friendly_jiang_knowledge_base")
+    assert asyncio.run(event_plugins(event, ["*"], stars, dispatch=True)) is None
+    event.send.assert_awaited_once_with("请核实")
+    _private_policy(root, bot_enabled=False)
+    assert asyncio.run(event_plugins(event, ["*"], stars, dispatch=True)) is None
+    event.send.assert_awaited_once()
+    _private_policy(root, allowed_features=modules)
+    event.unified_msg_origin = "wechat:FriendMessage:other"
+    assert "jiang_repeater" in asyncio.run(event_plugins(event, ["*"], stars))
