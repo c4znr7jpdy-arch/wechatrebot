@@ -469,6 +469,11 @@ def test_ab_update_prepare_incremental_reuse_and_apply_flow(monkeypatch, tmp_pat
         lambda argv, **kw: launches.append((list(argv), dict(kw["env"]))) or SimpleNamespace(poll=lambda: None),
     )
     applied_35 = apply_ab_update(prep_35, root, current_version="1.0.34", parent_pid=4321, launch=True)
+    # Shared defaults are committed only after the new shell reports a
+    # successful startup. A failed first start must leave the old slot intact.
+    from wechatrebot_manager.version_slots import confirm_slot_startup
+    assert not (root / "app/astrbot/data/config/plugin_new_config.json").exists()
+    assert confirm_slot_startup(root, applied_35.update_id)
     assert (root / "app/astrbot/data/config/plugin_new_config.json").read_bytes() == b'{"new_template":1}'
     assert user_cfg.read_text(encoding="utf-8") == '{"customer_customized":true}'
     assert len(launches) == 1
