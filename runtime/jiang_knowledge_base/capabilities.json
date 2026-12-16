@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "capabilities": [{
+    "id": "customer_knowledge",
+    "description": "本地知识库按当前微信和会话精确绑定。可在功能中心导入文档、问答或测试检索，在机器人配置设置聊天或客服模式。客服资料不足时只使用预设兜底话术。",
+    "effect": "read",
+    "examples": []
+  }]
+}

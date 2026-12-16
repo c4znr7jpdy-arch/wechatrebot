@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -150,6 +151,58 @@ def backup_source_files(install_root: str | Path) -> tuple[tuple[Path, Path], ..
     return tuple(files)
 
 
+_PARTITIONS = {"jiang_knowledge_base", "jiang_instant_memo", "jiang_delivery",
+               "jiang_bili", "astrbot_plugin_twitter"}
+_POLICY_FILES = {"data/manager/group-policies.json", "data/manager/private-chat-policies.json"}
+
+
+def _belongs(relative: Path, owner: str) -> bool:
+    parts = tuple(p.casefold() for p in relative.parts)
+    if len(parts) > 4 and parts[:4] == ("app", "astrbot", "data", "plugin_data") and parts[4] in _PARTITIONS:
+        return (len(parts) > 7 and parts[5] == "accounts" and parts[6] == owner
+                and bool(owner) and not parts[-1].endswith(".tmp"))
+    return True
+
+
+def _partition_policy(source: Path, account_id: str, existing: Path | None = None) -> str:
+    try:
+        data = json.loads(source.read_text("utf-8-sig"))
+        accounts = data["accounts"]
+        if not isinstance(accounts, dict) or data.get("schema_version") != 1:
+            raise ValueError
+        merged = {}
+        if existing and existing.is_file():
+            merged = json.loads(existing.read_text("utf-8-sig"))["accounts"]
+            if not isinstance(merged, dict):
+                raise ValueError
+        merged.pop(account_id, None)
+        if account_id in accounts:
+            merged[account_id] = accounts[account_id]
+        return json.dumps({**data, "accounts": merged}, ensure_ascii=False)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        raise BackupError("无法确认聊天策略的账号归属，已停止操作。") from exc
+
+
+def _suspend_restored_jobs(staged: Path, relative: Path, account_id: str):
+    key = relative.as_posix().casefold()
+    if "/plugin_data/jiang_instant_memo/accounts/" in key and key.endswith("/memo.db"):
+        with closing(sqlite3.connect(staged)) as db, db:
+            for table in ("notes", "tasks", "receipts", "settings"):
+                if db.execute(f"SELECT 1 FROM {table} WHERE account IS NOT ? LIMIT 1", (account_id,)).fetchone():
+                    raise BackupError("备忘数据包含其他微信账号，不能恢复。")
+            db.execute("""UPDATE tasks SET state='paused',version=version+1,reason='从备份恢复，请核实后启用'
+                          WHERE state='active'""")
+    if "/plugin_data/jiang_bili/accounts/" in key and key.endswith("/subscriptions.db"):
+        with closing(sqlite3.connect(staged)) as db, db:
+            db.execute("UPDATE subscriptions SET paused=1")
+    if "/plugin_data/astrbot_plugin_twitter/accounts/" in key and key.endswith("/twitter_subs.json"):
+        subs = json.loads(staged.read_text("utf-8"))
+        for author in subs.values():
+            for item in author["subscribers"].values():
+                item["status"] = False
+        staged.write_text(json.dumps(subs, ensure_ascii=False), encoding="utf8")
+
+
 def create_customer_backup(
     install_root: str | Path,
     destination: str | Path,
@@ -181,6 +234,13 @@ def create_customer_backup(
         snapshotted_dbs: set[str] = set()
         prepared_sources: list[tuple[Path, Path, Path]] = []
         for source, relative in sources:
+            if not _belongs(relative, account_fingerprint(account_id)):
+                continue
+            if account_id and relative.as_posix().casefold() in _POLICY_FILES:
+                part = sqlite_snapshot_dir / relative.name
+                part.write_text(_partition_policy(source, account_id), encoding="utf-8")
+                prepared_sources.append((part, source, relative))
+                continue
             snap = _snapshot_sqlite_file(source, sqlite_snapshot_dir)
             if snap is not None:
                 snapshotted_dbs.add(relative.as_posix().casefold())
@@ -340,7 +400,7 @@ def _validated_restore_entries(
         if info is None or info.file_size != size:
             raise BackupError(f"备份文件缺失或大小不匹配：{relative.as_posix()}")
         expected_names.add(key)
-        if key not in _INSTALLATION_CONTROL:
+        if key not in _INSTALLATION_CONTROL and _belongs(relative, manifest.get("account_fingerprint", "")):
             entries.append((info, relative, digest.upper()))
     extras = names - expected_names
     if extras:
@@ -401,6 +461,11 @@ def restore_customer_backup(
                     shutil.copyfileobj(source_handle, target_handle, 1024 * 1024)
                 if sha256_file(fs_staged) != expected:
                     raise BackupError(f"备份文件校验失败：{relative.as_posix()}")
+                if account_id:
+                    if relative.as_posix().casefold() in _POLICY_FILES:
+                        merged = _partition_policy(fs_staged, account_id, _checked_target(root, relative))
+                        fs_staged.write_text(merged, encoding="utf-8")
+                    _suspend_restored_jobs(fs_staged, relative, account_id)
 
         create_customer_backup(root, recovery_point, account_id=account_id)
         extended_stage = extended_windows_path(stage)

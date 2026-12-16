@@ -28,6 +28,7 @@
     {"name": "astrbot_plugin_self_learning", "version": "3.4.5", "ownership": "third-party", "license": "AGPL-3.0-only", "license_file": "LICENSE", "review_status": "copyleft-review-required"},
     {"name": "jiang_bili", "version": "1.0.0", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},
     {"name": "jiang_knowledge_base", "version": "1.0.0", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},
+    {"name": "jiang_instant_memo", "version": "1.0.0", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},
     {"name": "jiang_capability_router", "version": "1.1.0", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},
     {"name": "jiang_commands", "version": "1.1.2", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},
     {"name": "jiang_group_notice", "version": "1.0.0", "ownership": "owner", "license": "Proprietary", "review_status": "owner-rights-pending"},

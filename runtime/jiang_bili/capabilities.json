@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "capabilities": [{
+    "id": "up_subscriptions",
+    "description": "在功能中心的链接解析中按 UID 或空间地址订阅 B 站 UP 主。选择已授权的群或好友后，支持仅视频、视频与专栏、全部动态。测试仅拉取，不发送消息。此管理操作需由用户在专属页面完成。",
+    "effect": "read",
+    "examples": []
+  }]
+}

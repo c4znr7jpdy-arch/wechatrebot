@@ -7,6 +7,7 @@ from typing import Any
 
 # Paths use the delivered upstream schema. Omitted settings remain in Advanced.
 _GUIDES = {
+    "jiang_instant_memo": ("记录备忘并按北京时间提醒","发送“记一下，报价单在蓝色文件夹”或“半小时后提醒我发文件”。","个人提醒需要添加机器人为微信好友。群公开提醒仅供已核实的管理员使用。", ()),
     "jiang_knowledge_base": ("用本机知识库为回复提供依据","选择向量模型并导入资料，测试检索后在机器人配置或方案模板中绑定。","远程模型可能收到资料片段与问题，请确认资料使用权限。", ()),
     "jiang_bili": ("按会话订阅 B 站 UP 主","在链接解析选择 B 站 UP 主订阅，输入 UID，测试后选择目标。","在群聊或私聊管理单独授予推送权限。", ()),
     "astrbot_plugin_office_assistant": ("读取文件并生成办公文档", "直接说“生成 Word 周报”或“整理成 Excel”；上传文件后可用 /doc list 查看，再用 /doc use 加要求继续处理。", "需要支持工具调用的聊天模型。默认仅管理员和白名单用户可用；群聊还需在群聊管理允许 Office 助手。PDF 转换可用性见 /pdf_status，复杂 Excel 本机脚本默认关闭。", ("permission_settings.allow_all_users", "permission_settings.whitelist_users", "trigger_settings.enable_features_in_group", "trigger_settings.require_at_in_group", "file_settings.max_file_size_mb", "file_settings.auto_delete_files", "feature_settings.enable_pdf_conversion", "preview_settings.enable")),
@@ -41,6 +42,7 @@ _GUIDES = {
 # Curated from the plugin's HELP_DATA. Keep this customer-facing list stable
 # even when the plugin source contains internal or administrator-only helpers.
 _COMMANDS = {
+    "jiang_instant_memo": ({"title": "使用方式", "items": (("记一下，明天带文件", "发送“我的备忘”查询，或用“半小时后提醒我发文件”设置提醒"),)},),
     "jiang_knowledge_base": ({"title": "使用方式", "items": (("导入文档或标准问答", "在机器人配置里按需绑定本账号的知识库"),)},),
     "jiang_bili": ({"title": "使用方式", "items": (("输入 UP 主 UID", "测试拉取后为群或好友添加订阅"),)},),
     "astrbot_plugin_office_assistant": (
@@ -262,6 +264,7 @@ _COMMANDS = {
 # audience, readiness, recommendation.  This is product guidance only: it never
 # toggles, deletes, or rewrites a customer's existing plugin configuration.
 _ASSESSMENTS = {
+    "jiang_instant_memo": ("群聊常用","可本地使用","群内查询会引导至本人私聊，工作日为周一至周五。"),
     "jiang_knowledge_base": ("群管理常用","需要文本向量模型","先测试检索效果，再切换到专业客服。"),
     "jiang_bili": ("兴趣选配","需要 B 站访问","先测试拉取，首次添加只记录最新动态。"),
     "astrbot_plugin_office_assistant": ("办公选配", "需要聊天模型和用户授权", "适合文档、基础表格和基础 PPT；管理员先私聊试用，再按需开放用户和群聊。PDF 转换依赖 Office 或 LibreOffice。"),

@@ -262,6 +262,12 @@
     },
     {
       "origin": "commercial",
+      "source": "runtime/jiang_instant_memo",
+      "target": "app/astrbot/data/plugins/jiang_instant_memo",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
       "source": "runtime/jiang_capability_router",
       "target": "app/astrbot/data/plugins/jiang_capability_router"
     },

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>速记备忘</title><link rel="stylesheet" href="/workspace.css"></head>
+<body><div id="status" role="status" aria-live="polite">正在核对微信身份…</div><main>
+<nav><button data-view="tasks">待办与提醒</button><button data-view="notes">速记备忘本</button><button data-view="rules">规则设置</button><button id="refresh">重新读取</button></nav>
+<div id="tasks">
+<details id="newTask" data-draft><summary>新建提醒</summary>
+<div class="grid"><label>接收对象<select id="kind"><option value="friend">好友</option><option value="group">群聊</option></select></label>
+<label>会话<select id="target"></select></label>
+<label>北京时间<input type="datetime-local" id="when"></label>
+<label>重复<select id="repeat"><option value="once">单次</option><option value="daily">每日</option><option value="workday">工作日（周一至周五）</option><option value="weekly">每周同一天</option></select></label></div>
+<textarea id="text" aria-label="提醒内容" placeholder="写下要提醒的事" maxlength="2000"></textarea>
+<p>群提醒将在所选群中公开。发送前会再次核对登录、聊天权限和配额。</p>
+<button id="create" class="primary">创建提醒</button></details>
+<section><header><h2>提醒列表</h2><small>北京时间 · 点击条目查看原文</small></header><div id="agenda"></div></section>
+</div>
+<div id="notes" hidden><section>
+<h2>备忘本</h2><p>仅显示当前微信的记录。可在对话里说“记一下，报价单在蓝色文件夹”。</p>
+<div class="controls"><input id="chat" class="grow" placeholder="精确会话 ID" aria-label="会话 ID"><input class="grow" id="keyword" placeholder="查找关键词" aria-label="关键词"><button id="search">查找</button></div>
+<header><small>点击展开原文。每次最多展示 200 条。</small><button class="danger" id="clean">删除选中</button></header>
+<div id="notebook"></div></section></div>
+<div id="rules" hidden><section id="preferences" data-draft>
+<h2>权限与额度</h2>
+<label><input id="enabled" type="checkbox">启用速记与提醒</label>
+<label><input id="personal" type="checkbox">允许个人提醒到本人私聊</label>
+<label><input id="groups" type="checkbox">允许核实过的机器人管理员创建群公开提醒</label>
+<div class="grid"><label>每人活跃提醒上限<input type="number" min="1" max="100" id="user_cap"></label>
+<label>每群活跃提醒上限<input type="number" min="1" max="100" id="group_cap"></label>
+<label>每位创建人每日提醒上限<input type="number" min="1" max="100" id="daily"></label>
+<label>会话安静时段<select id="quiet"><option value="delay">顺延到结束后合并</option><option value="skip">跳过</option></select></label></div>
+<label><input id="polish" type="checkbox">使用模型润色开场白，保留原文</label>
+<p>使用北京时间，工作日不含法定调休计算。离线期间错过的个人提醒将合并，群提醒过期 5 分钟后跳过。回执待核查的提醒不会自动重发。</p>
+<button id="save" class="primary">保存规则</button></section></div>
+</main><script src="/workspace.js"></script><script src="./app.js"></script></body></html>

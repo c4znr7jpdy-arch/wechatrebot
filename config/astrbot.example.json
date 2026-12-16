@@ -62,6 +62,7 @@
     "astrbot_plugin_twitter",
     "jiang_bili",
     "jiang_knowledge_base",
+    "jiang_instant_memo",
     "jiang_capability_router",
     "jiang_commands",
     "jiang_group_notice",

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "capabilities": [
+    {
+      "id": "instant_notes",
+      "description": "记一下、查备忘、修改备忘、删除备忘、置顶备忘。仅本人当前会话可查，群内绝不公开结果。使用 instant_memo 工具，按原消息执行。",
+      "examples": ["记一下，报价单在蓝色文件夹", "我的备忘", "置顶备忘 #12"],
+      "effect": "write"
+    },
+    {
+      "id": "personal_reminders",
+      "description": "使用 instant_memo 工具创建、查看、暂停、恢复和取消提醒。必须有明确时间和本人意图，群公开或群周期提醒需管理员授权。和管理员的统一定时任务分开管理。",
+      "examples": ["半小时后提醒我发文件", "每周五 17 点在群里提醒交周报"],
+      "effect": "write"
+    }
+  ]
+}
