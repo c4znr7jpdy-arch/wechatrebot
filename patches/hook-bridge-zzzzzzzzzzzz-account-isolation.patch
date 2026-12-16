@@ -1,0 +1,32 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -97,6 +97,7 @@
+ 
+ # Keep a small look-ahead window so a run of one chat's messages needn't
+ # monopolize the workers. The callback queue remains the backpressure boundary.
++_BRIDGE_SESSION = uuid.uuid4().hex
+ _MAX_ACTIVE_MESSAGES = 4
+ _MAX_PENDING_MESSAGES = 16
+ _INBOUND_MEDIA_TYPES = frozenset({3, 34, 43, 47, 49})
+@@ -452,6 +453,7 @@
+             "hook_ready": hook_ready,
+             "wechat_logged_in": bool(wechat_identity),
+             "wechat_identity": wechat_identity,
++            "account_session": f"{_BRIDGE_SESSION}:{getattr(self.state, 'account_epoch', 0)}",
+             "upstream_connected": onebot_connected,
+             "heartbeat_fresh": heartbeat_fresh and hook_ready,
+         }
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/history_store.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/history_store.py
+@@ -173,6 +173,11 @@
+         with self._connect() as connection:
+             connection.executescript(
+                 """
++                CREATE TABLE IF NOT EXISTS wrb_history_source (
++                    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
++                    identity TEXT NOT NULL
++                );
++                INSERT OR IGNORE INTO wrb_history_source VALUES (1, lower(hex(randomblob(16))));
+                 CREATE TABLE IF NOT EXISTS messages (
+                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     account_id TEXT NOT NULL DEFAULT '',

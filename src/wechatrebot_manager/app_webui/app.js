@@ -461,15 +461,17 @@
     if (Object.hasOwn(status, "history_account")) {
       state.historyAccessAccount = String(status.history_account || "").trim();
     }
-    // A failed probe does not establish logout or account replacement. Retain
-    // the verified view while all history reads and actions are paused.
+    // A session-aware bridge must revalidate even if the same account logs back in.
+    // Legacy bridges can only suspend reads while the account probe is pending.
     const historyAccount = !accountStatusAvailable && current !== "LICENSE_PAUSED"
-      ? state.historyAccount
+      ? (state.historySession ? "" : state.historyAccount)
       : state.historyAccessAccount === undefined
       ? (accountStatusAvailable ? String(runtime.wechat_identity || "").trim() : state.historyAccount)
       : (wechatLoggedIn && String(runtime.wechat_identity).trim() === state.historyAccessAccount ? state.historyAccessAccount : "");
 
-    if (historyAccount !== state.historyAccount) {
+    const accountSession = String(runtime.account_session || "");
+    if (historyAccount !== state.historyAccount || (accountSession && accountSession !== state.historySession)) {
+      state.historySession = accountSession;
       state.historyAccount = historyAccount;
       invalidateHistoryState();
       renderHistoryAccountGate(historyAccount);

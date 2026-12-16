@@ -96,6 +96,7 @@ class LifecycleView:
                 "connection_ready": self.runtime.connection_ready,
                 "wechat_logged_in": self.runtime.wechat_logged_in,
                 "wechat_identity": self.runtime.wechat_identity,
+                "account_session": getattr(self.runtime, "account_session", ""),
                 "account_status_available": self.runtime.account_status_available,
                 "hook_ready": self.runtime.hook_ready,
                 "upstream_connected": self.runtime.upstream_connected,

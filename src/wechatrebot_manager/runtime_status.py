@@ -21,6 +21,7 @@ class BridgeHealth:
     upstream_connected: bool = False
     heartbeat_fresh: bool = False
     legacy_profile_available: bool = False
+    account_session: str = ""
 
     @property
     def connected(self) -> bool:
@@ -66,6 +67,7 @@ def probe_bridge_health(
         wechat_identity=str(payload.get("wechat_identity") or "").strip(),
         upstream_connected=payload.get("upstream_connected") is True,
         heartbeat_fresh=payload.get("heartbeat_fresh") is True,
+        account_session=str(payload.get("account_session") or ""),
         legacy_profile_available=(
             "status_available" not in payload and payload.get("service_ready") is True
         ),
@@ -119,6 +121,7 @@ class RuntimeSnapshot:
     upstream_connected: bool | None = None
     heartbeat_fresh: bool | None = None
     account_status_available: bool = True
+    account_session: str = ""
 
     @property
     def online(self) -> bool:
@@ -192,6 +195,7 @@ def runtime_snapshot(
         upstream_connected=health.upstream_connected,
         heartbeat_fresh=health.heartbeat_fresh,
         account_status_available=account_status_available,
+        account_session=getattr(health, "account_session", ""),
     )
 
 
