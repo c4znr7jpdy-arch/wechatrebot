@@ -86,6 +86,12 @@ window.createFeatureController = function (helpers) {
     return {label: item.enabled === true ? "已加载" : "未加载", loaded: item.enabled === true};
   }
 
+  const linkTabs = () => state.features.filter((item) => item.link_tab);
+  function featureDirectory() {
+    const parent = linkTabs()[0];
+    return state.features.filter((item) => !item.link_tab || item === parent);
+  }
+
   function renderFeatureList() {
     const keyword = $("#featureSearch").value.trim().toLocaleLowerCase("zh-CN");
     const audienceMatch = (item) => {
@@ -93,12 +99,14 @@ window.createFeatureController = function (helpers) {
       if (state.featureAudience === "all") return true;
       return label.includes("常用");
     };
-    const items = state.features.filter((item) => audienceMatch(item) && (!keyword || item.display_name.toLocaleLowerCase("zh-CN").includes(keyword)));
-    $("#featureSummary").textContent = `${items.length} / ${state.features.length} 项功能`;
+    const directory = featureDirectory(), tabs = linkTabs();
+    const items = directory.filter((item) => audienceMatch(item) && (!keyword ||
+      [item.display_name, ...(item.link_tab ? tabs.map(t => t.link_tab) : [])].join(" ").toLocaleLowerCase("zh-CN").includes(keyword)));
+    $("#featureSummary").textContent = `${items.length} / ${directory.length} 项功能`;
     $("#featureList").innerHTML = items.length ? items.map((item) => {
       const availability = featureLoadState(item);
       return `
-      <button class="feature-item ${state.selectedFeature === item.id ? "active" : ""}" data-feature-id="${escapeHtml(item.id)}">
+      <button class="feature-item ${state.selectedFeature === item.id || (item.link_tab && tabs.some(t => t.id === state.selectedFeature)) ? "active" : ""}" data-feature-id="${escapeHtml(item.id)}">
         <span><strong>${escapeHtml(item.display_name)}</strong><small>${escapeHtml(item.audience || "按需使用")} · ${escapeHtml(item.readiness || "请按说明准备")} · <span class="feature-load-state">${availability.label}</span></small></span>
         <span class="feature-state ${availability.loaded ? "enabled" : ""}" title="${availability.label}" role="img" aria-label="${availability.label}"></span>
       </button>`;
@@ -362,11 +370,15 @@ window.createFeatureController = function (helpers) {
     const referenceMarkup = featureReferenceMarkup(detail);
     const defaultNote = !detail.engine_online ? "未连接，仅保存本机；下次启动生效，或重连后重新保存。" : "保存并应用可能中断正在执行的任务。";
     const pageOnly = Boolean(detail.pages?.length);
+    const tabs = linkTabs();
+    const grouped = tabs.length > 1 && tabs.some(t => t.id === detail.id);
     $("#featureDetail").classList.toggle("native-page", pageOnly);
     $("#featureDetail").classList.toggle("has-reference", Boolean(referenceMarkup));
     $("#featureDetail").innerHTML = `
       <div class="feature-detail-head">
-        <h2>${escapeHtml(detail.display_name)}</h2>
+        <h2>${grouped ? "链接解析" : escapeHtml(detail.display_name)}</h2>
+        ${grouped ? `<nav class="link-tabs" aria-label="链接解析功能">${tabs.map(t =>
+          `<button type="button" class="button ${t.id === detail.id ? "primary" : "ghost"}" aria-pressed="${t.id === detail.id}" data-link-id="${escapeHtml(t.id)}">${escapeHtml(t.link_tab)}</button>`).join("")}</nav>` : ""}
       </div>
       ${referenceMarkup}
       ${pageOnly ? `
@@ -381,6 +393,9 @@ window.createFeatureController = function (helpers) {
         <button class="button ghost" id="refreshFeature" type="button" data-action-bound disabled>重新读取</button>
         <button class="button primary" id="saveFeature" type="button" data-action-bound disabled>${detail.engine_online ? "保存并应用" : "保存设置"}</button></div></div>` :
         ""}`;
+    $$(".link-tabs button").forEach(button => button.addEventListener("click", () => {
+      if (button.dataset.linkId !== detail.id) void openFeature(button.dataset.linkId);
+    }));
     const reference = $("#featureQuickReference");
     reference?.addEventListener("toggle", () => {
       if (reference.isConnected) state.featureReferenceOpen[detail.id] = reference.open;
@@ -477,6 +492,10 @@ window.createFeatureController = function (helpers) {
     const status = $("#featurePageStatus");
     const frame = $("#featurePageFrame");
     if (!status || !frame || state.selectedFeature !== detail.id) return;
+    if (detail.account_scoped && state.historyAccessAccount !== undefined && !state.historyAccount) {
+      status.textContent = "请登录已授权的微信账号，再重新打开此功能。";
+      return;
+    }
     if (!detail.engine_online && !state.status?.online) {
       status.textContent = "专属配置页需要机器人在线，请先在运行中心启动机器人。";
       return;
@@ -536,6 +555,12 @@ window.createFeatureController = function (helpers) {
     const message = event.data;
     if (!frame || event.source !== frame.contentWindow || event.origin !== window.location.origin || !message
       || message.channel !== featurePageChannel) return;
+    if (message.kind === "open-models" && state.featureDetail?.document_upload && message.featureId === state.selectedFeature) {
+      if (state.featurePageBusy) return;
+      if (state.featurePageDirty) return discardFeatureChanges(openImageModelServices);
+      openImageModelServices();
+      return;
+    }
     if (message.kind === "ready") {
       window.sendFeaturePageContext(frame);
       sendEmbeddedEditorContext(frame);

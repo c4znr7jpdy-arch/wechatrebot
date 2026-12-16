@@ -415,6 +415,12 @@ class TwitterPlugin(Star):
             ),
         )
 
+        self.account_store = None
+        if callable(getattr(context, "get_platform", None)):
+            from astrbot.core.jiang import account
+            from .account_store import AccountStore
+            self.account_store = AccountStore(context, self.get_kv_data, account)
+            self.delivery_service.account_store = self.account_store
         self._webui_controller = None
         register_web_api = getattr(context, "register_web_api", None)
         if TwitterWebUIController is not None and callable(register_web_api):
@@ -427,10 +433,14 @@ class TwitterPlugin(Star):
 
     async def _get_kv_data(self, key: str, default: Any) -> Any:
         """延迟调用 AstrBot KV 接口，便于服务独立测试。"""
+        if self.account_store:
+            return await self.account_store.get(key, default)
         return await self.get_kv_data(key, default)
 
     async def _put_kv_data(self, key: str, value: Any) -> None:
         """延迟调用 AstrBot KV 写入接口。"""
+        if self.account_store:
+            return await self.account_store.put(key, value)
         await self.put_kv_data(key, value)
 
     async def _render_tweet_html(self, *args, **kwargs):
@@ -633,6 +643,12 @@ class TwitterPlugin(Star):
         managed_warned = False
         nitter_warned = False
         while self._running:
+            if getattr(self, "account_store", None):
+                try:
+                    await self.account_store.bind(poll=self.polling_service)
+                except PermissionError:
+                    await self._wait_for_next_poll()
+                    continue
             if self.data_provider == DATA_PROVIDER_MANAGED:
                 try:
                     active = await self.subscription_service.has_active_subscriptions()
@@ -684,6 +700,8 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """订阅推主，格式: /推特关注 <推主id> [文字|卡片|截图] [r18] [媒体]。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -743,6 +761,8 @@ class TwitterPlugin(Star):
     @filter.command("推特批量关注", alias={"twitter_batch_follow"})
     async def batch_follow_twitter(self, event: AstrMessageEvent):
         """批量订阅推主。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -817,6 +837,8 @@ class TwitterPlugin(Star):
         username: str = "",
     ):
         """取关推主。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if not username:
             yield event.plain_result("请提供推主ID，用法: /推特取关 <推主ID>")
             return
@@ -834,6 +856,8 @@ class TwitterPlugin(Star):
     @filter.command("推特批量取关", alias={"twitter_batch_unfollow"})
     async def batch_unfollow_twitter(self, event: AstrMessageEvent):
         """批量取关推主。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         tokens = event.message_str.strip().split()[1:]
         if not tokens:
             yield event.plain_result(
@@ -863,6 +887,8 @@ class TwitterPlugin(Star):
     @filter.command("推特清空订阅", alias={"twitter_clear_all"})
     async def clear_all_subscriptions(self, event: AstrMessageEvent):
         """清空所有推文订阅。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         cleared = await self._clear_subscriptions()
         if not cleared["authors"]:
             yield event.plain_result("当前没有任何订阅")
@@ -902,6 +928,8 @@ class TwitterPlugin(Star):
     @filter.command("推特列表", alias={"twitter_list"})
     async def list_follows(self, event: AstrMessageEvent):
         """分段文字展示当前会话的完整订阅列表，兼容微信。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         umo = event.unified_msg_origin
         subs = await self._get_subs()
         lines = []
@@ -937,6 +965,8 @@ class TwitterPlugin(Star):
         action: str = "",
     ):
         """开启或关闭当前会话的全部推文推送。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if action not in ("开启", "关闭"):
             yield event.plain_result("用法: /推特推送 开启 或 /推特推送 关闭")
             return
@@ -957,6 +987,8 @@ class TwitterPlugin(Star):
     @filter.command("推特格式", alias={"twitter_format"})
     async def set_twitter_format(self, event: AstrMessageEvent, username: str = "", mode: str = ""):
         """只修改当前会话中指定推主的推送形式。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if mode not in MODES or not re.fullmatch(r"@?[A-Za-z0-9_]{1,15}", username):
             yield event.plain_result("用法：/推特格式 用户名 文字|卡片|截图，例如 /推特格式 OpenAI 卡片")
             return
@@ -966,6 +998,8 @@ class TwitterPlugin(Star):
 
     @filter.command("推特帮助", alias={"twitter_help"})
     async def twitter_help(self, event: AstrMessageEvent):
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         yield event.plain_result(
             "/推特关注 用户名 [文字|卡片|截图] [r18] [媒体]\n"
             "/推特批量关注 用户1 用户2 [文字|卡片|截图]\n"
@@ -990,6 +1024,8 @@ class TwitterPlugin(Star):
         mode: str = "",
     ):
         """立即获取并推送指定推主的最新一条推文。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         if not await self._ensure_provider_ready():
             yield event.plain_result(self._provider_unavailable_message())
             return
@@ -1144,6 +1180,8 @@ class TwitterPlugin(Star):
     @filter.command("推特解析", alias={"twitter_parse"})
     async def parse_tweet_link(self, event: AstrMessageEvent):
         """解析指定的 Twitter/X 推文链接。"""
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
         event.stop_event()
         if self.link_recognition_mode == LINK_RECOGNITION_MODE_OFF:
             yield event.plain_result("推文链接解析已关闭")
@@ -1179,6 +1217,8 @@ class TwitterPlugin(Star):
         match = TWITTER_LINK_PATTERN.search(message)
         if not match:
             return
+        if getattr(self, "account_store", None):
+            await self.account_store.bind(event)
 
         if not await self._ensure_provider_ready():
             return

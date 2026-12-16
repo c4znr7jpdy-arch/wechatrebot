@@ -15,6 +15,7 @@ from .plugin_center import (
     PluginCenterService,
     ROBOT_CORE_FEATURE_ID,
     _validate_config,
+    _public_plugin_id,
 )
 from .runtime_config import normalize_admin_id, normalize_admin_ids
 from .version_slots import active_version_root
@@ -277,6 +278,12 @@ class RobotCoreSettingsService:
     def request(
         self, method: str, endpoint: str, payload: dict[str, Any] | None = None,
     ) -> Any:
+        if endpoint == "service" and method in {"GET", "POST"}:
+            if method == "POST" and (not isinstance(payload, dict) or payload.get("action") not in {"profile", "bind"}):
+                raise PluginCenterError("请选择回复模式或会话绑定。")
+            path = self.features.extension_path(_public_plugin_id("jiang_knowledge_base"),
+                                                "overview" if method == "GET" else "manage")
+            return self.features.engine.request(method, path, payload if method == "POST" else None)
         if not (
             (method == "GET" and endpoint in _READ_ENDPOINTS)
             or (method == "POST" and endpoint in _WRITE_ENDPOINTS)

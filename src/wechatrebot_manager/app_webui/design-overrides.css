@@ -199,6 +199,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .feature-command-group > strong { color: var(--ink); }
 #page-features .feature-detail.native-page { display: flex; flex-direction: column; padding: 0; overflow: hidden; scrollbar-gutter: auto; }
 #page-features .feature-detail.native-page > :not(.feature-page-panel) { display: none; }
+#page-features .native-page > .feature-detail-head:has(.link-tabs),
 #page-features .native-page.has-reference > .feature-detail-head { display: flex; flex: 0 0 auto; margin: 16px 16px 0; padding-bottom: 0; border: 0; }
 #page-features .native-page.has-reference > .feature-quick-reference { display: block; flex: 0 0 auto; margin: 14px 16px; max-height: 45%; overflow: auto; }
 #page-features .native-page .feature-page-panel { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 0; gap: 0; }

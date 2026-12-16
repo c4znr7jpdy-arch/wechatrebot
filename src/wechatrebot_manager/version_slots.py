@@ -392,6 +392,28 @@ def rollback_pending_slot(
     return _rollback_slot_state(root, slot, reason=reason)
 
 
+def _mark_config_pending(root: Path, slot: dict) -> None:
+    path = _checked_target(root, Path("updates/slot-defaults.json"))
+    write_json_atomic(path, {"slot": slot["active"], "update_id": slot["pending_update_id"]})
+
+
+def reconcile_slot_defaults(root: Path) -> None:
+    from .ab_update import _seed_missing_default_configs
+    from .domain_migration import migrate_service_domains
+
+    marker = _checked_target(root, Path("updates/slot-defaults.json"))
+    if not marker.exists():
+        return
+    slot = read_current_slot(root)
+    if not slot or slot.get("pending_update_id"):
+        return
+    record = json.loads(marker.read_text("utf-8"))
+    if record.get("slot") == slot["active"]:
+        _seed_missing_default_configs(version_dir(root, slot["active"]), root)
+        migrate_service_domains(root)
+    marker.unlink(missing_ok=True)
+
+
 def confirm_slot_startup(
     install_root: str | Path, update_id: str = "",
 ) -> dict[str, object] | None:
@@ -405,6 +427,9 @@ def confirm_slot_startup(
     if update_id and pending_id != update_id:
         return None
     from_version = str(slot.get("pending_from") or slot.get("previous_version") or slot.get("previous") or "")
+    # A pending unconfirmed shell can still roll back without running manager
+    # code. Only commit shared settings after that rollback boundary.
+    _mark_config_pending(root, slot)
     committed = _write_current_slot(
         root,
         {
@@ -415,6 +440,7 @@ def confirm_slot_startup(
         },
     )
     reconcile_slot_environment(root, pending_id)
+    reconcile_slot_defaults(root)
     updates_root = root / "updates"
     updates_root.mkdir(parents=True, exist_ok=True)
     write_json_atomic(

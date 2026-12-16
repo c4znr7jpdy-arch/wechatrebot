@@ -18,7 +18,7 @@ import uuid
 
 from .location import chat_history_path
 from .history_cache import HistoryQueryCache, cached_history_read
-from . import history_summary
+from . import history_origin, history_summary
 
 
 _GROUP_ID = re.compile(r"([^:]+@chatroom)")
@@ -400,6 +400,11 @@ class ChatHistoryService:
         with self._connect() as connection:
             connection.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS history_checkpoint (
+                    identity TEXT PRIMARY KEY, source_key TEXT NOT NULL,
+                    last_id INTEGER NOT NULL, event_hash BLOB NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS history_event_keys (digest BLOB PRIMARY KEY) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS import_sources (
                     source_key TEXT PRIMARY KEY,
                     last_message_id INTEGER NOT NULL DEFAULT 0,
@@ -510,23 +515,15 @@ class ChatHistoryService:
                 raise sqlite3.OperationalError("聊天记录来源在同步期间不可用，请稍后重试。")
             self.sync_pending = False
             return 0
-        source_key = str(source_path.resolve()).casefold()
         with self._connect() as target:
             # Own the writer before reading the import cursor. Otherwise a
             # delayed importer can restore rows another caller already deleted.
             target.execute("BEGIN IMMEDIATE")
-            row = target.execute(
-                "SELECT last_message_id, account_backfill_complete, account_backfill_cursor "
-                "FROM import_sources WHERE source_key = ?",
-                (source_key,),
-            ).fetchone()
-            last_id = int(row[0]) if row else 0
-            backfill_complete = bool(row[1]) if row else False
-            backfill_cursor = int(row[2]) if row else 0
             source_uri = source_path.resolve().as_uri() + "?mode=ro"
             try:
                 source = sqlite3.connect(source_uri, uri=True, timeout=2)
                 source.row_factory = sqlite3.Row
+                source.execute("BEGIN")
                 source_columns = {
                     str(column[1])
                     for column in source.execute(
@@ -538,9 +535,21 @@ class ChatHistoryService:
                     if "account_id" in source_columns
                     else "''"
                 )
+                identity_key = history_origin.key_for(source, source_path)
+                source_key = history_origin.journal_key(target, source, identity_key)
+                history_origin.recover_origin(target, source, source_path, source_key, account_expression)
+                dedup = "dedup_key" if "dedup_key" in source_columns else "''"
+                row = target.execute(
+                    "SELECT last_message_id, account_backfill_complete, account_backfill_cursor "
+                    "FROM import_sources WHERE source_key = ?",
+                    (source_key,),
+                ).fetchone()
+                last_id = int(row[0]) if row else 0
+                backfill_complete = bool(row[1]) if row else False
+                backfill_cursor = int(row[2]) if row else 0
                 rows = source.execute(
                     f"""
-                    SELECT id, {account_expression} AS account_id,
+                    SELECT id, {dedup} AS dedup_key, {account_expression} AS account_id,
                            session_id, role, content, sender_id,
                            COALESCE(sender_name, '') AS sender_name,
                            COALESCE(group_id, '') AS group_id, timestamp,
@@ -558,7 +567,7 @@ class ChatHistoryService:
                     return 0
                 if "account_id" in source_columns and not backfill_complete:
                     unassigned = target.execute(
-                        "SELECT source_message_id FROM messages "
+                        "SELECT source_message_id,session_id,role,sender_id,content,timestamp,account_id FROM messages "
                         "WHERE source_key = ? AND account_id = '' AND source_message_id > ? "
                         "ORDER BY source_message_id LIMIT ?",
                         (source_key, backfill_cursor, HISTORY_IMPORT_BATCH_SIZE + 1),
@@ -566,25 +575,22 @@ class ChatHistoryService:
                     backfill_complete = len(unassigned) <= HISTORY_IMPORT_BATCH_SIZE
                     self.sync_pending = self.sync_pending or not backfill_complete
                     unassigned = unassigned[:HISTORY_IMPORT_BATCH_SIZE]
-                    source_ids = [int(item[0]) for item in unassigned]
+                    originals = {int(item[0]): item for item in unassigned}
+                    source_ids = list(originals)
                     for offset in range(0, len(source_ids), 500):
                         batch = source_ids[offset : offset + 500]
-                        placeholders = ",".join("?" for _ in batch)
-                        account_rows = source.execute(
-                            "SELECT id, COALESCE(account_id, '') AS account_id "
-                            f"FROM messages WHERE id IN ({placeholders})",
-                            batch,
-                        ).fetchall()
-                        target.executemany(
-                            "UPDATE messages SET account_id = ? "
-                            "WHERE source_key = ? AND source_message_id = ? "
-                            "AND account_id = ''",
-                            (
-                                (str(item["account_id"] or "").strip(), source_key, int(item["id"]))
-                                for item in account_rows
-                                if str(item["account_id"] or "").strip()
-                            ),
-                        )
+                        incoming = history_origin.source_events(source, batch, account_expression)
+                        for mid in batch:
+                            item = incoming.get(mid)
+                            if not history_origin.same_event(originals[mid], item):
+                                continue
+                            account = str(item["account_id"] or "").strip()
+                            if account:
+                                target.execute(
+                                    "UPDATE messages SET account_id=? WHERE source_key=? AND source_message_id=? "
+                                    "AND account_id=''", (account, source_key, mid),
+                                )
+                                history_origin.accept_event(target, item)
                     if source_ids:
                         backfill_cursor = max(source_ids)
             except sqlite3.Error:
@@ -594,8 +600,14 @@ class ChatHistoryService:
             finally:
                 if "source" in locals():
                     source.close()
+            if rows:
+                history_origin.checkpoint(target, identity_key, source_key, rows[-1])
             highest = last_id
+            imported = 0
             for item in rows:
+                highest = max(highest, int(item["id"]))
+                if not history_origin.accept_event(target, item):
+                    continue
                 identity = _history_metadata(item["metadata"])
                 kind, conversation_id = _plain_conversation_id(
                     str(item["session_id"]), str(item["group_id"])
@@ -634,7 +646,7 @@ class ChatHistoryService:
                         float(item["timestamp"]),
                     ),
                 )
-                highest = max(highest, int(item["id"]))
+                imported += 1
             target.execute(
                 """
                 INSERT INTO import_sources(
@@ -654,7 +666,6 @@ class ChatHistoryService:
                     datetime.now().astimezone().isoformat(),
                 ),
             )
-            imported = len(rows)
         self._query_cache.invalidate()
         return imported
 
@@ -890,13 +901,23 @@ class ChatHistoryService:
                 or isinstance(image_index, bool) or not isinstance(image_index, int)
                 or not 0 <= image_index < 4):
             raise ValueError("消息图片标识无效，请刷新消息中心后重试。")
-        with self._connect() as connection:
+        with (closing(sqlite3.connect(self.bridge_source.resolve().as_uri() + "?mode=ro", uri=True)) as source,
+              self._connect() as connection):
+            source.row_factory = sqlite3.Row
+            source.execute("BEGIN")
+            identity_key = history_origin.key_for(source, self.bridge_source)
+            source_key = history_origin.journal_key(connection, source, identity_key, reading=True)
             row = connection.execute(
-                "SELECT source_message_id, media_previews FROM messages "
+                "SELECT source_message_id,media_previews,session_id,role,sender_id,content,timestamp,account_id FROM messages "
                 "WHERE id = ? AND account_id = ? AND conversation_id = ? AND source_key = ?",
                 (int(message_id), account_id, conversation_id,
-                 str(self.bridge_source.resolve()).casefold()),
+                 source_key),
             ).fetchone()
+            if row is not None:
+                mid = row["source_message_id"]
+                actual = history_origin.source_events(source, [mid], "account_id")
+                if not history_origin.same_event(row, actual.get(mid)):
+                    raise ValueError("原图来源已变化，已保留缩略图。")
         if row is None or image_index >= len(_media_previews(row["media_previews"])):
             raise ValueError("这条记录没有可获取的原图，已显示缩略图。")
         return int(row["source_message_id"])

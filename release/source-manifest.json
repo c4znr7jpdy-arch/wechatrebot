@@ -250,6 +250,24 @@
     },
     {
       "origin": "commercial",
+      "source": "runtime/jiang_bili",
+      "target": "app/astrbot/data/plugins/jiang_bili",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/jiang_knowledge_base",
+      "target": "app/astrbot/data/plugins/jiang_knowledge_base",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/jiang_instant_memo",
+      "target": "app/astrbot/data/plugins/jiang_instant_memo",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
       "source": "runtime/jiang_capability_router",
       "target": "app/astrbot/data/plugins/jiang_capability_router"
     },

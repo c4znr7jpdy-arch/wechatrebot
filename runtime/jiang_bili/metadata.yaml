@@ -1,0 +1,7 @@
+name: jiang_bili
+display_name: B 站 UP 主订阅
+desc: 按群聊或好友订阅视频、专栏和动态，支持独立暂停、AI 看点和投递记录。
+version: v1.0.0
+author: WeChat ReBot
+support_platforms:
+  - aiocqhttp

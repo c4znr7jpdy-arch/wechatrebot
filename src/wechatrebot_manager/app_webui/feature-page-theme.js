@@ -23,6 +23,13 @@
       const root = frameDocument?.documentElement;
       if (root) {
         root.dataset.theme = theme;
+        root.dataset.skin = document.documentElement.dataset.skin || "default";
+        const palette = getComputedStyle(document.documentElement);
+        for (const name of ["blue-700","blue-600","blue-100","ink","muted","subtle","line","line-strong",
+          "surface","surface-2","surface-muted","surface-inset","surface-hover","control-surface","radius","red-700"]) {
+          const value = palette.getPropertyValue("--" + name).trim();
+          if (value) root.style.setProperty("--" + name, value);
+        }
         if (frameDocument.querySelector(".studio-shell")) {
           root.dataset.managerFeaturePage = "mimo";
           const styleId = "wechatrebot-feature-page-overrides";

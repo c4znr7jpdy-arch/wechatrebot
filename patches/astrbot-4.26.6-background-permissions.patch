@@ -2,7 +2,7 @@ diff --git a/official/astrbot/core/platform/wechat_background_policy.py b/expect
 new file mode 100644
 --- /dev/null
 +++ b/expected/astrbot/core/platform/wechat_background_policy.py
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,97 @@
 +"""Authorized background plugin delivery with an explicit WeChat account."""
 +from __future__ import annotations
 +
@@ -46,7 +46,8 @@ new file mode 100644
 +
 +class _AuthorizedBot:
 +    """Check again after media conversion and bind every outbound action to its account."""
-+    def __init__(self, context, platform, event, module):
++    def __init__(self, context, platform, event, module, account_session=None, active=None):
++        self.account_session, self.active = account_session, active
 +        self.context, self.platform, self.event, self.module = context, platform, event, module
 +
 +    async def _call(self, method, *args, **kwargs):
@@ -54,6 +55,10 @@ new file mode 100644
 +        if not await session_plugin_allowed(self.context, self.event.unified_msg_origin,
 +                                             self.module, account_id=account):
 +            raise PermissionError("Background permission revoked or account changed")
++        if self.active is not None and not self.active():
++            raise PermissionError("Delivery was canceled")
++        if self.account_session:
++            kwargs["account_session"] = self.account_session
 +        kwargs["self_id"] = account
 +        result = await getattr(self.platform.bot, method)(*args, **kwargs)
 +        if result is False or (isinstance(result, dict) and (
@@ -72,7 +77,8 @@ new file mode 100644
 +
 +
 +async def send_background_message(context, session: str, message_chain, module: str, *,
-+                                  account_id: str | None = None, authorized=None) -> bool:
++                                  account_id: str | None = None, authorized=None,
++                                  account_session=None, active=None) -> bool:
 +    """Send only after current grants and identity pass; denial raises PermissionError."""
 +    platform, event = authorized or await background_event(context, session, module,
 +                                                          account_id=account_id)
@@ -86,7 +92,7 @@ new file mode 100644
 +        from .sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 +
 +        await AiocqhttpMessageEvent.send_message(
-+            bot=_AuthorizedBot(context, platform, event, module), message_chain=message_chain,
++            bot=_AuthorizedBot(context, platform, event, module, account_session, active), message_chain=message_chain,
 +            event=Event({"self_id": event.get_self_id()}),
 +            is_group=not event.is_private_chat(),
 +            session_id=event.get_group_id() or event.get_sender_id(),

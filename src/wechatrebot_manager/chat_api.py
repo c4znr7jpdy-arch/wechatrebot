@@ -14,6 +14,14 @@ from .private_policy import PrivatePolicyError
 from .licensing.protocol import LicenseError
 
 
+class _HistoryAccount(str):
+    """Account string compatible with SQLite, paired with the observed login session."""
+    def __new__(cls, value: str, session: str = ""):
+        obj = super().__new__(cls, value)
+        obj.session = session
+        return obj
+
+
 class ChatApiMixin:
     @staticmethod
     def _conversation_page(items: list[dict], values: dict) -> dict:
@@ -61,7 +69,8 @@ class ChatApiMixin:
             raise AccountStatusUnavailableError("微信账号状态暂时不可用，请稍后重试。")
         if getattr(runtime, "wechat_logged_in", None) is False:
             return ""
-        return str(getattr(runtime, "wechat_identity", "") or "").strip()
+        return _HistoryAccount(str(getattr(runtime, "wechat_identity", "") or "").strip(),
+                               str(getattr(runtime, "account_session", "") or ""))
 
     def _authorized_history_account(self, account: str) -> str:
         """Grant history access only to the currently logged-in licensed account."""
@@ -78,7 +87,9 @@ class ChatApiMixin:
         return self._authorized_history_account(self._history_account_id())
 
     def _require_history_account(self, account_id: str) -> None:
-        if self._history_data_identity() != account_id:
+        current = self._history_data_identity()
+        if (current != account_id or (isinstance(account_id, _HistoryAccount)
+                                      and account_id.session != getattr(current, "session", ""))):
             raise ValueError("微信登录或授权状态已变化，请刷新消息中心后重试。")
 
     def _history_read_result(self, account_id: str, data: object) -> dict[str, object]:
@@ -628,7 +639,9 @@ class ChatApiMixin:
             )
             if not result:
                 return self._ok({"cancelled": True})
-            if self._history_data_identity() != account_id:
+            try:
+                self._require_history_account(account_id)
+            except ValueError:
                 return self._ok({"cancelled": True, "account_changed": True})
             selected = result[0] if isinstance(result, (list, tuple)) else result
             target = self._history.export(

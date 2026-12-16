@@ -208,6 +208,8 @@ class TweetDeliveryService:
         """发送前复核当前聊天权限，并将微信发送绑定到已确认的账号。"""
         from astrbot.core.platform.wechat_background_policy import send_background_message
 
+        if getattr(self, "account_store", None):
+            return await self.account_store.send(umo, message_chain)
         result = await send_background_message(
             self.context, umo, message_chain, "astrbot_plugin_twitter",
         )
@@ -453,6 +455,8 @@ class TweetDeliveryService:
                     )
                 continue
 
+            if getattr(self, "account_store", None):
+                self.account_store.begin([(username, current_tweet_id)])
             sent = await self.send_to_subscriber(
                 umo,
                 username,
@@ -631,6 +635,9 @@ class TweetDeliveryService:
                 if not valid_tweets:
                     continue
 
+                if getattr(self, "account_store", None):
+                    self.account_store.begin([(item.username, str(item.tweet_info.get("tweet_id") or ""))
+                                              for item in valid_tweets])
                 tweets_by_author: dict[str, list[CachedTweet]] = {}
                 author_order: list[str] = []
                 for cached_tweet in valid_tweets:

@@ -3,6 +3,83 @@
   "entries": [
     {
       "kind": "command",
+      "plugin": "astrbot_plugin_parser",
+      "names": [
+        "stop_summary"
+      ],
+      "phrases": [
+        "取消总结",
+        "停止视频总结",
+        "结束追问",
+        "退出视频追问"
+      ]
+    },
+    {
+      "kind": "tool",
+      "plugin": "astrbot_plugin_parser",
+      "names": [
+        "summarize_bilibili_video"
+      ],
+      "phrases": [
+        "总结B站视频",
+        "B站省流",
+        "视频讲了什么",
+        "视频总结",
+        "看字幕总结",
+        "继续追问视频"
+      ]
+    },
+    {
+      "kind": "tool",
+      "plugin": "jiang_instant_memo",
+      "names": [
+        "instant_memo"
+      ],
+      "phrases": [
+        "记一下",
+        "记一笔",
+        "速记",
+        "我的备忘",
+        "查备忘",
+        "修改备忘",
+        "删除备忘",
+        "设置提醒",
+        "提醒我",
+        "取消提醒",
+        "查看提醒",
+        "周期提醒"
+      ]
+    },
+    {
+      "kind": "declaration",
+      "plugin": "jiang_bili",
+      "names": [
+        "up_subscriptions"
+      ],
+      "phrases": [
+        "订阅UP主",
+        "关注UP主更新",
+        "订阅B站动态",
+        "B站投稿通知"
+      ]
+    },
+    {
+      "kind": "declaration",
+      "plugin": "jiang_knowledge_base",
+      "names": [
+        "customer_knowledge"
+      ],
+      "phrases": [
+        "知识库",
+        "客服模式",
+        "绑定客服资料",
+        "导入知识库文档",
+        "问答库",
+        "测试检索"
+      ]
+    },
+    {
+      "kind": "command",
       "plugin": "astrbot_plugin_twitter",
       "names": [
         "follow_twitter"
@@ -2307,6 +2384,8 @@
         "找回记忆",
         "翻翻记忆",
         "回忆一下",
+        "想起来",
+        "聊过的事",
         "我以前告诉过你",
         "上次说的那件事",
         "记得我的喜好吗",

@@ -169,7 +169,18 @@ def create_app(
         max_per_user = body.get("max_per_user", 5)
         if type(max_per_user) is not int or not 1 <= max_per_user <= 20:
             return _error("invalid_data", "max_per_user 须为 1 至 20 的整数。", 400)
-        data = await scheduler.sync(client.license_id, items, max_per_user=max_per_user)
+        cycle, part, parts = body.get("cycle", ""), body.get("part", 0), body.get("parts", 1)
+        lookup = body.get("lookup", False)
+        if (not isinstance(cycle, str) or len(cycle) > 64 or type(part) is not int
+                or type(parts) is not int or not 0 <= part < parts <= 32 or type(lookup) is not bool
+                or (parts > 1 and not cycle)):
+            return _error("invalid_data", "订阅同步批次无效。", 400)
+        try:
+            data = await scheduler.sync(client.license_id, items, max_per_user=max_per_user,
+                                        cycle=cycle, part=part, parts=parts, lookup=lookup,
+                                        limit=authorizer.max_subscriptions)
+        except ValueError as exc:
+            return _error("invalid_data", str(exc), 400)
         return web.json_response({"ok": True, "data": data})
 
     async def profile_handler(request: web.Request) -> web.Response:

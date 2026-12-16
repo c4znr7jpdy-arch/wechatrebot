@@ -27,6 +27,8 @@ DEFAULT_GROUP_FEATURES = (
     "astrbot_plugin_office_assistant",
     "astrbot_plugin_music",
     "astrbot_plugin_parser",
+    "jiang_knowledge_base",
+    "jiang_instant_memo",
     "astrbot_plugin_twitter",
     "astrbot_plugin_qq_group_daily_analysis",
     "jiang_commands",

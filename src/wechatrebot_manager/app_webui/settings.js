@@ -300,7 +300,7 @@ window.createManagerSettings = function (helpers) {
   function createBackup() {
     confirmAction({
       title: "创建设置与记忆备份？",
-      message: "备份包含机器人设置、人格、情感数据和长期记忆，请像保管账号密码一样妥善保管。",
+      message: "请先登录微信完成授权校验，再停止机器人。备份包含机器人设置、人格、长期记忆、知识库和备忘等敏感数据。请另存到安装目录外，避免卸载时一并清理。",
       confirmText: "创建备份",
       pendingText: "正在备份…",
       onConfirm: async () => { await api("create_backup"); state.maintenance = null; await loadMaintenance(); },
@@ -317,7 +317,7 @@ window.createManagerSettings = function (helpers) {
     if (!backups.length) { toast("当前没有可恢复的备份。", "error"); return; }
     confirmAction({
       title: "恢复设置与记忆？",
-      message: "恢复会覆盖备份中包含的设置和记忆，并先自动保留恢复前副本。机器人必须保持停止。",
+      message: "恢复会覆盖备份中包含的设置和记忆，并先自动保留恢复前副本。请先在本次打开控制台后登录原微信核验，再停止机器人。",
       confirmText: "校验并恢复",
       pendingText: "正在校验…",
       field: {label: "选择备份", type: "select", value: backups[0].id, options: backups.map((item) => ({value: item.id, label: `${fullTime(item.modified_at)} · ${formatBytes(item.size)}`}))},

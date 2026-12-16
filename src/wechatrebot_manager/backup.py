@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -29,8 +30,10 @@ def _is_sqlite_file(path: Path) -> bool:
     try:
         with _fs_path(path).open("rb") as handle:
             return handle.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise BackupError("无法检查备份文件，已保留原备份。") from exc
 
 
 def _snapshot_sqlite_file(source: Path, snapshot_dir: Path) -> Path | None:
@@ -42,11 +45,15 @@ def _snapshot_sqlite_file(source: Path, snapshot_dir: Path) -> Path | None:
     try:
         src_conn = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         dst_conn = sqlite3.connect(target, timeout=5)
-        src_conn.backup(dst_conn)
+        def progress(status: int, remaining: int, total: int) -> None:
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise BackupError("数据库正在使用，请停止服务后重试。")
+        src_conn.backup(dst_conn, pages=512, progress=progress)
+        if dst_conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise BackupError("数据库快照未通过完整性检查。")
         return target
-    except (OSError, sqlite3.Error):
-        target.unlink(missing_ok=True)
-        return None
+    except (OSError, sqlite3.Error) as exc:
+        raise BackupError("数据库快照创建失败，已取消备份并保留原文件。") from exc
     finally:
         if dst_conn is not None:
             dst_conn.close()
@@ -61,6 +68,12 @@ BACKUP_ROOTS = (
     "app/astrbot/data/plugin_data/astrbot_plugin_livingmemory",
     "app/astrbot/data/plugin_data/astrbot_plugin_angel_heart",
     "app/astrbot/data/self_learning_data",
+    "app/astrbot/data/knowledge_base",
+    "app/astrbot/data/plugin_data/jiang_knowledge_base",
+    "app/astrbot/data/plugin_data/jiang_instant_memo",
+    "app/astrbot/data/plugin_data/astrbot_plugin_twitter",
+    "app/astrbot/data/plugin_data/jiang_bili",
+    "app/astrbot/data/plugin_data/jiang_delivery",
 )
 BACKUP_FILES = (
     "app/astrbot/data/cmd_config.json",
@@ -68,6 +81,15 @@ BACKUP_FILES = (
 )
 MAX_RESTORE_BYTES = 10 * 1024**3
 MAX_RESTORE_FILES = 100_000
+MAX_MANIFEST_BYTES = 32 * 1024**2
+_INSTALLATION_CONTROL = frozenset({"config/installed-payload.json", "data/chat-history.db",
+                                  "data/chat-history.db-wal", "data/chat-history.db-shm",
+                                  "data/chat-history.db-journal"})
+
+
+def account_fingerprint(account_id: str) -> str:
+    value = str(account_id or "").strip()
+    return hashlib.sha256(("wrb-backup-v1:" + value).encode()).hexdigest() if value else ""
 
 
 class BackupError(RuntimeError):
@@ -111,7 +133,8 @@ def backup_source_files(install_root: str | Path) -> tuple[tuple[Path, Path], ..
         if not source_root.is_dir() or _is_link(source_root):
             raise BackupError(f"备份目录不是安全的普通目录：{name}")
         for path in sorted(source_root.rglob("*")):
-            if _license_path(path.relative_to(root).parts):
+            if (_license_path(path.relative_to(root).parts)
+                    or path.relative_to(root).as_posix().casefold() in _INSTALLATION_CONTROL):
                 continue
             relative_to_source = path.relative_to(source_root)
             if "backups" in relative_to_source.parts:
@@ -128,9 +151,121 @@ def backup_source_files(install_root: str | Path) -> tuple[tuple[Path, Path], ..
     return tuple(files)
 
 
+_PARTITIONS = {"jiang_knowledge_base", "jiang_instant_memo", "jiang_delivery",
+               "jiang_bili", "astrbot_plugin_twitter"}
+_POLICY_FILES = {"data/manager/group-policies.json", "data/manager/private-chat-policies.json"}
+
+
+def _belongs(relative: Path, owner: str) -> bool:
+    parts = tuple(p.casefold() for p in relative.parts)
+    if len(parts) > 4 and parts[:4] == ("app", "astrbot", "data", "plugin_data") and parts[4] in _PARTITIONS:
+        return (len(parts) > 7 and parts[5] == "accounts" and parts[6] == owner
+                and bool(owner) and not parts[-1].endswith(".tmp"))
+    return True
+
+
+def _partition_policy(source: Path, account_id: str, existing: Path | None = None) -> str:
+    try:
+        data = json.loads(source.read_text("utf-8-sig"))
+        accounts = data["accounts"]
+        if not isinstance(accounts, dict) or data.get("schema_version") != 1:
+            raise ValueError
+        merged = {}
+        if existing and existing.is_file():
+            merged = json.loads(existing.read_text("utf-8-sig"))["accounts"]
+            if not isinstance(merged, dict):
+                raise ValueError
+        merged.pop(account_id, None)
+        if account_id in accounts:
+            merged[account_id] = accounts[account_id]
+        return json.dumps({**data, "accounts": merged}, ensure_ascii=False)
+    except (OSError, KeyError, ValueError, TypeError) as exc:
+        raise BackupError("无法确认聊天策略的账号归属，已停止操作。") from exc
+
+
+_SCHEDULE_FILE = "data/manager/scheduled-tasks.db"
+_SCHEDULE_TABLES = ("scheduled_tasks", "scheduled_task_runs", "scheduled_task_deliveries", "scheduled_task_owners")
+
+
+def _partition_schedules(snapshot: Path, account: str, *, restore: bool = False, existing: Path | None = None):
+    """Rebuild in a clean file so free SQLite pages cannot contain another login's data."""
+    from .task_store import TaskStore
+
+    clean = snapshot.with_name(uuid.uuid4().hex + ".db")
+    try:
+        with TaskStore(clean)._connect() as target:
+            for source, selected in ((snapshot, True), (existing, False)):
+                if source is None or not source.exists():
+                    continue
+                with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as raw:
+                    raw.row_factory = sqlite3.Row
+                    raw.execute("BEGIN")
+                    tables = {row[0] for row in raw.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+                    if tables - set(_SCHEDULE_TABLES) or "scheduled_tasks" not in tables:
+                        raise BackupError("定时任务数据库版本不匹配，已保留原文件。")
+                    relation = "=" if selected else "!="
+                    for table in _SCHEDULE_TABLES:
+                        if table not in tables:
+                            continue
+                        cols = [c[1] for c in target.execute(f"PRAGMA table_info({table})")]
+                        fields = ",".join(cols)
+                        where = f"account_id {relation} ?"
+                        if table == "scheduled_task_deliveries":
+                            where = f"run_id IN (SELECT id FROM scheduled_task_runs WHERE {where})"
+                        for row in raw.execute(f"SELECT {fields} FROM {table} WHERE {where}", (account,)):
+                            item = dict(row)
+                            if table in ("scheduled_tasks", "scheduled_task_runs"):
+                                key = "payload" if table == "scheduled_tasks" else "task"
+                                body = json.loads(item[key])
+                                if body.get("account_id") != item["account_id"]:
+                                    raise BackupError("任务内容与微信归属不一致。")
+                            if restore and selected:
+                                if table == "scheduled_tasks" and not item["deleted"]:
+                                    body["enabled"] = False
+                                    item.update(enabled=0, next_due=None, revision=item["revision"] + 1,
+                                                status="draft" if body.get("draft") else "paused",
+                                                payload=json.dumps(body, ensure_ascii=False))
+                                elif table == "scheduled_task_runs" and item["status"] == "running":
+                                    item["status"] = "interrupted"
+                                elif table == "scheduled_task_deliveries" and item["status"] in ("pending", "sending"):
+                                    item.update(status="canceled", message="备份恢复后已取消，请核实原投递结果。")
+                            target.execute(f"INSERT INTO {table} ({fields}) VALUES ({','.join('?' for _ in cols)})",
+                                           tuple(item[col] for col in cols))
+            if target.execute("PRAGMA foreign_key_check").fetchone():
+                raise BackupError("定时任务关联记录不一致。")
+        clean.replace(snapshot)
+    except (OSError, ValueError, AttributeError, TypeError, sqlite3.Error) as exc:
+        raise BackupError("无法按微信账号核对定时任务，已保留原文件。") from exc
+    finally:
+        clean.unlink(missing_ok=True)
+
+
+def _suspend_restored_jobs(staged: Path, relative: Path, account_id: str):
+    key = relative.as_posix().casefold()
+    if "/plugin_data/jiang_instant_memo/accounts/" in key and key.endswith("/memo.db"):
+        with closing(sqlite3.connect(staged)) as db, db:
+            for table in ("notes", "tasks", "receipts", "settings"):
+                if db.execute(f"SELECT 1 FROM {table} WHERE account IS NOT ? LIMIT 1", (account_id,)).fetchone():
+                    raise BackupError("备忘数据包含其他微信账号，不能恢复。")
+            db.execute("""UPDATE tasks SET state='paused',version=version+1,reason='从备份恢复，请核实后启用'
+                          WHERE state='active'""")
+    if "/plugin_data/jiang_bili/accounts/" in key and key.endswith("/subscriptions.db"):
+        with closing(sqlite3.connect(staged)) as db, db:
+            db.execute("UPDATE subscriptions SET paused=1")
+    if "/plugin_data/astrbot_plugin_twitter/accounts/" in key and key.endswith("/twitter_subs.json"):
+        subs = json.loads(staged.read_text("utf-8"))
+        for author in subs.values():
+            for item in author["subscribers"].values():
+                item["status"] = False
+        staged.write_text(json.dumps(subs, ensure_ascii=False), encoding="utf8")
+
+
 def create_customer_backup(
     install_root: str | Path,
     destination: str | Path,
+    *,
+    account_id: str = "",
 ) -> dict[str, object]:
     root = Path(install_root).expanduser().resolve()
     target = Path(destination).expanduser().resolve()
@@ -157,7 +292,18 @@ def create_customer_backup(
         snapshotted_dbs: set[str] = set()
         prepared_sources: list[tuple[Path, Path, Path]] = []
         for source, relative in sources:
+            if not _belongs(relative, account_fingerprint(account_id)):
+                continue
+            if account_id and relative.as_posix().casefold() in _POLICY_FILES:
+                part = sqlite_snapshot_dir / relative.name
+                part.write_text(_partition_policy(source, account_id), encoding="utf-8")
+                prepared_sources.append((part, source, relative))
+                continue
             snap = _snapshot_sqlite_file(source, sqlite_snapshot_dir)
+            if account_id and relative.as_posix().casefold() == _SCHEDULE_FILE:
+                if not snap:
+                    raise BackupError("定时任务快照无效。")
+                _partition_schedules(snap, account_id)
             if snap is not None:
                 snapshotted_dbs.add(relative.as_posix().casefold())
                 prepared_sources.append((snap, source, relative))
@@ -198,6 +344,7 @@ def create_customer_backup(
                 "schema_version": 1,
                 "product": "WeChat ReBot",
                 "manager_version": __version__,
+                "account_fingerprint": account_fingerprint(account_id),
                 "created_at_utc": datetime.now(timezone.utc).isoformat(),
                 "contains_sensitive_configuration": True,
                 "roots": [*BACKUP_ROOTS, *BACKUP_FILES],
@@ -208,6 +355,7 @@ def create_customer_backup(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             )
         with zipfile.ZipFile(temporary) as archive:
+            _validated_restore_entries(archive)
             bad = archive.testzip()
             if bad is not None:
                 raise BackupError(f"备份压缩包校验失败：{bad}")
@@ -278,7 +426,7 @@ def _validated_restore_entries(
             raise BackupError("备份解压后大小超过安全上限。")
         info_by_name[key] = info
     manifest_info = info_by_name.get("backup-manifest.json")
-    if manifest_info is None or manifest_info.file_size > 4 * 1024 * 1024:
+    if manifest_info is None or manifest_info.file_size > MAX_MANIFEST_BYTES:
         raise BackupError("备份清单缺失或过大。")
     try:
         manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
@@ -314,7 +462,8 @@ def _validated_restore_entries(
         if info is None or info.file_size != size:
             raise BackupError(f"备份文件缺失或大小不匹配：{relative.as_posix()}")
         expected_names.add(key)
-        entries.append((info, relative, digest.upper()))
+        if key not in _INSTALLATION_CONTROL and _belongs(relative, manifest.get("account_fingerprint", "")):
+            entries.append((info, relative, digest.upper()))
     extras = names - expected_names
     if extras:
         raise BackupError(f"备份包含未登记文件：{sorted(extras)[0]}")
@@ -324,6 +473,9 @@ def _validated_restore_entries(
 def restore_customer_backup(
     install_root: str | Path,
     backup_path: str | Path,
+    *,
+    account_id: str = "",
+    require_owner: bool = False,
 ) -> dict[str, object]:
     root = Path(install_root).expanduser().resolve()
     source = Path(backup_path).expanduser().resolve()
@@ -357,7 +509,12 @@ def restore_customer_backup(
     rollback_failed = False
     try:
         with zipfile.ZipFile(source) as archive:
-            _, entries = _validated_restore_entries(archive)
+            manifest, entries = _validated_restore_entries(archive)
+            owner = manifest.get("account_fingerprint")
+            if owner and owner != account_fingerprint(account_id):
+                raise BackupError("此备份属于其他微信账号，请登录原账号并验证授权。")
+            if require_owner and not owner:
+                raise BackupError("旧备份没有可核验的微信账号标识，已隔离保留，未覆盖本机数据。")
             for info, relative, expected in entries:
                 staged = stage / relative
                 fs_staged = _fs_path(staged)
@@ -366,8 +523,15 @@ def restore_customer_backup(
                     shutil.copyfileobj(source_handle, target_handle, 1024 * 1024)
                 if sha256_file(fs_staged) != expected:
                     raise BackupError(f"备份文件校验失败：{relative.as_posix()}")
+                if account_id:
+                    if relative.as_posix().casefold() in _POLICY_FILES:
+                        merged = _partition_policy(fs_staged, account_id, _checked_target(root, relative))
+                        fs_staged.write_text(merged, encoding="utf-8")
+                    if relative.as_posix().casefold() == _SCHEDULE_FILE:
+                        _partition_schedules(fs_staged, account_id, restore=True, existing=_checked_target(root, relative))
+                    _suspend_restored_jobs(fs_staged, relative, account_id)
 
-        create_customer_backup(root, recovery_point)
+        create_customer_backup(root, recovery_point, account_id=account_id)
         extended_stage = extended_windows_path(stage)
         staged_relatives = sorted(
             path.relative_to(extended_stage)

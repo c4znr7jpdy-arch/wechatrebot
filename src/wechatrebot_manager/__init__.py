@@ -1,3 +1,3 @@
 """Commercial bootstrap and release helpers for WeChat ReBot."""
 
-__version__ = "1.0.39"
+__version__ = "1.0.40"

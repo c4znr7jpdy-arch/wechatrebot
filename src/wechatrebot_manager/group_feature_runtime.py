@@ -16,6 +16,8 @@ DEFAULT_GROUP_FEATURES = (
     "astrbot_plugin_office_assistant",
     "astrbot_plugin_music",
     "astrbot_plugin_parser",
+    "jiang_knowledge_base",
+    "jiang_instant_memo",
     "astrbot_plugin_twitter",
     "astrbot_plugin_qq_group_daily_analysis",
     "jiang_commands",
@@ -105,7 +107,7 @@ def conversation_plugins(
 
 async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterable[Any],
                         *, policy_path: Path | None = None,
-                        command_handler: str | None = None) -> list[str] | None:
+                        command_handler: str | None = None, dispatch: bool = False) -> list[str] | None:
     """Apply conversation policy and session grants to a live event."""
     try:
         from astrbot.core.star.session_plugin_manager import SessionPluginManager
@@ -147,6 +149,33 @@ async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterab
                 for star in stars:
                     if getattr(star, "root_dir_name", "") == module:
                         result.difference_update({module, getattr(star, "name", "")})
+        if event.get_platform_name() == "aiocqhttp":
+            try:
+                from astrbot.core.jiang.service import account_mode, service_question
+            except ModuleNotFoundError:
+                # The standalone policy also runs in the manager without an engine.
+                # Once a service profile can exist, never silently revert to chat.
+                if (Path.cwd() / "data/plugin_data/jiang_knowledge_base/accounts").exists():
+                    raise
+            else:
+                mode = account_mode(account, event.unified_msg_origin)
+                if mode["mode"] == "service":
+                    for star in stars:
+                        if getattr(star, "root_dir_name", "") in {
+                            "astrbot_plugin_angel_heart", "astrbot_plugin_proactive_chat",
+                            "astrbot_plugin_self_learning", "meme_manager", "jiang_repeater",
+                            "jiang_mimo_emoji_voice",
+                        }:
+                            result.difference_update({star.root_dir_name, getattr(star, "name", "")})
+                    if dispatch and "jiang_knowledge_base" not in result:
+                        # Only the primary dispatcher may issue the fixed response.
+                        # A permission check or a background task never sends it.
+                        if mode.get("fallback") and service_question(
+                            event.message_str or "", event.get_group_id(), event.is_at_or_wake_command
+                        ):
+                            event.is_at_or_wake_command = True
+                            await event.send(event.plain_result(mode["fallback"]))
+                        return None
         return sorted(result)
     except Exception:
         _LOGGER.warning("Plugin permissions could not be verified; execution denied.")

@@ -44,6 +44,8 @@ _MAX_MEME_PACK_UPLOAD_BYTES = 120 * 1024 * 1024
 
 
 _SHARED_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
+    "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
     "/theme-tokens.css": ("theme-tokens.css", "text/css; charset=utf-8"),
     "/feature-page-theme.js": ("feature-page-theme.js", "text/javascript; charset=utf-8"),
     "/feature-page-overrides.css": ("feature-page-overrides.css", "text/css; charset=utf-8"),
@@ -122,6 +124,8 @@ def _normalize_plugin_extension_endpoint(endpoint: str) -> str:
 def _extension_body_limit(upstream_path: str, content_type: str) -> int:
     if not content_type.casefold().startswith("multipart/form-data;"):
         return _MAX_BODY_BYTES
+    if urlsplit(upstream_path).path == "/api/plug/jiang_knowledge_base/upload":
+        return 32 * 1024 * 1024 + 64 * 1024
     if urlsplit(upstream_path).path == "/api/plug/meme_manager/packs/import":
         return _MAX_MEME_PACK_UPLOAD_BYTES
     return _MAX_UPLOAD_BYTES

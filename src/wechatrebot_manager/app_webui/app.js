@@ -461,15 +461,31 @@
     if (Object.hasOwn(status, "history_account")) {
       state.historyAccessAccount = String(status.history_account || "").trim();
     }
-    // A failed probe does not establish logout or account replacement. Retain
-    // the verified view while all history reads and actions are paused.
+    // A session-aware bridge must revalidate even if the same account logs back in.
+    // Legacy bridges can only suspend reads while the account probe is pending.
     const historyAccount = !accountStatusAvailable && current !== "LICENSE_PAUSED"
-      ? state.historyAccount
+      ? (state.historySession ? "" : state.historyAccount)
       : state.historyAccessAccount === undefined
       ? (accountStatusAvailable ? String(runtime.wechat_identity || "").trim() : state.historyAccount)
       : (wechatLoggedIn && String(runtime.wechat_identity).trim() === state.historyAccessAccount ? state.historyAccessAccount : "");
 
-    if (historyAccount !== state.historyAccount) {
+    const accountSession = String(runtime.account_session || "");
+    if (historyAccount !== state.historyAccount || ((state.historySession || accountSession) && accountSession !== state.historySession)) {
+      if (state.historyAccount || state.historySession) coreSettings.accountChanged();
+      if (state.featureDetail?.account_scoped && $("#featurePageFrame")) {
+        // Destroy both frames, including outstanding requests and their drafts, on a new login.
+        state.featurePageLoad += 1;
+        state.featureLoad += 1;
+        state.featurePageDirty = state.featurePageBusy = false;
+        state.selectedFeature = "";
+        state.featureDetail = null;
+        $("#featureDetail").classList.remove("native-page", "has-reference");
+        const notice = document.createElement("p");
+        notice.className = "empty-state";
+        notice.textContent = "微信登录状态已变化，原页面已关闭。请核对账号后重新打开该功能。";
+        $("#featureDetail").replaceChildren(notice);
+      }
+      state.historySession = accountSession;
       state.historyAccount = historyAccount;
       invalidateHistoryState();
       renderHistoryAccountGate(historyAccount);

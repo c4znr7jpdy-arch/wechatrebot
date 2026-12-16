@@ -7,13 +7,16 @@ from typing import Any
 
 # Paths use the delivered upstream schema. Omitted settings remain in Advanced.
 _GUIDES = {
+    "jiang_instant_memo": ("记录备忘并按北京时间提醒","发送“记一下，报价单在蓝色文件夹”或“半小时后提醒我发文件”。","个人提醒需要添加机器人为微信好友。群公开提醒仅供已核实的管理员使用。", ()),
+    "jiang_knowledge_base": ("用本机知识库为回复提供依据","选择向量模型并导入资料，测试检索后在机器人配置或方案模板中绑定。","远程模型可能收到资料片段与问题，请确认资料使用权限。", ()),
+    "jiang_bili": ("按会话订阅 B 站 UP 主","在链接解析选择 B 站 UP 主订阅，输入 UID，测试后选择目标。","在群聊或私聊管理单独授予推送权限。", ()),
     "astrbot_plugin_office_assistant": ("读取文件并生成办公文档", "直接说“生成 Word 周报”或“整理成 Excel”；上传文件后可用 /doc list 查看，再用 /doc use 加要求继续处理。", "需要支持工具调用的聊天模型。默认仅管理员和白名单用户可用；群聊还需在群聊管理允许 Office 助手。PDF 转换可用性见 /pdf_status，复杂 Excel 本机脚本默认关闭。", ("permission_settings.allow_all_users", "permission_settings.whitelist_users", "trigger_settings.enable_features_in_group", "trigger_settings.require_at_in_group", "file_settings.max_file_size_mb", "file_settings.auto_delete_files", "feature_settings.enable_pdf_conversion", "preview_settings.enable")),
     "astrbot_plugin_angel_heart": ("协调群聊接话和多人上下文", "先到群聊&私聊管理选择群聊和回复方式；需要调整上下文长度时再打开专属配置页。", "它不会建立独立长期记忆库；会话上下文仍受回复引擎的上下文范围限制。", ()),
     "astrbot_plugin_bittorrent": ("按关键词查找资源索引", "先填写可用的资源索引站地址，再调整返回数量。", "只检索有权访问和使用的内容；索引站需要可访问。", ("magnet_search.base_url", "magnet_search.max_results", "magnet_search.enable_preview")),
     "astrbot_plugin_livingmemory": ("记住重要对话并在需要时回忆", "先在模型设置中选择 Embedding 文本向量模型和聊天模型，再保持智能召回。", "需要单独配置 Embedding 模型；Grok 等聊天模型不能替代。明确回忆会检索，普通问候默认跳过。", ("provider_settings.embedding_provider_id", "provider_settings.llm_provider_id", "recall_engine.auto_recall_mode", "recall_engine.top_k", "reflection_engine.summary_trigger_rounds")),
     "astrbot_plugin_mimo_tts_clone": ("把文字读成指定声音", "打开专属配置页填写语音服务密钥，管理授权音色、使用范围和语音参数；需要概率发送语音时，在页面中开启自动语音并调整触发概率。", "需要 MiMo 语音服务和已授权的参考音频；自动语音会产生服务用量。", ()),
     "astrbot_plugin_music": ("在聊天中点歌", "群聊直接发送“点歌 七里香”，无需点名机器人。", "点歌属于对当前消息的回复，不受主动推送开关影响。音乐能否播放取决于平台和歌曲授权。", ()),
-    "astrbot_plugin_parser": ("解析聊天中的抖音等分享链接", "启用后直接发送分享链接，使用内置推荐配置即可。", "部分平台可能受登录状态或网络环境影响；普通使用无需填写参数。", ()),
+    "astrbot_plugin_parser": ("解析分享链接并总结 B 站视频", "发送“总结 + 视频链接”或“省流 + 视频链接”。管理员私聊发送 /登录B站 可扫码。", "订阅推送需在群聊或私聊管理中独立授权。", ()),
     "astrbot_plugin_patch_at_wxid": ("识别微信群里的点名", "保持启用即可，无需填写参数。", "这是微信兼容功能；关闭后可能影响群聊点名识别。", ()),
     "astrbot_plugin_proactive_chat": ("按指定范围主动聊天", "微信群在群聊&私聊管理中允许主动聊天，无需另填群聊名单；私聊仍需填写对象列表，再打开对应开关。", "群聊总开关控制所有已允许的群；频率、免打扰和随机插话在本功能设置中调整。旧版运行环境需同步更新插件后才能省去群聊名单。", ("friend_settings.enable", "friend_settings.session_list", "group_settings.enable", "group_settings.group_idle_trigger_minutes")),
     "astrbot_plugin_qq_group_daily_analysis": ("整理近 1 天或 7 天的群聊报告", "从管理器的群聊列表选择自动日报群，不需要在群里发送命令。", "使用当前机器人账号成功接收后保存在本机的群消息；安装前或连接离线期间的消息无法补拉。生成报告还会调用回复模型。", ()),
@@ -39,6 +42,9 @@ _GUIDES = {
 # Curated from the plugin's HELP_DATA. Keep this customer-facing list stable
 # even when the plugin source contains internal or administrator-only helpers.
 _COMMANDS = {
+    "jiang_instant_memo": ({"title": "使用方式", "items": (("记一下，明天带文件", "发送“我的备忘”查询，或用“半小时后提醒我发文件”设置提醒"),)},),
+    "jiang_knowledge_base": ({"title": "使用方式", "items": (("导入文档或标准问答", "在机器人配置里按需绑定本账号的知识库"),)},),
+    "jiang_bili": ({"title": "使用方式", "items": (("输入 UP 主 UID", "测试拉取后为群或好友添加订阅"),)},),
     "astrbot_plugin_office_assistant": (
         {"title": "办公文档", "items": (
             ("生成 Word 周报", "用自然语言描述内容，生成后发回文件"),
@@ -258,6 +264,9 @@ _COMMANDS = {
 # audience, readiness, recommendation.  This is product guidance only: it never
 # toggles, deletes, or rewrites a customer's existing plugin configuration.
 _ASSESSMENTS = {
+    "jiang_instant_memo": ("群聊常用","可本地使用","群内查询会引导至本人私聊，工作日为周一至周五。"),
+    "jiang_knowledge_base": ("群管理常用","需要文本向量模型","先测试检索效果，再切换到专业客服。"),
+    "jiang_bili": ("兴趣选配","需要 B 站访问","先测试拉取，首次添加只记录最新动态。"),
     "astrbot_plugin_office_assistant": ("办公选配", "需要聊天模型和用户授权", "适合文档、基础表格和基础 PPT；管理员先私聊试用，再按需开放用户和群聊。PDF 转换依赖 Office 或 LibreOffice。"),
     "astrbot_plugin_angel_heart": ("群聊常用", "可用但已纠正名称", "保留。适合多人群聊的接话与上下文协调，但不应宣传为长期记忆。"),
     "astrbot_plugin_bittorrent": ("群聊常用", "默认开启", "可直接使用 /bt 加关键词检索；结果来自外部索引，请确认内容授权并遵守当地规则。"),
@@ -324,6 +333,12 @@ def get_plugin_guide(module_name: str) -> dict[str, Any]:
 
 def common_schema(module_name: str, schema: dict[str, Any]) -> dict[str, Any]:
     """Project by known paths without changing schema values or defaults."""
+    if module_name == "astrbot_plugin_parser":
+        if "summary_enabled" not in schema:
+            return {}
+        visible = ("summary_enabled", "summary_auto", "summary_style", "summary_model",
+                   "debounce_interval", "source_max_size", "source_max_minute", "audio_to_file")
+        return {key: copy.deepcopy(schema[key]) for key in visible if key in schema}
     if module_name in _HIDE_ALL_SETTINGS:
         return {}
     paths = get_plugin_guide(module_name).get("common_fields", ())

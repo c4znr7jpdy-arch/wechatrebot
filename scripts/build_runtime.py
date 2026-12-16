@@ -366,6 +366,12 @@ def _apply_astrbot_patch(commercial_root: Path, site_packages: Path) -> None:
         _run(command, cwd=commercial_root)
 
 
+    # The engine is reconstructed in app/engine/python after the application
+    # sources. Install the shared modules in the package actually on sys.path.
+    shutil.copytree(commercial_root / "runtime/jiang_shared", site_packages / "astrbot/core/jiang",
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+
+
 def _assert_runtime_boundary(site_packages: Path) -> None:
     astrbot_root = site_packages / "astrbot"
     if not astrbot_root.is_dir():

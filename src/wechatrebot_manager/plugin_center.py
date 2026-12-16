@@ -293,6 +293,11 @@ class PluginCenterService:
             entries.append(
                 {
                     "id": _public_plugin_id(plugin.catalog_key),
+                    **({"link_tab": {
+                        "astrbot_plugin_parser": "解析与 B 站总结",
+                        "astrbot_plugin_twitter": "推特订阅",
+                        "jiang_bili": "B 站 UP 主订阅",
+                    }[plugin.catalog_key]} if plugin.catalog_key in {"astrbot_plugin_parser", "astrbot_plugin_twitter", "jiang_bili"} else {}),
                     "display_name": plugin.display_name,
                     "enabled": plugin.enabled,
                     "configurable": plugin.configurable,
@@ -481,6 +486,10 @@ class PluginCenterService:
             )
         return {
             "id": public_id,
+            **({"account_scoped": True} if module_name in {
+                "astrbot_plugin_twitter", "jiang_bili", "jiang_knowledge_base", "jiang_instant_memo"
+            } else {}),
+            **({"document_upload": True} if module_name == "jiang_knowledge_base" else {}),
             "display_name": item.display_name,
             "enabled": item.enabled,
             "configurable": item.configurable,

@@ -45,8 +45,11 @@ window.createChatProfiles = function (helpers) {
     container.innerHTML = '<p class="subtle" role="status">正在读取配置方案…</p>';
     try {
       const [profiles, chats, statuses] = await readProfiles(account);
+      const service = helpers.readService ? await helpers.readService().catch(() => null) : null;
+      if (service?.account_id && service.account_id !== account) throw new Error("微信登录已变化，请重新打开此聊天。");
       if (!current()) return;
-      const key = bindingKey(id, kind, profiles, chats);
+      const origin = service?.platform ? service.platform + (kind === "private" ? ":FriendMessage:" : ":GroupMessage:") + id : "";
+      const key = bindingKey(id, kind, profiles, chats) || origin;
       const saved = profiles.bindings?.[key] || "";
       const choices = templateChoices(profiles, saved);
       const missing = choices.missing;
@@ -54,6 +57,31 @@ window.createChatProfiles = function (helpers) {
       const decision = status?.last_decision;
       container.innerHTML = `<label class="chat-profile-field"><span>配置方案</span><select aria-label="配置方案" ${!key || missing ? "disabled" : ""}>${choices.markup}</select></label><p class="chat-profile-note" role="status">${!key ? "此联系人尚无对话记录，使用全局默认；产生消息后可绑定模板。" : missing ? "保留原绑定，请恢复连接后重新读取。" : "对话参数跟随所选方案；切换时确认应用。"}</p><p class="chat-decision">最近决策：${decision ? `${decision.should_reply ? "回复" : "不回复"} · ${esc(decision.summary || "暂无说明")}` : "暂无可用记录"}</p>`;
       const select = container.querySelector("select");
+      let reapply = null;
+      const markModes = () => {
+        if (!service?.modes) return;
+        const scoped = service.modes.bindings[origin] || "";
+        for (const option of select.options) {
+          if (option.value === "__manage_templates__") continue;
+          const config = service.modes.profiles[option.value] || service.modes.profiles[""];
+          const libraries = (config?.libraries || []).map(key => service.rows?.find(r => r.id === key)?.name || "资料不可用");
+          option.textContent += (config?.mode === "service" ? " · 专业客服" : " · 日常聊天")
+            + (libraries.length ? " · " + libraries.join("、") : "");
+        }
+        reapply?.remove();
+        if (scoped !== select.value && (service.modes.profiles[select.value] || service.modes.profiles[scoped])) {
+          const warning = document.createElement("p");
+          warning.className = "chat-profile-note";
+          warning.textContent = "此为旧模板绑定。请为当前微信重新应用方案，才会使用该模板的知识库。";
+          const repair = document.createElement("button");
+          repair.className = "row-action"; repair.type = "button"; repair.textContent = "为当前微信应用此方案";
+          repair.onclick = () => { if (!select.disabled) applyBinding(true); };
+          warning.append(repair);
+          reapply = warning;
+          container.append(warning);
+        }
+      };
+      markModes();
       const note = container.querySelector('[role="status"]');
       let binding = saved;
       let blocked = !key || missing;
@@ -66,13 +94,20 @@ window.createChatProfiles = function (helpers) {
         readbackPending = true; select.disabled = true; retry.disabled = true;
         try {
           const verified = await request("GET", "profiles");
+          if (service?.modes) {
+            const refreshed = await helpers.readService();
+            if (refreshed.token !== service.token || refreshed.account_id !== account) throw new Error("微信登录已变化。");
+            service.modes = refreshed.modes;
+          }
           if (!current()) return;
           binding = verified.bindings?.[key] || "";
           const choices = templateChoices(verified, binding);
           blocked = choices.missing;
-          select.innerHTML = choices.markup; select.value = binding;
+          select.innerHTML = choices.markup; select.value = binding; markModes();
           readbackPending = false; retry.remove();
           note.textContent = choices.missing ? "操作已提交；当前绑定的配置方案暂不可用，请恢复方案后重新读取规则。"
+            : service?.modes && (service.modes.bindings[origin] || "") !== binding
+              ? "聊天方案和客服绑定不一致，请重新核对当前微信的方案。"
             : binding === expected ? "配置方案已应用并回读确认。"
             : "操作已提交；重新读取的当前方案与所选方案不同，已显示当前结果，请核对其他窗口的修改。";
         } catch (_error) {
@@ -85,11 +120,11 @@ window.createChatProfiles = function (helpers) {
           if (current()) { select.disabled = blocked || readbackPending; retry.disabled = false; }
         }
       }
-      select.addEventListener("change", () => {
+      function applyBinding(repair = false) {
         const next = select.value;
         select.value = binding;
         if (next === "__manage_templates__") { void openCoreTemplates(); return; }
-        if (next === binding || !current()) return;
+        if ((!repair && next === binding) || !current()) return;
         confirmAction({title: "应用配置方案？", message: "只更新此聊天的对话参数方案，群聊或私聊的开关、功能权限和定时规则保持原样。", confirmText: "应用方案", intent: "primary", onConfirm: async () => {
           if (!current()) throw new Error("聊天或微信账号已变化，请重新选择。");
           select.disabled = true;
@@ -97,7 +132,23 @@ window.createChatProfiles = function (helpers) {
             const latest = await request("GET", "profiles");
             if (!current()) throw new Error("聊天或微信账号已变化，请重新选择。");
             if ((latest.bindings?.[key] || "") !== binding) throw new Error("配置方案已被其他窗口修改，请重新选择聊天后重试。");
-            await request("POST", "bindings/set", {chat_id: key, template_id: next});
+            if (service?.modes) {
+              const priorScoped = service.modes.bindings[origin] || "";
+              const changed = await request("POST","service",{action:"bind",target:id,account_id:account,
+                template:next,revision:service.modes.revision,token:service.token});
+              service.modes = changed.modes;
+              try {
+                if (!current()) throw new Error("微信登录已变化，请重新读取。");
+                if (!repair) await request("POST", "bindings/set", {chat_id: key, template_id: next});
+              } catch (error) {
+                const reverted = await request("POST","service",{action:"bind",target:id,account_id:account,
+                  template:priorScoped,revision:service.modes.revision,token:service.token});
+                service.modes = reverted.modes;
+                throw error;
+              }
+            } else {
+              await request("POST", "bindings/set", {chat_id: key, template_id: next});
+            }
             window.dispatchEvent(new Event("chat-profiles-changed"));
             if (!current()) return;
             binding = next; select.value = binding;
@@ -108,7 +159,8 @@ window.createChatProfiles = function (helpers) {
             throw error;
           } finally { if (current()) select.disabled = blocked || readbackPending; }
         }});
-      });
+      }
+      select.addEventListener("change", () => applyBinding());
     } catch (error) {
       if (!current()) return;
       container.innerHTML = `<p class="subtle" role="status">配置方案暂不可用：${esc(error.message || "请连接机器人后重试")}。聊天规则仍可编辑。</p>`;

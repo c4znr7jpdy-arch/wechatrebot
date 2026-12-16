@@ -1,0 +1,347 @@
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -1,4 +1,21 @@
+ {
++    "summary_enabled": {
++        "description": "允许 B 站视频总结和追问",
++        "hint": "默认只在明确要求总结或省流时调用。字幕、简介等片段会发送给所选模型。",
++        "type": "bool", "default": true
++    },
++    "summary_auto": {
++        "description": "解析视频时自动附上总结",
++        "hint": "自动总结会增加模型调用次数。", "type": "bool", "default": false
++    },
++    "summary_style": {
++        "description": "总结形式", "type": "string", "default": "精简看点",
++        "options": ["精简看点", "章节笔记"]
++    },
++    "summary_model": {
++        "description": "总结模型", "type": "string", "_special": "select_provider",
++        "default": "", "hint": "留空跟随当前会话的聊天模型。"
++    },
+     "whitelist": {
+         "description": "解析白名单",
+         "hint": "请填写会话ID (可用命令sid查看), 一旦添加了白名单，则只有白名单会话发的链接会触发解析，优先级比黑名单高。留空表示不限制",
+--- a/core/parsers/bilibili/__init__.py
++++ b/core/parsers/bilibili/__init__.py
+@@ -155,16 +155,7 @@
+         # 处理分 p
+         page_info = video_info.extract_info_with_page(page_num)
+ 
+-        # 获取 AI 总结（默认提示）
+         ai_summary = ""
+-        if self.login._credential:
+-            try:
+-                cid = await video.get_cid(page_info.index)
+-                ai_conclusion = await video.get_ai_conclusion(cid)
+-                ai_conclusion = convert(ai_conclusion, AIConclusion)
+-                ai_summary = ai_conclusion.summary
+-            except Exception:
+-                ai_summary = "哔哩哔哩 cookie 未配置或失效, 无法使用 AI 总结"
+ 
+         url = f"https://bilibili.com/{video_info.bvid}"
+         url += f"?p={page_info.index + 1}" if page_info.index > 0 else ""
+--- a/core/parsers/bilibili/login.py
++++ b/core/parsers/bilibili/login.py
+@@ -1,132 +1,54 @@
++"""Bind credentials to one login and one async parsing request."""
+ import asyncio
++from contextlib import contextmanager
++from contextvars import ContextVar
+ import json
+-from collections.abc import AsyncGenerator
+ 
+-from bilibili_api import Credential
+ from bilibili_api.login_v2 import QrCodeLogin, QrCodeLoginEvents
+-
+-from astrbot.api import logger
+-
+-from ...config import PluginConfig
++from astrbot.core.jiang.account import current
++from astrbot.core.jiang.bili import credential, credential_file
+ 
+ 
+ class BilibiliLogin:
+-    """哔哩哔哩登录类"""
++    def __init__(self, config):
++        self.context = config.context
++        self._who = ContextVar("bilibili_account", default=None)
+ 
+-    def __init__(self, config: PluginConfig):
+-        self.credential_file = config.data_dir / "cookies" / "bilibili_credential.json"
+-        self.raw_cookies = config.parser.bilibili.cookies
+-        self._credential: Credential | None = None
+-
+-    def _save_credential(self):
+-        """存储哔哩哔哩登录凭证"""
+-        if self._credential is None:
+-            return
+-        if not self._credential.has_sessdata():
+-            logger.warning("哔哩哔哩凭证缺少 SESSDATA, 跳过保存")
+-            return
+-
+-        self.credential_file.write_text(
+-            json.dumps(self._credential.get_cookies(), ensure_ascii=False)
+-        )
+-
+-    def _load_credential(self):
+-        """从文件加载哔哩哔哩登录凭证"""
+-        if not self.credential_file.exists():
+-            return
+-
+-        cookies = json.loads(self.credential_file.read_text())
+-        if "SESSDATA" not in cookies and "sessdata" in cookies:
+-            cookies["SESSDATA"] = cookies["sessdata"]
+-        if "DedeUserID" not in cookies and "dedeuserid" in cookies:
+-            cookies["DedeUserID"] = cookies["dedeuserid"]
+-        credential = Credential.from_cookies(cookies)
+-        if credential.has_sessdata():
+-            self._credential = credential
+-        else:
+-            logger.warning(f"哔哩哔哩凭证文件缺少 SESSDATA: {self.credential_file}")
+-
+-    async def login_with_qrcode(self) -> bytes:
+-        """通过二维码登录获取哔哩哔哩登录凭证"""
+-        self._qr_login = QrCodeLogin()
+-        await self._qr_login.generate_qrcode()
+-
+-        qr_pic = self._qr_login.get_qrcode_picture()
+-        return qr_pic.content
+-
+-    async def check_qr_state(self) -> AsyncGenerator[str, None]:
+-        """检查二维码登录状态"""
+-        scan_tip_pending = True
+-
+-        for _ in range(30):
+-            state = await self._qr_login.check_state()
+-            match state:
+-                case QrCodeLoginEvents.DONE:
+-                    yield "登录成功"
+-                    self._credential = self._qr_login.get_credential()
+-                    self._save_credential()
+-                    break
+-                case QrCodeLoginEvents.CONF:
+-                    if scan_tip_pending:
+-                        yield "二维码已扫描, 请确认登录"
+-                        scan_tip_pending = False
+-                case QrCodeLoginEvents.TIMEOUT:
+-                    yield "二维码过期, 请重新生成"
+-                    break
+-            await asyncio.sleep(2)
+-        else:
+-            yield "二维码登录超时, 请重新生成"
+-
+-    def _cookies_to_dict(self, cookies_str: str) -> dict[str, str]:
+-        """将 cookies 字符串转换为字典"""
+-        res = {}
+-        for cookie in cookies_str.split(";"):
+-            name, value = cookie.strip().split("=", 1)
+-            res[name] = value
+-        return res
+-
+-    async def _init_credential(self):
+-        """初始化哔哩哔哩登录凭证"""
+-        if not self.raw_cookies:
+-            self._load_credential()
+-            return
+-
+-        credential = Credential.from_cookies(self._cookies_to_dict(self.raw_cookies))
+-        if await credential.check_valid():
+-            logger.info(f"`parser_bili_ck` 有效, 保存到 {self.credential_file}")
+-            self._credential = credential
+-            self._save_credential()
+-        else:
+-            logger.info(f"`parser_bili_ck` 已过期, 尝试从 {self.credential_file} 加载")
+-            self._load_credential()
++    @contextmanager
++    def bind(self, who):
++        token = self._who.set(who)
++        try:
++            yield
++        finally:
++            self._who.reset(token)
+ 
+     @property
+-    async def credential(self) -> Credential | None:
+-        """哔哩哔哩登录凭证"""
++    async def credential(self):
++        who = self._who.get()
++        if who is None:
++            return None
++        await current(self.context, who)
++        return await credential(who)
+ 
+-        if self._credential is None:
+-            await self._init_credential()
+-            return self._credential
+-
+-        if not self._credential.has_sessdata():
+-            self._load_credential()
+-            if self._credential is None or not self._credential.has_sessdata():
+-                logger.warning("哔哩哔哩凭证缺少 SESSDATA, 请重新登录")
+-                return None
+-
+-        if not await self._credential.check_valid():
+-            logger.warning("哔哩哔哩凭证已过期, 请重新配置")
+-            return None
+-
+-        if await self._credential.check_refresh():
+-            logger.info("哔哩哔哩凭证需要刷新")
+-            if self._credential.has_ac_time_value() and self._credential.has_bili_jct():
+-                await self._credential.refresh()
+-                logger.info(f"哔哩哔哩凭证刷新成功, 保存到 {self.credential_file}")
+-                self._save_credential()
+-            else:
+-                logger.warning(
+-                    "哔哩哔哩凭证刷新需要包含 `SESSDATA`, `ac_time_value` 项"
+-                )
+-
+-        return self._credential
++    async def scan(self, who):
++        qr = QrCodeLogin()
++        await qr.generate_qrcode()
++        yield qr.get_qrcode_picture().content
++        pending = True
++        for _ in range(30):
++            state = await qr.check_state()
++            await current(self.context, who)
++            if state == QrCodeLoginEvents.DONE:
++                path = credential_file(who)
++                temp = path.with_suffix(".tmp")
++                temp.write_text(json.dumps(qr.get_credential().get_cookies()), encoding="utf-8")
++                temp.replace(path)
++                yield "登录成功"
++                return
++            if state == QrCodeLoginEvents.CONF and pending:
++                pending = False
++                yield "二维码已扫描，请确认登录。"
++            if state == QrCodeLoginEvents.TIMEOUT:
++                break
++            await asyncio.sleep(2)
++        yield "二维码已过期，请重新登录。"
+--- a/main.py
++++ b/main.py
+@@ -14,6 +14,8 @@
+     AiocqhttpMessageEvent,
+ )
+ 
++from astrbot.core.jiang.bili import VideoAssistant, parse_video
++from astrbot.core.jiang.account import current
+ from .core.arbiter import ArbiterContext, EmojiLikeArbiter
+ from .core.clean import CacheCleaner
+ from .core.config import PluginConfig
+@@ -29,6 +31,7 @@
+     def __init__(self, context: Context, config: AstrBotConfig):
+         super().__init__(context)
+         self.cfg = PluginConfig(config, context=context)
++        self.summary = VideoAssistant(context, config)
+         # 渲染器
+         self.renderer = Renderer(self.cfg)
+         # 下载器
+@@ -55,6 +58,8 @@
+ 
+     async def terminate(self):
+         """插件卸载时触发"""
++        for job in list(self.summary.active.values()):
++            job.cancel()
+         # 关下载器里的会话
+         await self.downloader.close()
+         # 关所有解析器里的会话 (去重后的实例)
+@@ -223,18 +228,36 @@
+                     raw_self_id,
+                 )
+ 
++        bili = isinstance(self.parser_map[keyword], BilibiliParser)
++        want_summary = bili and self.summary.requested(event.message_str)
++        identity = await current(self.context, event=event) if bili else None
++        if identity:
++            umo = identity.token + ":" + umo
++
+         # 基于link防抖
+         link = searched.group(0)
+         if self.debouncer.hit_link(umo, link):
++            if want_summary and parse_video(link):
++                await self.send_summary(event, link)
++                return
+             logger.warning(f"[链接防抖] 链接 {link} 在防抖时间内，跳过解析")
+             return
+ 
+         # 解析
+-        parse_res = await self.parser_map[keyword].parse(keyword, searched)
++        parser = self.parser_map[keyword]
++        if bili:
++            with parser.login.bind(identity):
++                parse_res = await parser.parse(keyword, searched)
++            await current(self.context, identity, event=event)
++        else:
++            parse_res = await parser.parse(keyword, searched)
+ 
+         # 基于资源ID防抖
+         resource_id = parse_res.get_resource_id()
+         if self.debouncer.hit_resource(umo, resource_id):
++            if want_summary and parse_video(parse_res.url):
++                await self.send_summary(event, parse_res.url)
++                return
+             logger.warning(f"[资源防抖] 资源 {resource_id} 在防抖时间内，跳过发送")
+             return
+ 
+@@ -249,8 +272,41 @@
+             event.is_at_or_wake_command = True
+         try:
+             await self.sender.send_parse_result(event, parse_res)
++            if bili and parse_video(parse_res.url):
++                await current(self.context, identity, event=event)
++                key = (identity.account, identity.session, event.unified_msg_origin, str(event.get_sender_id()))
++                self.summary.recent.put(key, parse_video(parse_res.url))
++                if want_summary:
++                    await self.send_summary(event, parse_res.url)
+         finally:
+             event.is_at_or_wake_command = was_wake
++
++    async def send_summary(self, event, link):
++        result = await self.summary.answer(event, link)
++        if result:
++            wake = event.is_at_or_wake_command
++            try:
++                event.is_at_or_wake_command = True
++                await event.send(event.plain_result(result))
++            finally:
++                event.is_at_or_wake_command = wake
++
++    @filter.llm_tool(name="summarize_bilibili_video")
++    async def summarize_bilibili_video(self, event: AstrMessageEvent, question: str = "", link: str = "") -> str:
++        """根据字幕或公开资料总结 B 站视频，也可追问本人最近半小时的视频。
++
++        Args:
++            question(string): 针对视频的问题。
++            link(string): 明确指定的视频链接或 BV 号。留空追问本人最近的视频。
++        """
++        umo = event.unified_msg_origin
++        if umo in self.cfg.blacklist or (self.cfg.whitelist and umo not in self.cfg.whitelist):
++            return "此聊天未启用解析。"
++        return await self.summary.answer(event, link, question)
++
++    @filter.command("取消总结")
++    async def stop_summary(self, event: AstrMessageEvent):
++        yield event.plain_result(await self.summary.cancel(event))
+ 
+     @filter.permission_type(filter.PermissionType.ADMIN)
+     @filter.command("开启解析")
+@@ -273,7 +329,13 @@
+     async def login_bilibili(self, event: AstrMessageEvent):
+         """扫码登录B站"""
+         parser: BilibiliParser = self._get_parser_by_type(BilibiliParser)  # type: ignore
+-        qrcode = await parser.login.login_with_qrcode()
+-        yield event.chain_result([Image.fromBytes(qrcode)])
+-        async for msg in parser.login.check_qr_state():
+-            yield event.plain_result(msg)
++        if not event.is_private_chat():
++            yield event.plain_result("请在管理员私聊中扫码登录。")
++            return
++        identity = await current(self.context, event=event)
++        async for output in parser.login.scan(identity):
++            await current(self.context, identity, event=event)
++            if isinstance(output, bytes):
++                yield event.chain_result([Image.fromBytes(output)])
++            else:
++                yield event.plain_result(output)
