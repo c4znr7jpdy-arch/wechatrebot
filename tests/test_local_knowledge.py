@@ -117,3 +117,28 @@ def test_service_never_returns_a_different_products_terms(question, facts):
     answer = asyncio.run(grounded(question, [{"content": f} for f in facts],
                                   {"fallback":"请核实"}, model))
     assert answer == "请核实"
+
+
+def test_removed_core_template_no_longer_selects_private_library(tmp_path, monkeypatch):
+    import json
+    import sys
+    from types import SimpleNamespace
+    from runtime.jiang_shared.service import account_mode
+    from runtime.jiang_shared.account import Identity
+    monkeypatch.setitem(sys.modules, "astrbot.core.utils.astrbot_path",
+                        SimpleNamespace(get_astrbot_plugin_data_path=lambda: str(tmp_path)))
+    user = Identity("account", "wechat", "login")
+    store = Modes(user.folder(tmp_path / "jiang_knowledge_base"))
+    origin = user.origin("buyer")
+    store.save("", {"mode": "chat"}, set())
+    store.save("template", {"mode":"service", "libraries":["123"]}, {"123"})
+    store.bind(origin, "template")
+    path = tmp_path / "astrbot_plugin_angel_heart/chat_profiles.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({"templates":[{"id":"template"}]}))
+    assert account_mode("account", origin)["mode"] == "service"
+    path.write_text(json.dumps({"templates":[]}))
+    assert account_mode("account", origin)["mode"] == "chat"
+    path.write_text("broken")
+    with pytest.raises(ValueError):
+        account_mode("account", origin)

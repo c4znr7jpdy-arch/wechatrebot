@@ -38,3 +38,30 @@ def test_backup_never_adopts_other_login_and_reminders_restore_paused(tmp_path):
     assert json.loads(group_policy.read_text())["accounts"] == {"alice":{},"bob":{"new":True}}
     assert Notebook(folders/account_fingerprint("alice")).tasks("alice")[0]["state"] == "paused"
     assert Notebook(folders/account_fingerprint("bob")).tasks("bob")[0]["state"] == "active"
+
+
+def test_admin_schedule_archive_includes_only_verified_rows_and_preserves_new_foreign_jobs(tmp_path):
+    from test_task_store import task
+    from wechatrebot_manager.task_store import TaskStore
+    root = tmp_path / "install"
+    _install(root)
+    name = "data/manager/scheduled-tasks.db"
+    store = TaskStore(root / name)
+    for owner in ("wxid_A","wxid_B"):
+        item = store.save({**task(task_id=owner+"-1"), "account_id": owner})
+        store.claim_due(datetime.fromisoformat(item["next_run_time"])+timedelta(seconds=3),owner)
+    path = tmp_path / "customer.zip"
+    create_customer_backup(root,path,account_id="wxid_A")
+    with ZipFile(path) as archive:
+        blob = archive.read(name)
+        assert b"wxid_B" not in blob
+        (tmp_path / "inspection.db").write_bytes(blob)
+        snapshot = TaskStore(tmp_path / "inspection.db")
+        assert len(snapshot.list("wxid_A")) == 1 and not snapshot.list("wxid_B")
+    store.save({**task(task_id="wxid_B-2"), "account_id": "wxid_B"})
+    before = store.list("wxid_B")
+    restore_customer_backup(root,path,account_id="wxid_A",require_owner=True)
+    assert store.list("wxid_B") == before and len(before) == 2
+    assert not store.get("wxid_A", "wxid_A-1")["enabled"]
+    assert store.runs("wxid_A", "wxid_A-1")[0]["status"] != "running"
+    assert store.runs("wxid_B", "wxid_B-1")[0]["status"] == "running"
