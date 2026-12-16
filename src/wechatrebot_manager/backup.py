@@ -29,8 +29,10 @@ def _is_sqlite_file(path: Path) -> bool:
     try:
         with _fs_path(path).open("rb") as handle:
             return handle.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise BackupError("无法检查备份文件，已保留原备份。") from exc
 
 
 def _snapshot_sqlite_file(source: Path, snapshot_dir: Path) -> Path | None:
@@ -42,11 +44,15 @@ def _snapshot_sqlite_file(source: Path, snapshot_dir: Path) -> Path | None:
     try:
         src_conn = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         dst_conn = sqlite3.connect(target, timeout=5)
-        src_conn.backup(dst_conn)
+        def progress(status: int, remaining: int, total: int) -> None:
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise BackupError("数据库正在使用，请停止服务后重试。")
+        src_conn.backup(dst_conn, pages=512, progress=progress)
+        if dst_conn.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise BackupError("数据库快照未通过完整性检查。")
         return target
-    except (OSError, sqlite3.Error):
-        target.unlink(missing_ok=True)
-        return None
+    except (OSError, sqlite3.Error) as exc:
+        raise BackupError("数据库快照创建失败，已取消备份并保留原文件。") from exc
     finally:
         if dst_conn is not None:
             dst_conn.close()
@@ -61,6 +67,11 @@ BACKUP_ROOTS = (
     "app/astrbot/data/plugin_data/astrbot_plugin_livingmemory",
     "app/astrbot/data/plugin_data/astrbot_plugin_angel_heart",
     "app/astrbot/data/self_learning_data",
+    "app/astrbot/data/knowledge_base",
+    "app/astrbot/data/plugin_data/jiang_knowledge_base",
+    "app/astrbot/data/plugin_data/jiang_instant_memo",
+    "app/astrbot/data/plugin_data/astrbot_plugin_twitter",
+    "app/astrbot/data/plugin_data/jiang_bili",
 )
 BACKUP_FILES = (
     "app/astrbot/data/cmd_config.json",
@@ -68,6 +79,15 @@ BACKUP_FILES = (
 )
 MAX_RESTORE_BYTES = 10 * 1024**3
 MAX_RESTORE_FILES = 100_000
+MAX_MANIFEST_BYTES = 32 * 1024**2
+_INSTALLATION_CONTROL = frozenset({"config/installed-payload.json", "data/chat-history.db",
+                                  "data/chat-history.db-wal", "data/chat-history.db-shm",
+                                  "data/chat-history.db-journal"})
+
+
+def account_fingerprint(account_id: str) -> str:
+    value = str(account_id or "").strip()
+    return hashlib.sha256(("wrb-backup-v1:" + value).encode()).hexdigest() if value else ""
 
 
 class BackupError(RuntimeError):
@@ -111,7 +131,8 @@ def backup_source_files(install_root: str | Path) -> tuple[tuple[Path, Path], ..
         if not source_root.is_dir() or _is_link(source_root):
             raise BackupError(f"备份目录不是安全的普通目录：{name}")
         for path in sorted(source_root.rglob("*")):
-            if _license_path(path.relative_to(root).parts):
+            if (_license_path(path.relative_to(root).parts)
+                    or path.relative_to(root).as_posix().casefold() in _INSTALLATION_CONTROL):
                 continue
             relative_to_source = path.relative_to(source_root)
             if "backups" in relative_to_source.parts:
@@ -131,6 +152,8 @@ def backup_source_files(install_root: str | Path) -> tuple[tuple[Path, Path], ..
 def create_customer_backup(
     install_root: str | Path,
     destination: str | Path,
+    *,
+    account_id: str = "",
 ) -> dict[str, object]:
     root = Path(install_root).expanduser().resolve()
     target = Path(destination).expanduser().resolve()
@@ -198,6 +221,7 @@ def create_customer_backup(
                 "schema_version": 1,
                 "product": "WeChat ReBot",
                 "manager_version": __version__,
+                "account_fingerprint": account_fingerprint(account_id),
                 "created_at_utc": datetime.now(timezone.utc).isoformat(),
                 "contains_sensitive_configuration": True,
                 "roots": [*BACKUP_ROOTS, *BACKUP_FILES],
@@ -208,6 +232,7 @@ def create_customer_backup(
                 json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
             )
         with zipfile.ZipFile(temporary) as archive:
+            _validated_restore_entries(archive)
             bad = archive.testzip()
             if bad is not None:
                 raise BackupError(f"备份压缩包校验失败：{bad}")
@@ -278,7 +303,7 @@ def _validated_restore_entries(
             raise BackupError("备份解压后大小超过安全上限。")
         info_by_name[key] = info
     manifest_info = info_by_name.get("backup-manifest.json")
-    if manifest_info is None or manifest_info.file_size > 4 * 1024 * 1024:
+    if manifest_info is None or manifest_info.file_size > MAX_MANIFEST_BYTES:
         raise BackupError("备份清单缺失或过大。")
     try:
         manifest = json.loads(archive.read(manifest_info).decode("utf-8"))
@@ -314,7 +339,8 @@ def _validated_restore_entries(
         if info is None or info.file_size != size:
             raise BackupError(f"备份文件缺失或大小不匹配：{relative.as_posix()}")
         expected_names.add(key)
-        entries.append((info, relative, digest.upper()))
+        if key not in _INSTALLATION_CONTROL:
+            entries.append((info, relative, digest.upper()))
     extras = names - expected_names
     if extras:
         raise BackupError(f"备份包含未登记文件：{sorted(extras)[0]}")
@@ -324,6 +350,9 @@ def _validated_restore_entries(
 def restore_customer_backup(
     install_root: str | Path,
     backup_path: str | Path,
+    *,
+    account_id: str = "",
+    require_owner: bool = False,
 ) -> dict[str, object]:
     root = Path(install_root).expanduser().resolve()
     source = Path(backup_path).expanduser().resolve()
@@ -357,7 +386,12 @@ def restore_customer_backup(
     rollback_failed = False
     try:
         with zipfile.ZipFile(source) as archive:
-            _, entries = _validated_restore_entries(archive)
+            manifest, entries = _validated_restore_entries(archive)
+            owner = manifest.get("account_fingerprint")
+            if owner and owner != account_fingerprint(account_id):
+                raise BackupError("此备份属于其他微信账号，请登录原账号并验证授权。")
+            if require_owner and not owner:
+                raise BackupError("旧备份没有可核验的微信账号标识，已隔离保留，未覆盖本机数据。")
             for info, relative, expected in entries:
                 staged = stage / relative
                 fs_staged = _fs_path(staged)
@@ -367,7 +401,7 @@ def restore_customer_backup(
                 if sha256_file(fs_staged) != expected:
                     raise BackupError(f"备份文件校验失败：{relative.as_posix()}")
 
-        create_customer_backup(root, recovery_point)
+        create_customer_backup(root, recovery_point, account_id=account_id)
         extended_stage = extended_windows_path(stage)
         staged_relatives = sorted(
             path.relative_to(extended_stage)

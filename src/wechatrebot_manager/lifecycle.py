@@ -130,12 +130,19 @@ class LifecycleController:
         license_client: LicenseClient | None = None,
     ) -> None:
         self.install_root = Path(install_root).expanduser().resolve()
+        from .version_slots import read_current_slot, reconcile_slot_defaults
+
+        pending = True
         try:
-            apply_content_service_defaults(self.install_root)
+            pending = bool((read_current_slot(self.install_root) or {}).get("pending_update_id"))
+            if not pending:
+                reconcile_slot_defaults(self.install_root)
+                apply_content_service_defaults(self.install_root)
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("热点与天气默认配置未能写入，请检查本机内容服务配置。")
         try:
-            migrate_service_domains(self.install_root)
+            if not pending:
+                migrate_service_domains(self.install_root)
         except (OSError, ValueError):
             logging.getLogger(__name__).warning("服务域名迁移未能完成，请检查本机配置文件权限。")
         self.licenses = license_client or LicenseClient(self.install_root)

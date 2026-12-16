@@ -630,7 +630,23 @@ def _seed_missing_default_configs(version_root: Path, install_root: Path) -> Non
         fs_target = extended_windows_path(target)
         if not fs_target.exists() and not _is_link(fs_target):
             fs_target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(fs_source, fs_target)
+            # Never replace a file created during startup by another writer.
+            temporary = fs_target.with_name("." + uuid.uuid4().hex + ".seed")
+            try:
+                shutil.copy2(fs_source, temporary)
+                try:
+                    os.link(temporary, fs_target)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    if os.name != "nt":
+                        raise
+                    try:
+                        os.rename(temporary, fs_target)
+                    except FileExistsError:
+                        pass
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 def _switch_with_environment(
@@ -691,14 +707,8 @@ def apply_ab_update(
     if not prepared.shell_executable.is_file() or _is_link(prepared.shell_executable):
         raise PayloadError("目标运行壳可执行文件缺失。")
 
-    _seed_missing_default_configs(prepared.version_root, root)
-    from .domain_migration import migrate_service_domains
-
-    try:
-        migrate_service_domains(root)
-    except (OSError, ValueError):
-        pass
-
+    # Shared customer files must stay untouched until the new shell has
+    # confirmed startup. A refused switch or shell rollback needs no undo.
     update_id = uuid.uuid4().hex
     _switch_with_environment(prepared, root, update_id, current_version)
     Logger = UpdateLogger(root)

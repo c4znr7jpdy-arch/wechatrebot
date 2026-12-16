@@ -228,9 +228,11 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
         )
         self._private_policies = PrivateChatPolicyService(self._install_root)
         self._experience = ExperienceService(self._install_root)
+        self._maintenance_account = ""
         self._maintenance = CustomerMaintenanceService(
             self._install_root,
             is_running=self._runtime_active,
+            verified_account=self._verified_maintenance_account,
         )
         self._catalog = load_error_catalog(self._install_root)
         self._window: Any | None = None
@@ -600,6 +602,8 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
             else ""
         )
         result["history_account"] = self._authorized_history_account(account)
+        if account:
+            self._maintenance_account = result["history_account"]
         return result
 
     def check_environment(self) -> dict[str, object]:
@@ -1010,11 +1014,16 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
             return self._failed(exc, "15001")
 
 
+    def _verified_maintenance_account(self) -> str:
+        # Never infer ownership from a stopped service or installation path.
+        return self._authorized_history_account(getattr(self, "_maintenance_account", ""))
+
     def _maintenance_service(self) -> CustomerMaintenanceService:
         return getattr(
             self,
             "_maintenance",
-            CustomerMaintenanceService(self._install_root, is_running=self._runtime_active),
+            CustomerMaintenanceService(self._install_root, is_running=self._runtime_active,
+                                       verified_account=self._verified_maintenance_account),
         )
 
     def get_maintenance(self) -> dict[str, object]:

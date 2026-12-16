@@ -14,6 +14,7 @@ from . import __version__
 from .backup import (
     BackupError,
     _validated_restore_entries,
+    account_fingerprint,
     backup_source_files,
     create_customer_backup,
     restore_customer_backup,
@@ -162,12 +163,22 @@ class CustomerMaintenanceService:
         install_root: str | Path,
         *,
         is_running: Callable[[], bool] | None = None,
+        verified_account: Callable[[], str] | None = None,
     ) -> None:
         self.install_root = Path(install_root).expanduser().resolve()
         self.backup_root = self.install_root / "backups"
         self.diagnostic_root = self.install_root / "logs"
+        self._verified_account = verified_account
         self._is_running = is_running or (lambda: _default_runtime_active(self.install_root))
         self._mutation_lock = threading.Lock()
+
+    def _backup_owner(self) -> str:
+        if self._verified_account is None:
+            return ""
+        account = self._verified_account()
+        if not account:
+            raise MaintenanceError("请在本次打开控制台后登录原微信并校验授权，再停止机器人进行备份或恢复。")
+        return account
 
     def _runtime_active(self) -> bool:
         try:
@@ -277,7 +288,10 @@ class CustomerMaintenanceService:
             self.backup_root.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             target = self.backup_root / f"robot-backup-{timestamp}.zip"
-            result = create_customer_backup(self.install_root, target)
+            try:
+                result = create_customer_backup(self.install_root, target, account_id=self._backup_owner())
+            except BackupError as exc:
+                raise MaintenanceError(str(exc)) from exc
             return {
                 **result,
                 "id": target.name,
@@ -293,6 +307,12 @@ class CustomerMaintenanceService:
         try:
             with zipfile.ZipFile(source) as archive:
                 manifest, entries = _validated_restore_entries(archive)
+                if self._verified_account is not None:
+                    owner = manifest.get("account_fingerprint")
+                    if not owner:
+                        raise MaintenanceError("旧备份无可核验的账号，已保留原件，未导入账号数据。")
+                    if owner != account_fingerprint(self._backup_owner()):
+                        raise MaintenanceError("微信账号与备份归属不一致，未恢复任何数据。")
                 group_counts: dict[str, dict[str, int]] = {}
                 total_bytes = 0
                 for info, relative, expected_digest in entries:
@@ -363,7 +383,11 @@ class CustomerMaintenanceService:
             # may take time for a large archive, during which the robot could be
             # started from another window.
             self._require_stopped("恢复备份")
-            result = restore_customer_backup(self.install_root, source)
+            try:
+                result = restore_customer_backup(self.install_root, source, account_id=self._backup_owner(),
+                                                 require_owner=self._verified_account is not None)
+            except BackupError as exc:
+                raise MaintenanceError(str(exc)) from exc
             recovery_point = Path(str(result["recovery_point"]))
             return {
                 "schema_version": 1,
