@@ -44,6 +44,8 @@ _MAX_MEME_PACK_UPLOAD_BYTES = 120 * 1024 * 1024
 
 
 _SHARED_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
+    "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
     "/theme-tokens.css": ("theme-tokens.css", "text/css; charset=utf-8"),
     "/feature-page-theme.js": ("feature-page-theme.js", "text/javascript; charset=utf-8"),
     "/feature-page-overrides.css": ("feature-page-overrides.css", "text/css; charset=utf-8"),

@@ -250,6 +250,18 @@
     },
     {
       "origin": "commercial",
+      "source": "runtime/jiang_shared",
+      "target": "app/astrbot/astrbot/core/jiang",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/jiang_bili",
+      "target": "app/astrbot/data/plugins/jiang_bili",
+      "exclude": ["__pycache__", "*.pyc"]
+    },
+    {
+      "origin": "commercial",
       "source": "runtime/jiang_capability_router",
       "target": "app/astrbot/data/plugins/jiang_capability_router"
     },

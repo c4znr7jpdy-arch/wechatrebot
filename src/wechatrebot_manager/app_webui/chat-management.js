@@ -1,6 +1,17 @@
 /* Chat management controller; the shell supplies shared services explicitly. */
 window.createChatManagement = function (helpers) {
   "use strict";
+  document.addEventListener("click", (event) => {
+    const action = event.target.closest?.("[data-grant-links]");
+    if (!action) return;
+    const form = action.closest("form");
+    for (const input of form.querySelectorAll('input[name="allowed_features"]')) {
+      if (["astrbot_plugin_parser","astrbot_plugin_twitter","jiang_bili"].includes(input.value) && !input.disabled && !input.checked) {
+        input.checked = true;
+        input.dispatchEvent(new Event("change", {bubbles: true}));
+      }
+    }
+  });
   const {
     $,
     $$,
@@ -579,7 +590,7 @@ window.createChatManagement = function (helpers) {
       <div id="groupChatProfile" class="chat-profile"></div>
       <div class="toggle-line"><span><strong>在本群使用机器人</strong></span><span class="toggle"><input id="groupBotEnabled" name="bot_enabled" type="checkbox" ${policy.bot_enabled ? "checked" : ""}><label class="toggle-track" for="groupBotEnabled" aria-label="切换本群机器人"></label><span>${policy.bot_enabled ? "已启用" : "已停用"}</span></span></div>
       <label><span>回复方式</span><select name="reply_mode"><option value="mention" ${policy.reply_mode === "mention" ? "selected" : ""}>仅在点名或引用时回复（推荐）</option><option value="natural" ${policy.reply_mode === "natural" ? "selected" : ""}>相关话题可自然参与</option><option value="off" ${policy.reply_mode === "off" ? "selected" : ""}>不回复</option></select></label>
-      <details class="advanced-details"><summary>可用功能</summary><div class="option-grid compact-options group-feature-options">${featureChoices || "<span class='subtle'>当前没有可分配的功能</span>"}</div></details>
+      <details class="advanced-details"><summary>可用功能</summary><button type="button" class="button ghost" data-grant-links>一起勾选解析、推特和 UP 主订阅</button><div class="option-grid compact-options group-feature-options">${featureChoices || "<span class='subtle'>当前没有可分配的功能</span>"}</div></details>
       <details class="advanced-details"><summary>定时任务与安静时段</summary>
       <div class="toggle-line"><span><strong>接收已配置的定时任务</strong></span><span class="toggle"><input id="groupScheduledEnabled" name="scheduled_enabled" type="checkbox" ${policy.scheduled_enabled !== false ? "checked" : ""}><label class="toggle-track" for="groupScheduledEnabled" aria-label="切换本群定时任务"></label><span>${policy.scheduled_enabled !== false ? "已允许" : "已暂停"}</span></span></div>
       <div class="toggle-line"><span><strong>定时任务安静时段</strong></span><span class="toggle"><input id="groupQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="groupQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="groupQuietEnabled" aria-label="切换本群安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span></div>
@@ -1006,7 +1017,7 @@ window.createChatManagement = function (helpers) {
       <details class="advanced-details"><summary>更多私聊规则</summary><div class="toggle-line"><span><strong>安静时段</strong></span><span class="toggle"><input id="privateQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="privateQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="privateQuietEnabled" aria-label="切换此私聊安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span></div>
       <div class="field-pair quiet-hours-fields" id="privateQuietHoursFields" ${quiet.enabled ? "" : "hidden"}><label><span>开始</span><input name="quiet_start" type="time" value="${escapeHtml(quiet.start || "22:00")}"></label><label><span>结束</span><input name="quiet_end" type="time" value="${escapeHtml(quiet.end || "08:00")}"></label></div>
       <label class="private-scheduled-limit"><span>每日定时消息上限</span><input name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><small>填 0 表示暂停该联系人的定时推送。</small></label>
-      </details><details class="advanced-details"><summary>可用功能</summary>
+      </details><details class="advanced-details"><summary>可用功能</summary><button type="button" class="button ghost" data-grant-links>一起勾选解析、推特和 UP 主订阅</button>
       <p>勾选机器人在这段私聊中可以使用的功能。未单独配置的联系人沿用新安装默认启用范围。</p>
       <div class="option-grid compact-options private-feature-options">${choices || "<span class='subtle'>当前没有可分配的功能</span>"}</div></details>
     </form>`;

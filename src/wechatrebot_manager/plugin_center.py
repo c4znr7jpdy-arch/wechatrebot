@@ -293,6 +293,11 @@ class PluginCenterService:
             entries.append(
                 {
                     "id": _public_plugin_id(plugin.catalog_key),
+                    **({"link_tab": {
+                        "astrbot_plugin_parser": "解析与 B 站总结",
+                        "astrbot_plugin_twitter": "推特订阅",
+                        "jiang_bili": "B 站 UP 主订阅",
+                    }[plugin.catalog_key]} if plugin.catalog_key in {"astrbot_plugin_parser", "astrbot_plugin_twitter", "jiang_bili"} else {}),
                     "display_name": plugin.display_name,
                     "enabled": plugin.enabled,
                     "configurable": plugin.configurable,

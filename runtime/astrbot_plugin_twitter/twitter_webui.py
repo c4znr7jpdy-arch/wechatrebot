@@ -68,10 +68,26 @@ class TwitterWebUIController:
         for endpoint, handler, methods, description in routes:
             self.context.register_web_api(
                 f"/{PLUGIN_NAME}/{endpoint}",
-                handler,
+                self._bound(handler, methods) if getattr(self.plugin, "account_store", None) else handler,
                 methods,
                 description,
             )
+
+    def _bound(self, handler, methods):
+        async def checked():
+            store = self.plugin.account_store
+            try:
+                who = await store.bind()
+                if "POST" in methods:
+                    body = await self._payload()
+                    if not body or body.get("login_token") != who.token:
+                        raise PermissionError
+                result = await handler()
+                await store.check()
+                return result
+            except PermissionError:
+                return error_response("微信身份已变化或会话未获授权，请重新打开订阅页。", status_code=403)
+        return checked
 
     @staticmethod
     def _meta_value(meta: Any, field: str, default: str = "") -> str:
@@ -280,6 +296,26 @@ class TwitterWebUIController:
                     }
                 )
 
+        store = getattr(self.plugin, "account_store", None)
+        extra = {}
+        if store:
+            who = await store.check()
+            extra["login_token"] = who.token
+            extra["legacy_pending"] = store.path(who, "twitter_subs").with_suffix(".pending").is_file()
+            try:
+                friends = await store.api.contacts(self.context, who, groups=False)
+            except PermissionError:
+                raise
+            except Exception:
+                friends = {}
+                extra["friends_unavailable"] = True
+            by_session = {item["umo"]: item for item in other_sessions}
+            for friend, name in friends.items():
+                umo = who.origin(friend)
+                item = by_session.setdefault(umo, {"umo": umo, "platform_id": who.platform,
+                    "session_type": "FriendMessage", "session_id": friend, "subscriptions": []})
+                item.update(available=True, session_name=name)
+            other_sessions = list(by_session.values())
         groups = list(groups_by_umo.values())
         for group in groups:
             group["subscriptions"].sort(key=lambda row: row["username"].casefold())
@@ -300,6 +336,7 @@ class TwitterWebUIController:
 
         provider_name = str(getattr(self.plugin, "data_provider", "nitter"))
         return {
+            **extra,
             "provider": {
                 "name": provider_name,
                 "ready": bool(getattr(self.plugin, "_provider_ready", False)),
@@ -338,6 +375,13 @@ class TwitterWebUIController:
         parsed_umo: tuple[str, str, str],
     ) -> tuple[str, int] | None:
         platform_id, message_type, session_id = parsed_umo
+        store = getattr(self.plugin, "account_store", None)
+        if store:
+            who = await store.check()
+            if who.origin(session_id) != ":".join(parsed_umo):
+                return "会话类型与当前微信不匹配", 400
+            await store.api.allowed(self.context, who, session_id, PLUGIN_NAME, verify_contact=True)
+            return None
         if message_type != "GroupMessage":
             return "只能为群聊新增订阅", 400
 

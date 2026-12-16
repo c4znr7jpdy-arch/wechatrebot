@@ -2,7 +2,11 @@ import { parseBatch, BatchQueue } from "./batch.mjs";
 import { element as el, emptyState } from "./dom.mjs";
 import { initNetworkSettings } from "./network-settings.mjs";
 
-const bridge = window.AstrBotPluginPage;
+const pluginApi = window.AstrBotPluginPage;
+const bridge = {
+  apiGet: (...args) => pluginApi.apiGet(...args),
+  apiPost: (path, data) => pluginApi.apiPost(path, {...data, login_token: state.overview?.login_token}),
+};
 const deliveryModes = [["text", "文字"], ["card", "微信卡片"], ["screenshot", "截图图片"]];
 let defaultDeliveryMode = "text";
 
@@ -133,7 +137,9 @@ function renderRuntime() {
   }
 
   const failedSources = state.overview.group_sources.filter((source) => !source.available);
-  if (failedSources.length) {
+  if (state.overview.legacy_pending) {
+    setError("原库有未标明所属微信的订阅，已保留原记录并暂停投递。可在核实目标后重新添加。");
+  } else if (failedSources.length) {
     setError(
       `${failedSources.length} 个微信连接暂时无法读取群列表；已有订阅仍可管理。`,
     );
@@ -205,7 +211,7 @@ function renderDetail() {
       el("input", { id: "group-status", type: "checkbox", "data-umo": session.umo, checked: allEnabled }),
       el("span", {}, "全部推送")) : null;
   let addSection = null;
-  if (isGroup) {
+  if (isGroup || session.session_type === "FriendMessage") {
     addSection = session.available
       ? el("section", { class: "add-section" },
         el("div", { class: "section-title" }, "添加推主",
@@ -220,7 +226,7 @@ function renderDetail() {
           el("button", { class: "primary-button", type: "submit" }, "添加订阅"),
           el("button", { class: "secondary-button", type: "button", id: "open-batch" }, "批量添加")))
       : el("section", { class: "add-section" },
-        el("p", { class: "unavailable-note" }, "机器人当前未连接到这个群，暂不能新增订阅。"));
+        el("p", { class: "unavailable-note" }, "暂时无法确认这个群或好友，不能新增订阅。"));
   }
   elements.detailView.replaceChildren(
     el("header", { class: "detail-header" },
@@ -457,7 +463,7 @@ elements.detailView.addEventListener("input", (event) => {
 });
 
 function batchSession() {
-  return state.overview?.groups.find((session) => session.umo === state.batchTarget?.umo);
+  return currentSessions().find((session) => session.umo === state.batchTarget?.umo);
 }
 
 function batchPreview() {
@@ -518,7 +524,7 @@ function resetBatch() {
 
 function openBatch() {
   const session = selectedSession();
-  if (state.view !== "groups" || !session?.available || busy()) return;
+  if (!session?.available || busy()) return;
   if (state.batchTarget?.umo !== session.umo) resetBatch();
   state.batchTarget = { umo: session.umo, name: session.group_name, id: session.group_id, platform: session.platform_id };
   batch.target.textContent = `${session.group_name} · ${session.group_id} · ${session.platform_id}`;

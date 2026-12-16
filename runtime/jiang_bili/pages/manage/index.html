@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>B 站 UP 主订阅</title><link rel="stylesheet" href="/workspace.css"></head>
+<body><div id="status" role="status" aria-live="polite">正在核对微信身份…</div><main>
+<section id="new" data-draft>
+<header><h2>订阅 UP 主</h2><button id="refresh">重新读取</button></header>
+<p>首次订阅从最新一条开始。群和好友需单独允许此功能。测试只读取动态。</p>
+<div class="controls"><input class="grow" id="uid" aria-label="UID 或空间链接" placeholder="输入 UID 或 space.bilibili.com 空间链接"><button id="test">测试拉取</button></div>
+<small id="preview"></small>
+<div class="grid">
+<label>会话类型<select id="kind"><option value="group">群聊</option><option value="friend">好友</option></select></label>
+<label>推送目标<select id="target"><option value="">请选择会话</option></select></label>
+<label>动态范围<select id="scope"><option value="video">仅视频</option><option value="article">视频与专栏</option><option value="all">全部动态</option></select></label>
+</div>
+<header><label><input type="checkbox" id="ai">由聊天模型提炼标题看点</label><button id="add" class="primary">保存订阅</button></header>
+</section>
+<section><h2>当前订阅</h2><div id="rows"></div></section>
+<details id="settings" data-draft><summary>轮询与安静时段</summary>
+<div class="grid"><label>轮询间隔（分钟）<input type="number" min="5" max="1440" id="minutes" value="10"></label>
+<label>遇到会话安静时段<select id="quiet"><option value="delay">延后</option><option value="skip">跳过</option></select></label></div>
+<button id="save">保存设置</button></details>
+<details id="login" data-draft><summary>B 站登录 · <span id="auth"></span></summary>
+<p>管理员私聊发送 /登录B站 扫码，也可在此保存 Cookie。仅当前微信的总结和订阅共用，不随备份导出。</p>
+<input type="password" id="cookie" aria-label="Cookie" autocomplete="off" placeholder="粘贴 Cookie，仅在本机保存">
+<div class="controls"><button id="bind">验证并保存</button><button id="check">检查登录</button><button id="logout">退出登录</button></div></details>
+<details><summary>近期投递记录</summary><div id="history"></div></details>
+</main><script src="/workspace.js"></script><script src="./app.js"></script></body></html>

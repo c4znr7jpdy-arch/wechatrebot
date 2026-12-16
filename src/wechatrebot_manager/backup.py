@@ -72,6 +72,7 @@ BACKUP_ROOTS = (
     "app/astrbot/data/plugin_data/jiang_instant_memo",
     "app/astrbot/data/plugin_data/astrbot_plugin_twitter",
     "app/astrbot/data/plugin_data/jiang_bili",
+    "app/astrbot/data/plugin_data/jiang_delivery",
 )
 BACKUP_FILES = (
     "app/astrbot/data/cmd_config.json",

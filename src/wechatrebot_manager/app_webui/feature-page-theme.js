@@ -23,6 +23,7 @@
       const root = frameDocument?.documentElement;
       if (root) {
         root.dataset.theme = theme;
+        root.dataset.skin = document.documentElement.dataset.skin || "default";
         if (frameDocument.querySelector(".studio-shell")) {
           root.dataset.managerFeaturePage = "mimo";
           const styleId = "wechatrebot-feature-page-overrides";

@@ -119,3 +119,31 @@
                  CREATE TABLE IF NOT EXISTS messages (
                      id INTEGER PRIMARY KEY AUTOINCREMENT,
                      account_id TEXT NOT NULL DEFAULT '',
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+@@ -27,6 +27,7 @@
+ 
+ 
+ logger = logging.getLogger(__name__)
++_LOGIN_INSTANCE = uuid.uuid4().hex
+ 
+ 
+ def _safe_hook_diagnostics(error: HookApiError) -> str:
+@@ -838,6 +839,9 @@
+         echo = request.get("echo")
+         params = self._params(request)
+         expected_account = str(params.get("self_id") or request.get("self_id") or "").strip()
++        login_session = f"{_LOGIN_INSTANCE}:{getattr(self.state, 'account_epoch', 0)}"
++        if params.get("account_session") and params["account_session"] != login_session:
++            raise AccountChangedError("登录会话已变化，原请求已取消。")
+         if expected_account and expected_account != self.state.bot_wxid:
+             raise AccountChangedError("微信账号已变化，原账号请求已取消。")
+ 
+@@ -966,6 +970,7 @@
+         if action == "get_login_info":
+             return self._ok(
+                 {
++                    "account_session": login_session,
+                     "user_id": self.state.bot_wxid,
+                     "nickname": self.state.bot_nickname,
+                 },
