@@ -78,7 +78,7 @@ def test_delivery_manifests_install_every_non_excluded_plugin() -> None:
         and Path(item["target"]).parts[4] != "_nonebot_stubs.py"
     }
 
-    assert len(delivered) == 25
+    assert len(delivered) == 26
     assert delivered == feature_modules == source_modules
     assert excluded == {
         "astrbot_plugin_apis",

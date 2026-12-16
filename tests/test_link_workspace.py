@@ -1,0 +1,120 @@
+"""Use fakes for every external boundary. No bridge or live network is needed."""
+import asyncio
+import json
+from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+import pytest
+
+from runtime.jiang_shared.account import Identity, current, delivery_window, LeaseBook
+from runtime.jiang_shared.bili import RecentVideo, material, parse_video, parse_uid, summarize
+from runtime.jiang_bili.store import Feed, normalize_item
+
+
+def test_relogin_invalidates_workspace_and_credentials(tmp_path):
+    bot = NS(get_login_info=AsyncMock(return_value={"user_id": "A", "account_session": "s1"}))
+    ctx = NS(get_platform=lambda key: NS(bot=bot, meta=lambda: NS(id="wechat", name="aiocqhttp")))
+    who = asyncio.run(current(ctx))
+    assert who.account == "A"
+    bot.get_login_info.return_value["account_session"] = "s2"
+    with pytest.raises(PermissionError):
+        asyncio.run(current(ctx, who))
+    b = Identity("B", "wechat", "s3")
+    assert b.folder(tmp_path) != who.folder(tmp_path)
+    assert asyncio.run(current(ctx)).folder(tmp_path) == who.folder(tmp_path)
+    bot.get_login_info.return_value = {}
+    with pytest.raises(PermissionError):
+        asyncio.run(current(ctx))
+
+
+@pytest.mark.parametrize("value", ["1234", "https://space.bilibili.com/1234/video?x=1", "UID: 1234"])
+def test_uid(value):
+    assert parse_uid(value) == "1234"
+
+
+@pytest.mark.parametrize("value", ["https://example.org/1234", "", "0", "1234@chatroom", "1234.1"])
+def test_reject_non_account(value):
+    with pytest.raises(ValueError):
+        parse_uid(value)
+
+
+def test_video_selection_is_private_to_sender_and_login():
+    clock = [10]
+    mem = RecentVideo(clock=lambda: clock[0])
+    ref = parse_video("省流 https://www.bilibili.com/video/BV1xx411c7mD?p=2")
+    assert ref == ("BV1xx411c7mD", 2)
+    key = ("A", "s1", "group", "alice")
+    mem.put(key, ref)
+    for index in range(4):
+        other = list(key)
+        other[index] += "!"
+        assert mem.get(tuple(other)) is None
+    assert mem.get(key) == ref
+    clock[0] += 1900
+    assert mem.get(key) is None
+
+
+def test_subtitles_first_and_no_fabricated_timeline():
+    data = {"title": "小视频", "desc": "产品介绍", "pages": [{"part": "第一段"}]}
+    text, basis = material(data, [{"content": "字幕内容", "from": 61}], ["噪声"])
+    assert "字幕内容" in text and "噪声" not in text and "字幕" in basis
+    text, basis = material(data, [], ["高赞内容"])
+    assert "产品介绍" in text and "高赞内容" in text and "评论" in basis
+    model = AsyncMock(return_value="01:20 观点一")
+    output = asyncio.run(summarize(model, text, basis, "章节笔记", "第一段说了什么"))
+    assert "01:20" not in output and "依据" in output and "无字幕" in output
+    assert len(model.call_args.args[0]) < 17000
+    assert not asyncio.run(summarize(model, "", "", "章节笔记", ""))
+    model.assert_awaited_once()
+
+
+def test_cross_midnight_and_delivery_lease(tmp_path):
+    tz = timezone(timedelta(hours=8))
+    now = datetime(2026, 12, 16, 23, 45, tzinfo=tz)
+    rule = {"quiet_hours": {"enabled": True, "start": "22:00", "end": "08:00"}}
+    assert delivery_window(rule, now) == now.replace(day=17, hour=8, minute=0)
+    assert delivery_window(rule, now.replace(hour=12)) is None
+    with pytest.raises(PermissionError):
+        delivery_window({"scheduled_enabled": False}, now)
+    db = LeaseBook(tmp_path / "ledger.db")
+    assert db.reserve("peer", "run1", "2026-12-16", 2)
+    assert not LeaseBook(tmp_path / "ledger.db").reserve("peer", "run1", "2026-12-16", 2)
+    assert db.reserve("peer", "run2", "2026-12-16", 2)
+    assert not db.reserve("peer", "run3", "2026-12-16", 2)
+    assert db.reserve("other", "run3", "2026-12-16", 2)
+
+
+def test_feed_cursor_partial_success_and_restart(tmp_path):
+    db = Feed(tmp_path)
+    item = lambda i: {"id": str(i), "kind": "video", "title": f"视频{i}", "url": "https://t.bilibili.com/1"}
+    for peer in ("room@chatroom", "friend"):
+        db.subscribe("123", "作者", "", peer, "video", False, [item(2)])
+    db.ingest("123", [item(2), item(1)])
+    assert not db.pending()
+    db.ingest("123", [item(4), item(3), item(2)])
+    jobs = db.pending()
+    assert len(jobs) == 4
+    assert jobs[0]["item_id"] == "3"
+    for job in jobs:
+        assert db.claim(job)
+        assert not db.claim(job)
+        db.finish(job, "sent" if job["target"] == "friend" else "retry", delay=0)
+    db = Feed(tmp_path)
+    db.ingest("123", [item(4), item(3), item(2)])
+    assert [j["target"] for j in db.pending()] == ["room@chatroom"] * 2
+    db.change("123", "room@chatroom", "pause")
+    assert not db.pending()
+    assert not db.claim(next(j for j in jobs if j["target"] == "room@chatroom"))
+    db.change("123", "room@chatroom", "resume")
+    assert len(db.pending()) == 2
+    db.change("123", "room@chatroom", "delete")
+    assert not db.pending()
+
+
+def test_normalize_dynamic():
+    raw = {"id_str": "910", "type": "DYNAMIC_TYPE_AV", "modules": {"module_dynamic": {
+        "major": {"archive": {"title": "新投稿", "bvid": "BV1xx411c7mD"}}}}}
+    row = normalize_item(raw)
+    assert row["kind"] == "video" and "BV1xx411c7mD" in row["url"]
+    assert normalize_item({}) is None
