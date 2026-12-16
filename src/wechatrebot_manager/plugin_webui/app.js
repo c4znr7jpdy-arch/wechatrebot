@@ -173,7 +173,8 @@ async function handlePluginPageRequest(message) {
     if (Object.prototype.toString.call(buffer) !== "[object ArrayBuffer]" && !ArrayBuffer.isView(buffer)) {
       throw new Error("请选择要上传的文件。");
     }
-    if (buffer.byteLength > 12 * 1024 * 1024) {
+    const kbUpload = state.detail.document_upload === true && endpoint === "upload";
+    if (buffer.byteLength > (kbUpload ? 32 : 12) * 1024 * 1024) {
       throw new Error("上传文件过大，请选择较小的文件。");
     }
     const fileName = String(message.fileName || "upload.bin");
@@ -205,6 +206,10 @@ window.addEventListener("message", async (event) => {
     !message ||
     message.channel !== pluginPageChannel
   ) return;
+  if (message.kind === "open-models" && state.detail?.document_upload && window.parent !== window) {
+    window.parent.postMessage({channel:pluginPageChannel, kind:"open-models", featureId:state.currentId}, window.location.origin);
+    return;
+  }
   if (message.kind === "ready") {
     window.sendFeaturePageContext(frame);
     return;

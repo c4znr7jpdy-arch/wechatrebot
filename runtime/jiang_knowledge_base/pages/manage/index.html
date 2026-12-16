@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>本地知识库</title><link rel="stylesheet" href="/workspace.css"></head>
+<body><div id="status" role="status" aria-live="polite">正在核对微信身份…</div><main>
+<header><h2>本机资料</h2><button id="refresh">重新读取</button></header>
+<p>资料保存在本机。使用远程向量或聊天模型时，问题和文档片段可能发给所选服务。仅导入获准使用的内容。</p>
+<section>
+<div class="controls"><select id="library" aria-label="知识库" class="grow"></select><button id="rename">改名</button><button class="danger" id="delete">删除库</button></div>
+<div class="grid"><label>文本向量模型<select id="provider"></select></label><label>新库名称<input id="name" maxlength="100" placeholder="例如 售后政策"></label></div>
+<header><button id="models">管理模型服务</button><div class="controls"><button id="rebuild">重建索引</button><button id="create" class="primary">新建知识库</button></div></header>
+<small id="summary"></small>
+</section>
+<div id="content" hidden>
+<nav><button data-view="documents">文档与分块</button><button data-view="import">导入资料</button><button data-view="test">检索测试</button></nav>
+<section id="documents"><div id="docs"></div><div id="chunks" data-draft></div></section>
+<section id="import" data-draft hidden>
+<h3>文档上传</h3>
+<p>PDF、DOCX、TXT、MD、XLSX 或 CSV，单个文件不超过 32 MiB。表格首行作为表头，扫描件请先识别文字。</p>
+<div class="controls"><input class="grow" type="file" id="file" accept=".pdf,.txt,.docx,.xlsx,.csv,.md" aria-label="选择文档"><button id="upload" class="primary">导入文档</button></div>
+<details><summary>粘贴纯文本</summary>
+<input id="title" placeholder="文档名称" aria-label="文档名称"><textarea id="text" placeholder="粘贴内容" aria-label="资料内容"></textarea>
+<button id="addText">保存文本</button></details>
+<details><summary>添加标准问答</summary><input id="question" placeholder="常见问题" aria-label="常见问题">
+<textarea id="answer" placeholder="经核对的标准答复" maxlength="1600" aria-label="标准答复"></textarea><button id="faq">保存问答</button></details>
+</section>
+<section id="test" hidden><h3>检索测试</h3><p>仅展示召回的资料。按混合检索得分从高到低排列，得分不代表准确率。</p>
+<div class="controls"><input class="grow" id="query" placeholder="输入问题，例如 如何退货" aria-label="检索问题"><button class="primary" id="search">检索</button></div>
+<div id="results"></div></section>
+</div>
+<section><h3>导入任务</h3><div id="jobs"></div></section>
+</main><script src="/workspace.js"></script><script src="./app.js"></script></body></html>

@@ -486,6 +486,7 @@ class PluginCenterService:
             )
         return {
             "id": public_id,
+            **({"document_upload": True} if module_name == "jiang_knowledge_base" else {}),
             "display_name": item.display_name,
             "enabled": item.enabled,
             "configurable": item.configurable,

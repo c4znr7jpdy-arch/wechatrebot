@@ -551,6 +551,12 @@ window.createFeatureController = function (helpers) {
     const message = event.data;
     if (!frame || event.source !== frame.contentWindow || event.origin !== window.location.origin || !message
       || message.channel !== featurePageChannel) return;
+    if (message.kind === "open-models" && state.featureDetail?.document_upload && message.featureId === state.selectedFeature) {
+      if (state.featurePageBusy) return;
+      if (state.featurePageDirty) return discardFeatureChanges(openImageModelServices);
+      openImageModelServices();
+      return;
+    }
     if (message.kind === "ready") {
       window.sendFeaturePageContext(frame);
       sendEmbeddedEditorContext(frame);

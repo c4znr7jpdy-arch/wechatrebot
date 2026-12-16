@@ -1,0 +1,7 @@
+name: jiang_knowledge_base
+display_name: 本地知识库
+desc: 管理资料、标准问答和检索，按微信账号与会话提供有依据的客服回复。
+version: v1.0.0
+author: WeChat ReBot
+support_platforms:
+  - aiocqhttp

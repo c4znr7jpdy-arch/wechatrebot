@@ -54,6 +54,7 @@
           $("#coreNote").textContent = note();
           return;
         }
+        state.service = detail.engine_online ? await request("GET", "service").catch(() => null) : null;
         state.detail = detail; state.stale = false;
         Object.assign(state, profiles);
         if (!detail.engine_online) { state.view = "global"; state.templateId = null; }
@@ -158,6 +159,47 @@
       return draft;
     }
 
+    function renderService() {
+      const data = state.service, parent = $("#coreForm");
+      if (!data?.modes) {
+        parent.insertAdjacentHTML("afterbegin", '<p class="form-note">请登录微信并启用本地知识库，随后重新读取以管理日常聊天和客服模式。</p>');
+        return;
+      }
+      const key = state.view === "template" ? state.templateId : "";
+      const config = data.modes.profiles[key] || {};
+      const mode = config.mode || (key ? "inherit" : "chat");
+      const choices = [...(key ? [["inherit", "跟随全局"]] : []), ["chat", "日常聊天"], ["service", "专业客服"]];
+      const section = document.createElement("section");
+      section.className = "service-mode";
+      section.innerHTML = `<label class="form-field"><span>回复模式 · 当前微信</span>
+        <select id="serviceMode">${choices.map(([value,label]) => `<option value="${value}" ${value === mode ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+        <div id="serviceSettings"><p class="form-note">远程模型可能接收文档片段和问题。客服至少选择一个已就绪的库。日常聊天可选背景资料。</p>
+        <div class="option-grid">${data.rows.map(r => `<label class="option-check"><input type="checkbox" name="serviceLibrary" value="${esc(r.id)}" ${!r.ready ? "disabled" : ""} ${config.libraries?.includes(r.id) ? "checked" : ""}>${esc(r.name)}${r.ready ? "" : "（待重建或导入）"}</label>`).join("") || "<small>请先在功能中心的本地知识库中导入资料。</small>"}</div>
+        <label class="form-field"><span>召回条数</span><input type="number" id="serviceLimit" min="1" max="10" value="${Number(config.limit || 4)}"></label>
+        <div id="serviceOnly"><label class="option-check"><input type="checkbox" id="serviceStrict" ${config.strict !== false ? "checked" : ""}>严格使用原文或标准答复</label>
+        <label class="form-field full"><span>客服人设</span><textarea id="servicePersona" maxlength="1200" placeholder="例如，耐心简洁的售后专员">${esc(config.persona || "")}</textarea></label>
+        <label class="form-field full"><span>资料不足时回复</span><textarea id="serviceFallback" maxlength="300" placeholder="现有资料暂时无法确认，请补充具体情况或联系人工客服。">${esc(config.fallback || "")}</textarea></label>
+        <small>此模式仅处理获准的会话。下方日常聊天人设和互动策略会保留。</small></div></div>`;
+      parent.prepend(section);
+      const update = () => {
+        $("#serviceOnly").hidden = $("#serviceMode").value !== "service";
+        $("#serviceSettings").hidden = $("#serviceMode").value === "inherit";
+      };
+      $("#serviceMode").onchange = update;
+      section.addEventListener("input", () => {section.dataset.changed = "1";});
+      update();
+    }
+
+    function serviceDraft() {
+      if (!$(".service-mode")?.dataset.changed) return null;
+      const value = {mode:$("#serviceMode").value, limit:Number($("#serviceLimit").value),
+        libraries:$$('input[name="serviceLibrary"]:checked').map(el => el.value),
+        strict:$("#serviceStrict").checked, persona:$("#servicePersona").value, fallback:$("#serviceFallback").value};
+      if (value.mode === "service" && !value.libraries.length) throw new Error("请选择本账号已就绪的知识库。");
+      if (value.limit < 1 || value.limit > 10) throw new Error("召回条数需为 1 至 10。");
+      return value;
+    }
+
     function render() {
       if (!state.detail) return;
       renderNavigation();
@@ -172,6 +214,7 @@
         <p class="form-note" id="coreNote" role="status">${esc(note())}</p><div class="core-savebar"><button class="button primary" id="saveCore" type="button">${state.view === "template" ? "保存模板" : state.detail.engine_online ? "保存并应用" : "保存设置"}</button></div>`;
       if (state.view === "template") attachOverrides();
       else attachResets();
+      renderService();
       $("#backCoreGlobal")?.addEventListener("click", () => selectView("global"));
       $("#coreForm").addEventListener("input", markDirty);
       $("#coreForm").addEventListener("change", markDirty);
@@ -293,8 +336,8 @@
 
     async function saveCurrent() {
       if (state.busy || state.loading || state.readbackPending) return;
-      let config;
-      try { config = draftFromForm(); } catch (error) { showError(error); return; }
+      let config, mode;
+      try { config = draftFromForm(); mode = serviceDraft(); } catch (error) { showError(error); return; }
       await busy(async () => {
         $("#coreNote").textContent = '正在保存并确认生效…';
         const result = state.view === 'template'
@@ -305,6 +348,18 @@
             if (error.product?.saved_revision) state.detail.revision = error.product.saved_revision;
             throw error;
           });
+        if (mode) {
+          try {
+            const changed = await request("POST","service",{action:"profile",token:state.service.token,
+              revision:state.service.modes.revision,template:state.view === "template" ? state.templateId : "",config:mode});
+            state.service = await request("GET","service");
+            if (state.service.modes.revision !== changed.modes.revision) throw new Error("回复模式已变化，请重新读取。");
+          } catch (error) {
+            if (state.view === "template") acceptTemplate(result);
+            else if (result?.revision) state.detail.revision = result.revision;
+            throw new Error("基础设置已保存，回复模式未确认。" + error.message);
+          }
+        }
         if (result?.brand) applyBrand(result.brand);
         if (state.view === 'template') { acceptTemplate(result); state.config = clone(result.config); }
         else state.config = clone(config);

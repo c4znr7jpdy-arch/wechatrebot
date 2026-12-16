@@ -16,6 +16,7 @@ DEFAULT_GROUP_FEATURES = (
     "astrbot_plugin_office_assistant",
     "astrbot_plugin_music",
     "astrbot_plugin_parser",
+    "jiang_knowledge_base",
     "astrbot_plugin_twitter",
     "astrbot_plugin_qq_group_daily_analysis",
     "jiang_commands",
@@ -147,6 +148,20 @@ async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterab
                 for star in stars:
                     if getattr(star, "root_dir_name", "") == module:
                         result.difference_update({module, getattr(star, "name", "")})
+        if event.get_platform_name() == "aiocqhttp" and any(
+            getattr(star, "root_dir_name", "") in {"jiang_knowledge_base", "astrbot_plugin_proactive_chat",
+                "meme_manager", "jiang_repeater", "astrbot_plugin_self_learning"} for star in stars
+        ):
+            # Background sends and live events share the same exact, account-scoped lookup.
+            if __name__ == "astrbot.core.platform.wechat_group_policy":
+                from astrbot.core.jiang.service import account_mode
+                if account_mode(account, event.unified_msg_origin)["mode"] == "service":
+                    for star in stars:
+                        if getattr(star, "root_dir_name", "") in {"astrbot_plugin_angel_heart", "astrbot_plugin_proactive_chat",
+                                "astrbot_plugin_self_learning", "meme_manager", "jiang_repeater", "jiang_mimo_emoji_voice"}:
+                            result.difference_update({star.root_dir_name, getattr(star, "name", "")})
+                    if hasattr(event, "stop_event") and "jiang_knowledge_base" not in result:
+                        return None
         return sorted(result)
     except Exception:
         _LOGGER.warning("Plugin permissions could not be verified; execution denied.")
