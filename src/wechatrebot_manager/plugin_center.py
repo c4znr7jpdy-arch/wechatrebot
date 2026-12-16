@@ -486,6 +486,9 @@ class PluginCenterService:
             )
         return {
             "id": public_id,
+            **({"account_scoped": True} if module_name in {
+                "astrbot_plugin_twitter", "jiang_bili", "jiang_knowledge_base", "jiang_instant_memo"
+            } else {}),
             **({"document_upload": True} if module_name == "jiang_knowledge_base" else {}),
             "display_name": item.display_name,
             "enabled": item.enabled,

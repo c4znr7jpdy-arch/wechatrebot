@@ -1,13 +1,13 @@
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:0eee4d06-c56a-570d-8047-bd9a5593f4b3",
+  "serialNumber": "urn:uuid:e69d8adc-b1a6-4eb6-900e-a11f315b0ddb",
   "version": 1,
   "metadata": {
     "component": {
       "type": "application",
       "name": "WeChatReBot",
-      "version": "1.0.39"
+      "version": "1.0.40"
     },
     "properties": [
       {
@@ -6665,6 +6665,63 @@
         {
           "type": "vcs",
           "url": "https://github.com/DITF16/astrbot_plugin_self_iterative_core"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "group": "delivered-plugin",
+      "name": "jiang_bili",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Proprietary"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "wechatrebot:ownership",
+          "value": "owner"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "group": "delivered-plugin",
+      "name": "jiang_instant_memo",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Proprietary"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "wechatrebot:ownership",
+          "value": "owner"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "group": "delivered-plugin",
+      "name": "jiang_knowledge_base",
+      "version": "1.0.0",
+      "licenses": [
+        {
+          "license": {
+            "name": "Proprietary"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "wechatrebot:ownership",
+          "value": "owner"
         }
       ]
     },

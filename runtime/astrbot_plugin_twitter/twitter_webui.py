@@ -487,6 +487,13 @@ class TwitterWebUIController:
             message, status_code = group_error
             return error_response(message, status_code=status_code)
 
+        if payload.get("confirm_legacy") is True and getattr(self.plugin, "account_store", None):
+            try:
+                await self.plugin.account_store.resume_legacy(
+                    self.plugin.subscription_service, username, payload["umo"])
+            except (PermissionError, ValueError):
+                return error_response("旧订阅与当前微信、推主或会话无法匹配，或已添加。", status_code=409)
+            return json_response({"saved": True, "paused": True})
         try:
             result = await self.plugin._add_subscription(
                 payload["umo"],

@@ -492,6 +492,10 @@ window.createFeatureController = function (helpers) {
     const status = $("#featurePageStatus");
     const frame = $("#featurePageFrame");
     if (!status || !frame || state.selectedFeature !== detail.id) return;
+    if (detail.account_scoped && state.historyAccessAccount !== undefined && !state.historyAccount) {
+      status.textContent = "请登录已授权的微信账号，再重新打开此功能。";
+      return;
+    }
     if (!detail.engine_online && !state.status?.online) {
       status.textContent = "专属配置页需要机器人在线，请先在运行中心启动机器人。";
       return;

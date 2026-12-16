@@ -523,6 +523,7 @@ class ChatHistoryService:
             try:
                 source = sqlite3.connect(source_uri, uri=True, timeout=2)
                 source.row_factory = sqlite3.Row
+                source.execute("BEGIN")
                 source_columns = {
                     str(column[1])
                     for column in source.execute(
@@ -566,7 +567,7 @@ class ChatHistoryService:
                     return 0
                 if "account_id" in source_columns and not backfill_complete:
                     unassigned = target.execute(
-                        "SELECT source_message_id FROM messages "
+                        "SELECT source_message_id,session_id,role,sender_id,content,timestamp,account_id FROM messages "
                         "WHERE source_key = ? AND account_id = '' AND source_message_id > ? "
                         "ORDER BY source_message_id LIMIT ?",
                         (source_key, backfill_cursor, HISTORY_IMPORT_BATCH_SIZE + 1),
@@ -574,25 +575,22 @@ class ChatHistoryService:
                     backfill_complete = len(unassigned) <= HISTORY_IMPORT_BATCH_SIZE
                     self.sync_pending = self.sync_pending or not backfill_complete
                     unassigned = unassigned[:HISTORY_IMPORT_BATCH_SIZE]
-                    source_ids = [int(item[0]) for item in unassigned]
+                    originals = {int(item[0]): item for item in unassigned}
+                    source_ids = list(originals)
                     for offset in range(0, len(source_ids), 500):
                         batch = source_ids[offset : offset + 500]
-                        placeholders = ",".join("?" for _ in batch)
-                        account_rows = source.execute(
-                            "SELECT id, COALESCE(account_id, '') AS account_id "
-                            f"FROM messages WHERE id IN ({placeholders})",
-                            batch,
-                        ).fetchall()
-                        target.executemany(
-                            "UPDATE messages SET account_id = ? "
-                            "WHERE source_key = ? AND source_message_id = ? "
-                            "AND account_id = ''",
-                            (
-                                (str(item["account_id"] or "").strip(), source_key, int(item["id"]))
-                                for item in account_rows
-                                if str(item["account_id"] or "").strip()
-                            ),
-                        )
+                        incoming = history_origin.source_events(source, batch, account_expression)
+                        for mid in batch:
+                            item = incoming.get(mid)
+                            if not history_origin.same_event(originals[mid], item):
+                                continue
+                            account = str(item["account_id"] or "").strip()
+                            if account:
+                                target.execute(
+                                    "UPDATE messages SET account_id=? WHERE source_key=? AND source_message_id=? "
+                                    "AND account_id=''", (account, source_key, mid),
+                                )
+                                history_origin.accept_event(target, item)
                     if source_ids:
                         backfill_cursor = max(source_ids)
             except sqlite3.Error:
@@ -905,14 +903,21 @@ class ChatHistoryService:
             raise ValueError("消息图片标识无效，请刷新消息中心后重试。")
         with (closing(sqlite3.connect(self.bridge_source.resolve().as_uri() + "?mode=ro", uri=True)) as source,
               self._connect() as connection):
+            source.row_factory = sqlite3.Row
+            source.execute("BEGIN")
             identity_key = history_origin.key_for(source, self.bridge_source)
             source_key = history_origin.journal_key(connection, source, identity_key, reading=True)
             row = connection.execute(
-                "SELECT source_message_id, media_previews FROM messages "
+                "SELECT source_message_id,media_previews,session_id,role,sender_id,content,timestamp,account_id FROM messages "
                 "WHERE id = ? AND account_id = ? AND conversation_id = ? AND source_key = ?",
                 (int(message_id), account_id, conversation_id,
                  source_key),
             ).fetchone()
+            if row is not None:
+                mid = row["source_message_id"]
+                actual = history_origin.source_events(source, [mid], "account_id")
+                if not history_origin.same_event(row, actual.get(mid)):
+                    raise ValueError("原图来源已变化，已保留缩略图。")
         if row is None or image_index >= len(_media_previews(row["media_previews"])):
             raise ValueError("这条记录没有可获取的原图，已显示缩略图。")
         return int(row["source_message_id"])

@@ -50,7 +50,8 @@ window.createChatManagement = function (helpers) {
     return requestApi(...args);
   }
 
-  const chatProfiles = window.createChatProfiles({api, escapeHtml, confirmAction, openCoreTemplates, state});
+  const chatProfiles = window.createChatProfiles({api, escapeHtml, confirmAction, openCoreTemplates, state,
+    readService: () => api("request_robot_core", "GET", "service")});
 
   let groupDrafts = {};
   let privateDrafts = {};

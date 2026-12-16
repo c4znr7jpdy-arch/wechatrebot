@@ -210,10 +210,9 @@ class LocalKnowledge(Star):
             provider = args["provider"] if action == "rebuild" else row["provider"]
             async def check():
                 await current(self.context, who)
-            async with self.lock(who):
-                await check()
-                await native.build(self.context, catalog, row, docs, provider,
-                                   lambda text: job.update(progress=text), check)
+            await check()
+            await native.build(self.context, catalog, row, docs, provider,
+                               lambda text: job.update(progress=text), check, publish_lock=self.lock(who))
             job.update(state="done", progress="已完成", file=None, args={})
         except asyncio.CancelledError:
             job.update(state="canceled", progress="已取消")
@@ -223,6 +222,24 @@ class LocalKnowledge(Star):
             job.update(state="error", progress=(message[:100] if isinstance(exc, ValueError) and message
                 and "\u4e00" <= message[0] <= "\u9fff" else "导入失败，请检查文件、模型和网络。"))
 
+    def valid_hits(self, who, config, rows):
+        # Withdrawals take effect as soon as they are requested. Never issue a
+        # delayed answer from an old index, including after a provider change.
+        try:
+            catalog = Library(who.data(MODULE))
+            keys = set(config["libraries"])
+            if any(j["state"] == "running" and j["library"] in keys
+                   and j["args"]["action"] in ("remove", "edit_chunk") for j in self.jobs.values()):
+                return False
+            models = native.models(self.context)
+            available = {key: catalog.get(key) for key in keys}
+            return all(row["count"] and models.get(row["provider"]) == row["signature"]
+                       for row in available.values()) and all(
+                hit["kb_id"] in available and hit.get("generation") == available[hit["kb_id"]]["generation"]
+                for hit in rows)
+        except (ValueError, KeyError, OSError):
+            return False
+
     async def recall(self, event, config):
         who = await current(self.context, event=event)
         catalog = Library(who.data(MODULE))
@@ -231,7 +248,7 @@ class LocalKnowledge(Star):
             rows = await native.search(self.context, catalog, config["libraries"],
                                        event.message_str, config.get("limit", 4))
         await current(self.context, who)
-        return rows
+        return rows if self.valid_hits(who, config, rows) else []
 
     @filter.event_message_type(filter.EventMessageType.ALL, priority=2_100_000)
     async def customer(self, event: AstrMessageEvent):
@@ -250,6 +267,7 @@ class LocalKnowledge(Star):
         if rules.get("bot_enabled", True) is not True or rules.get("reply_mode") == "off":
             return
         answer = config.get("fallback") or FALLBACK
+        rows = []
         try:
             rows = await asyncio.wait_for(self.recall(event, config), 12)
             answer = await grounded(event.message_str, rows, config,
@@ -257,11 +275,15 @@ class LocalKnowledge(Star):
         except Exception:
             pass
         await current(self.context, who, event=event)
+        if not await plugin_allowed(self.context, event, MODULE):
+            return
+        await current(self.context, who, event=event)
         if account_mode(who.account, event.unified_msg_origin) != config:
             return
-        if await plugin_allowed(self.context, event, MODULE):
-            event.is_at_or_wake_command = True
-            await event.send(event.plain_result(answer))
+        if not rows or not self.valid_hits(who, config, rows):
+            answer = config.get("fallback") or FALLBACK
+        event.is_at_or_wake_command = True
+        await event.send(event.plain_result(answer))
 
     @filter.on_llm_request(priority=90)
     async def background_material(self, event: AstrMessageEvent, req):

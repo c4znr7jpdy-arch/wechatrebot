@@ -100,7 +100,7 @@ async def verify(helper):
         raise ValueError("文档与索引不一致，请重新构建。")
 
 
-async def build(context, catalog, row, docs, provider, progress, check):
+async def build(context, catalog, row, docs, provider, progress, check, *, publish_lock=None):
     key, previous = row["id"], row["generation"]
     sig = signature(context, provider)
     generation = uuid.uuid4().hex
@@ -118,11 +118,14 @@ async def build(context, catalog, row, docs, provider, progress, check):
                 await verify(helper)
             sums = await asyncio.to_thread(digest, folder, key)
             (folder / "index.json").write_text(json.dumps(sums), encoding="utf-8")
-        await check()
-        if signature(context, provider) != sig:
-            raise ValueError("处理期间模型发生变化，请重试。")
-        catalog.publish(key, previous, generation, docs, provider, sig)
-        published = True
+        # Build the new generation without blocking searches of the active one.
+        # Readers release their references before the old directory is removed.
+        async with publish_lock or asyncio.Lock():
+            await check()
+            if signature(context, provider) != sig:
+                raise ValueError("处理期间模型发生变化，请重试。")
+            catalog.publish(key, previous, generation, docs, provider, sig)
+            published = True
     finally:
         if not published:
             await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
@@ -147,5 +150,5 @@ async def search(context, catalog, keys, question, limit):
             output = await mgr.retrieve(query=question[:1000], kb_names=[key], top_m_final=limit)
             for hit in (output or {}).get("results", []):
                 if hit["kb_id"] == key:
-                    results.append({**hit, "kb_name": row["name"]})
+                    results.append({**hit, "kb_name": row["name"], "generation": row["generation"]})
     return sorted(results, key=lambda r: float(r["score"]), reverse=True)[:limit]

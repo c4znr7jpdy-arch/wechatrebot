@@ -24,6 +24,17 @@ def key_for(source: sqlite3.Connection, path: Path) -> str:
     return _file_identity(path)
 
 
+def source_events(source, ids, account_expr):
+    placeholders = ",".join("?" for _ in ids)
+    has_key = any(column[1] == "dedup_key" for column in source.execute("PRAGMA table_info(messages)"))
+    dedup = "dedup_key" if has_key else "''"
+    rows = source.execute(
+        f"SELECT id,session_id,role,sender_id,content,timestamp,{account_expr} AS account_id,"
+        f"{dedup} AS dedup_key FROM messages WHERE id IN ({placeholders})", ids,
+    )
+    return {row["id"]: row for row in rows}
+
+
 def same_event(previous, current) -> bool:
     if not current:
         return False
@@ -42,22 +53,22 @@ def recover_origin(target, source, path, key, account_expr):
                                 (previous,)).fetchone()
         if not cursor:
             continue
-        anchors = target.execute(
+        # A matching tail does not establish the identity of earlier rows. Compare
+        # the entire retained range once during migration, with bounded memory.
+        retained = target.execute(
             "SELECT source_message_id,session_id,role,sender_id,content,timestamp,account_id FROM messages "
-            "WHERE source_key=? ORDER BY source_message_id DESC LIMIT 3", (previous,),
-        ).fetchall()
-        if not anchors:
-            # No retained sample after a manual deletion. Reuse the old path cursor only
-            # if this is the same file, or its creation predates the previous import.
-            if previous != _file_identity(path):
-                from datetime import datetime
-                born = getattr(path.stat(), "st_birthtime", None)
-                if not born or born > datetime.fromisoformat(cursor["updated_at"]).timestamp():
-                    continue
-        elif not all(same_event(row, source.execute(
-                f"SELECT session_id, role, sender_id, content, timestamp, {account_expr} AS account_id "
-                "FROM messages WHERE id=?", (row["source_message_id"],)
-        ).fetchone()) for row in anchors):
+            "WHERE source_key=? ORDER BY source_message_id", (previous,),
+        )
+        matched = True
+        seen = False
+        while batch := retained.fetchmany(400):
+            seen = True
+            incoming = source_events(source, [r["source_message_id"] for r in batch], account_expr)
+            if any(not same_event(r, incoming.get(r["source_message_id"])) for r in batch):
+                matched = False
+                break
+        retained.close()
+        if not matched or (not seen and previous != _file_identity(path)):
             continue
         target.execute("UPDATE messages SET source_key=? WHERE source_key=?", (key, previous))
         target.execute("UPDATE import_sources SET source_key=? WHERE source_key=?", (key, previous))

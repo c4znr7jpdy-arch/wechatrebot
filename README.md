@@ -1,6 +1,14 @@
 # WeChat ReBot 商业版
 
-面向 Windows 10/11 客户交付的独立微信机器人白标桌面控制台与可重复分发仓库（当前主干基线 `1.0.39`，Python `3.13.9` x64 / AstrBot `4.26.6` / Edge WebView2）。
+面向 Windows 10/11 客户交付的独立微信机器人白标桌面控制台与可重复分发仓库（当前开发版本 `1.0.40`，线上基线 `1.0.39`，Python `3.13.9` x64 / AstrBot `4.26.6` / Edge WebView2）。
+
+## 安装与更新
+
+- **首次安装 Windows x64**　下载 [1.0.34 在线安装器 ZIP](https://github.com/c4znr7jpdy-arch/wechatrebot/releases/download/v1.0.34/WeChatReBot-1.0.34-Windows-x64-online-01fb81d3d1d8.zip)，从 [原始发布页](https://github.com/c4znr7jpdy-arch/wechatrebot/releases/tag/v1.0.34) 核对 SHA-256。解压后运行安装器，再通过控制台检查稳定版更新。旧安装器到现行授权域名的全新安装流程仍待实机复核。
+- **已安装**　在控制台检查更新，保留原有数据和授权。发布页的分层压缩包由更新器自动处理。
+- **卸载重装前**　将备份另存到安装目录外。重新安装后，请登录原微信并确认授权匹配。仍保留在本机且归属明确的历史会自动显示。独立设置、订阅、知识库及备忘需用原账号备份恢复，恢复的提醒与订阅需核实后启用。
+
+[查看 1.0.40 开发说明](release/release-1.0.40.md) · [验收进度和回退范围](docs/acceptance-1.0.40.md)
 
 > **仓库与安全边界**
 > - 本仓库与开发机历史 `E:\Project` 完全独立，所有第三方及插件固定源码统一由本仓库 `vendor/` 提供，并通过 `vendor/manifest.json` 逐文件校验 SHA-256。

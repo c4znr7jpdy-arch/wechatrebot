@@ -599,11 +599,10 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
         account = (
             str(getattr(runtime, "wechat_identity", "") or "").strip()
             if runtime is not None and getattr(runtime, "account_status_available", True) is not False
+            and getattr(runtime, "wechat_logged_in", None) is not False
             else ""
         )
         result["history_account"] = self._authorized_history_account(account)
-        if account:
-            self._maintenance_account = result["history_account"]
         return result
 
     def check_environment(self) -> dict[str, object]:
@@ -673,6 +672,7 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
 
         def perform(current_action: str) -> None:
             try:
+                self._prepare_maintenance_identity(current_action)
                 operation = getattr(self._lifecycle, current_action)
                 if current_action in {"start", "resume_pending_start"} and start_generation is not None:
                     operation(start_generation=start_generation)
@@ -1014,8 +1014,20 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
             return self._failed(exc, "15001")
 
 
+    def _prepare_maintenance_identity(self, action: str) -> None:
+        # Only a fresh observation at the explicit stop boundary can authorize a
+        # stopped backup. Background UI polls are deliberately not a credential.
+        self._maintenance_account = ""
+        if action in {"request_stop", "force_stop"}:
+            try:
+                self._maintenance_account = self._history_data_identity()
+            except (AttributeError, OSError, ValueError, LicenseError):
+                # A missing probe must never prevent the robot from stopping.
+                return
+
     def _verified_maintenance_account(self) -> str:
-        # Never infer ownership from a stopped service or installation path.
+        if self._runtime_active():
+            return self._history_data_identity()
         return self._authorized_history_account(getattr(self, "_maintenance_account", ""))
 
     def _maintenance_service(self) -> CustomerMaintenanceService:

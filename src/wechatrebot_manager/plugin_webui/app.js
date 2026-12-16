@@ -902,6 +902,7 @@ function renderPages() {
   el("pages-tab").textContent = state.detail.configurable ? "完整配置" : "专属配置";
   const picker = el("page-picker");
   picker.replaceChildren();
+  picker.hidden = pages.length === 1 && state.detail.account_scoped === true;
   const frame = el("plugin-frame");
   frame.hidden = true;
   frame.onload = null;

@@ -17,13 +17,34 @@ from .store import Feed, normalize_item
 MODULE = "jiang_bili"
 
 
-async def read_feed(uid, who, *, profile=False):
+async def read_feed(uid, who, *, profile=False, since=None):
     from bilibili_api.user import User
     author = User(uid=int(uid), credential=await credential(who))
-    raw = await author.get_dynamics_new()
-    if not isinstance(raw.get("items"), list):
-        raise ValueError("动态不可见，请检查 B 站登录是否有效。")
-    items = [parsed for row in raw["items"] if (parsed := normalize_item(row))]
+    offset, seen, collected = "", set(), {}
+    for _ in range(12):
+        raw = await author.get_dynamics_new(offset=offset)
+        if not isinstance(raw.get("items"), list):
+            raise ValueError("动态不可见，请检查 B 站登录是否有效。")
+        caught_up = False
+        for row in raw["items"]:
+            parsed = normalize_item(row)
+            if not parsed:
+                continue
+            if since is not None and int(parsed["id"]) <= since:
+                tag = row.get("modules", {}).get("module_tag") or {}
+                if tag.get("text") != "置顶" and not row.get("is_top"):
+                    caught_up = True
+                continue
+            collected[parsed["id"]] = parsed
+        if since is None or caught_up or not raw.get("has_more"):
+            break
+        offset = str(raw.get("offset") or raw.get("next_offset") or "")
+        if not offset or offset in seen:
+            raise ValueError("动态分页未完成，保留上次进度。")
+        seen.add(offset)
+    else:
+        raise ValueError("积压动态过多，未推进订阅进度。")
+    items = list(collected.values())
     info = await author.get_user_info() if profile else {}
     avatar = str(info.get("face") or "")
     if not (urlsplit(avatar).hostname or "").endswith(".hdslb.com"):
@@ -99,10 +120,15 @@ class BiliSubscriptions(Star):
                 options = db.options()
                 seconds = int(options["minutes"]) * 60 + random.uniform(-20, 20)
                 errors = []
-                for uid in sorted({s["uid"] for s in db.rows() if not s["paused"]}):
+                cursors = {}
+                for sub in db.rows():
+                    if not sub["paused"]:
+                        uid = sub["uid"]
+                        cursors[uid] = min(cursors.get(uid, int(sub["cursor"])), int(sub["cursor"]))
+                for uid, since in sorted(cursors.items()):
                     await current(self.context, who)
                     try:
-                        _, _, items = await asyncio.wait_for(read_feed(uid, who), 25)
+                        _, _, items = await asyncio.wait_for(read_feed(uid, who, since=since), 25)
                     except Exception:
                         errors.append(uid)
                         continue

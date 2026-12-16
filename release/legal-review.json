@@ -4,7 +4,7 @@
   "runtime_component_count": 235,
   "shared_runtime_component_count": 2,
   "manager_build_component_count": 18,
-  "delivered_plugin_count": 25,
+  "delivered_plugin_count": 28,
   "unresolved_license_components": [
     "apilmoji 0.3.1",
     "pyromark 0.9.10",
@@ -37,11 +37,11 @@
   "artifacts": {
     "sbom": {
       "path": "release/sbom.cdx.json",
-      "sha256": "F98748F12C3D45AAFF4A4A61CAD7F2B565360ED30B80E5A2C38CDA70DCCEC3BD"
+      "sha256": "E4176A00B55EFB9D38DDB3CE1355336322F708FD4DB791489AD4D212100E44F5"
     },
     "notices": {
       "path": "legal/THIRD-PARTY-NOTICES.md",
-      "sha256": "883D2E7903DF4745363BA11DAA202297579A9BD5808F8559A4639795C4113121"
+      "sha256": "7095253DD62D6C3304888C068E6FE6533F0BB75EDEA5166FAFB67ADF8AA00429"
     },
     "license_texts": {
       "path": "legal/THIRD-PARTY-LICENSES.txt",

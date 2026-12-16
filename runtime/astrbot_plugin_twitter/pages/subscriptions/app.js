@@ -3,9 +3,23 @@ import { element as el, emptyState } from "./dom.mjs";
 import { initNetworkSettings } from "./network-settings.mjs";
 
 const pluginApi = window.AstrBotPluginPage;
-const bridge = {
+const bridge = pluginApi && {
+  ready: () => pluginApi.ready(),
+  t: (...args) => pluginApi.t?.(...args),
+  onContext: (...args) => pluginApi.onContext?.(...args),
+  getContext: () => pluginApi.getContext?.(),
   apiGet: (...args) => pluginApi.apiGet(...args),
-  apiPost: (path, data) => pluginApi.apiPost(path, {...data, login_token: state.overview?.login_token}),
+  async apiPost(path, data) {
+    activeRequests++;
+    publishEditor();
+    try {
+      const result = await pluginApi.apiPost(path, {...data, login_token: state.overview?.login_token});
+      const form = {"settings/network/save":"network-form", "settings/poll-interval":"interval-form",
+        "subscriptions/add":"add-form"}[path];
+      if (form) drafts.delete(form);
+      return result;
+    } finally { activeRequests--; publishEditor(); }
+  },
 };
 const deliveryModes = [["text", "文字"], ["card", "微信卡片"], ["screenshot", "截图图片"]];
 let defaultDeliveryMode = "text";
@@ -64,7 +78,31 @@ function busy() {
   return state.saving || state.loading || state.batchPreparing || state.batch?.running;
 }
 
+const drafts = new Set();
+let editorSession = "", activeRequests = 0;
+function publishEditor() {
+  if (editorSession) parent.postMessage({channel:"astrbot-plugin-page", kind:"editor-state", session:editorSession,
+    dirty: Boolean(drafts.size), busy: Boolean(busy() || activeRequests)}, location.origin);
+}
+window.addEventListener("message", event => {
+  if (event.origin !== location.origin || event.source !== parent ||
+      event.data?.channel !== "astrbot-plugin-page" || event.data.kind !== "editor-context") return;
+  editorSession = event.data.session;
+  publishEditor();
+});
+document.addEventListener("input", event => {
+  const form = event.target.closest("#add-form,#interval-form,#network-form,#batch-form");
+  if (form) { drafts.add(form.id); publishEditor(); }
+});
+function discardAuthor() {
+  if (!drafts.has("add-form")) return true;
+  if (!confirm("放弃当前未保存的推主设置？")) return false;
+  drafts.delete("add-form");
+  publishEditor();
+  return true;
+}
 function syncBusy() {
+  publishEditor();
   document.querySelectorAll(".page-shell button, .page-shell input, .page-shell select").forEach((control) => {
     // Dialogs manage their own controls, including the active batch stop button.
     if (!control.closest("dialog") && !control.closest("#network-form")) control.disabled = Boolean(busy());
@@ -223,6 +261,8 @@ function renderDetail() {
           ...[["r18", "R18"], ["media_only", "仅媒体"]].map(([field, label]) =>
             el("label", { class: "option-check" },
               el("input", { name: field, type: "checkbox" }), el("span", {}, label))),
+          ...(state.overview.legacy_pending ? [el("label", {class:"option-check"},
+            el("input", {name:"confirm_legacy", type:"checkbox"}), el("span", {}, "核对旧订阅"))] : []),
           el("button", { class: "primary-button", type: "submit" }, "添加订阅"),
           el("button", { class: "secondary-button", type: "button", id: "open-batch" }, "批量添加")))
       : el("section", { class: "add-section" },
@@ -280,7 +320,15 @@ async function loadOverview({ announce = false } = {}) {
   syncBusy();
   elements.refreshButton.classList.add("is-loading");
   try {
-    state.overview = await bridge.apiGet("overview");
+    const overview = await bridge.apiGet("overview");
+    if (state.overview?.login_token && overview.login_token !== state.overview.login_token) {
+      state.overview = null;
+      drafts.clear();
+      document.body.replaceChildren(document.createTextNode("微信登录状态已变化，请重新打开推特订阅。"));
+      publishEditor();
+      return false;
+    }
+    state.overview = overview;
     render();
     if (announce) showToast("订阅数据已刷新");
     return true;
@@ -317,7 +365,7 @@ async function saveAndReload(endpoint, payload, successMessage) {
 }
 
 elements.refreshButton.addEventListener("click", () => {
-  if (!busy()) loadOverview({ announce: true });
+  if (!busy() && discardAuthor()) loadOverview({ announce: true });
 });
 
 elements.sessionSearch.addEventListener("input", (event) => {
@@ -328,6 +376,7 @@ elements.sessionSearch.addEventListener("input", (event) => {
 document.querySelectorAll("[data-view]").forEach((button) => {
   button.addEventListener("click", () => {
     if (busy()) return;
+    if (!discardAuthor()) return;
     state.view = button.dataset.view;
     state.search = "";
     state.authorSearch = "";
@@ -345,7 +394,7 @@ document.querySelectorAll("[data-view]").forEach((button) => {
 elements.sessionList.addEventListener("click", (event) => {
   if (busy()) return;
   const item = event.target.closest("[data-umo]");
-  if (!item) return;
+  if (!item || !discardAuthor()) return;
   state.selectedUmo = item.dataset.umo;
   state.authorSearch = "";
   renderSessionList();
@@ -379,16 +428,19 @@ elements.detailView.addEventListener("submit", async (event) => {
     form.elements.username.focus();
     return;
   }
+  const confirmLegacy = formData.get("confirm_legacy") === "on";
+  if (confirmLegacy && !confirm("确认当前微信、所选会话和推主与原订阅相同？核实后将保留进度，订阅先暂停。")) return;
   const saved = await saveAndReload(
     "subscriptions/add",
     {
       umo: form.dataset.umo,
+      confirm_legacy: confirmLegacy,
       username,
       r18: formData.get("r18") === "on",
       media_only: formData.get("media_only") === "on",
       delivery_mode: formData.get("delivery_mode"),
     },
-    `已订阅 @${username}`,
+    confirmLegacy ? `已接续 @${username} 的进度，请核实后恢复推送` : `已订阅 @${username}`,
   );
   if (saved) form.reset();
 });
@@ -668,7 +720,7 @@ async function start() {
   });
   await initNetworkSettings(bridge, (settings) => {
     defaultDeliveryMode = settings.delivery_mode;
-    if (state.overview) renderDetail();
+    if (state.overview && !drafts.has("add-form")) renderDetail();
   });
   await loadOverview();
 }

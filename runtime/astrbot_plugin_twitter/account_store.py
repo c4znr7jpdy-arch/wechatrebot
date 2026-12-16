@@ -88,6 +88,39 @@ class AccountStore:
     async def put(self, key, value):
         self._write(self.path(await self.check(), key), value)
 
+    async def resume_legacy(self, service, username, umo):
+        """An explicit operator match can carry over a cursor, never unowned message history."""
+        who = await self.check()
+        target = umo.split(":", 2)[-1]
+        if who.origin(target) != umo:
+            raise PermissionError
+        await self.api.allowed(self.context, who, target, MODULE, verify_contact=True)
+        original = await self.legacy("twitter_subs", {})
+        name = next((k for k in original if k.casefold() == username.casefold()), None)
+        author = original.get(name) or {}
+        old = author.get("subscribers", {}).get(umo)
+        if not isinstance(old, dict) or old.get("account_id") not in (None, "", who.account):
+            raise PermissionError
+        async with service._lock:
+            data = await service.get_all()
+            key = next((k for k in data if k.casefold() == username.casefold()), name)
+            record = data.setdefault(key, {
+                "screen_name": name,
+                "since_id": str(author.get("since_id") or ""),
+                "processed_tweet_ids": list(author.get("processed_tweet_ids") or []),
+                "subscribers": {},
+            })
+            if umo in record["subscribers"]:
+                raise ValueError("该会话已订阅此推主。")
+            record["subscribers"][umo] = {
+                "status": False, "account_id": who.account,
+                "r18": False, "media": old.get("media") is True,
+                "delivery_mode": old.get("delivery_mode", "text"),
+                "delivered_tweet_ids": list(old.get("delivered_tweet_ids") or []),
+            }
+            await self.check()
+            await service.save_all(data)
+
     def begin(self, tweets):
         self.post.set({"tweets": tweets, "sent": False})
 
