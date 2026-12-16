@@ -36,10 +36,24 @@
       state.feedback = "";
     }
 
+    let accountRevision = 0;
+    function accountChanged() {
+      accountRevision++;
+      state.stale = true;
+      state.service = null;
+      const section = $(".service-mode");
+      if (section) {
+        const notice = document.createElement("p");
+        notice.className = "form-note";
+        notice.textContent = "微信账号已变化，请重新读取后再编辑回复模式。";
+        section.replaceWith(notice);
+      }
+    }
     async function load(force = false) {
       if (state.busy || state.loading) return;
       if (state.detail && !force && (!state.stale || state.dirty)) return;
       if (force && guard(() => load(true))) return;
+      const revision = accountRevision;
       state.loading = true; renderNavigation();
       try {
         const detail = await read();
@@ -54,8 +68,10 @@
           $("#coreNote").textContent = note();
           return;
         }
-        state.service = detail.engine_online ? await request("GET", "service").catch(() => null) : null;
-        state.detail = detail; state.stale = false;
+        const service = detail.engine_online ? await request("GET", "service").catch(() => null) : null;
+        if (state.dirty) return;
+        state.service = revision === accountRevision ? service : null;
+        state.detail = detail; state.stale = revision !== accountRevision;
         Object.assign(state, profiles);
         if (!detail.engine_online) { state.view = "global"; state.templateId = null; }
         if (!state.profilesAvailable) { state.view = "global"; state.templateId = null; }
@@ -349,10 +365,14 @@
             throw error;
           });
         if (mode) {
+          const revision = accountRevision;
           try {
+            if (!state.service) throw new Error("微信账号已变化，请重新读取。");
             const changed = await request("POST","service",{action:"profile",token:state.service.token,
               revision:state.service.modes.revision,template:state.view === "template" ? state.templateId : "",config:mode});
-            state.service = await request("GET","service");
+            const confirmed = await request("GET","service");
+            if (revision !== accountRevision || confirmed.token !== state.service?.token) throw new Error("微信账号已变化，请重新读取。");
+            state.service = confirmed;
             if (state.service.modes.revision !== changed.modes.revision) throw new Error("回复模式已变化，请重新读取。");
           } catch (error) {
             if (state.view === "template") acceptTemplate(result);
@@ -420,12 +440,12 @@
     function invalidate(clear = false) {
       state.stale = true;
       if (!clear) return;
-      state.detail = null;
+      state.detail = null; state.service = null; accountRevision++;
       state.templates = []; state.bindings = {}; state.view = "global"; state.templateId = null;
       state.readbackPending = ""; state.readbackScope = "";
       resetDraft();
       root().innerHTML = '<div class="loading-row">配置已恢复，请重新读取。</div>';
     }
-    return {init, load, guard, invalidate, get dirty() { return state.dirty; }, get busy() { return state.busy || state.loading; }};
+    return {init, load, guard, invalidate, accountChanged, get dirty() { return state.dirty; }, get busy() { return state.busy || state.loading; }};
   };
 })();

@@ -471,6 +471,7 @@
 
     const accountSession = String(runtime.account_session || "");
     if (historyAccount !== state.historyAccount || ((state.historySession || accountSession) && accountSession !== state.historySession)) {
+      if (state.historyAccount || state.historySession) coreSettings.accountChanged();
       if (state.featureDetail?.account_scoped && $("#featurePageFrame")) {
         // Destroy both frames, including outstanding requests and their drafts, on a new login.
         state.featurePageLoad += 1;

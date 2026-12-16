@@ -183,6 +183,64 @@ def _partition_policy(source: Path, account_id: str, existing: Path | None = Non
         raise BackupError("无法确认聊天策略的账号归属，已停止操作。") from exc
 
 
+_SCHEDULE_FILE = "data/manager/scheduled-tasks.db"
+_SCHEDULE_TABLES = ("scheduled_tasks", "scheduled_task_runs", "scheduled_task_deliveries", "scheduled_task_owners")
+
+
+def _partition_schedules(snapshot: Path, account: str, *, restore: bool = False, existing: Path | None = None):
+    """Rebuild in a clean file so free SQLite pages cannot contain another login's data."""
+    from .task_store import TaskStore
+
+    clean = snapshot.with_name(uuid.uuid4().hex + ".db")
+    try:
+        with TaskStore(clean)._connect() as target:
+            for source, selected in ((snapshot, True), (existing, False)):
+                if source is None or not source.exists():
+                    continue
+                with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as raw:
+                    raw.row_factory = sqlite3.Row
+                    raw.execute("BEGIN")
+                    tables = {row[0] for row in raw.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+                    if tables - set(_SCHEDULE_TABLES) or "scheduled_tasks" not in tables:
+                        raise BackupError("定时任务数据库版本不匹配，已保留原文件。")
+                    relation = "=" if selected else "!="
+                    for table in _SCHEDULE_TABLES:
+                        if table not in tables:
+                            continue
+                        cols = [c[1] for c in target.execute(f"PRAGMA table_info({table})")]
+                        fields = ",".join(cols)
+                        where = f"account_id {relation} ?"
+                        if table == "scheduled_task_deliveries":
+                            where = f"run_id IN (SELECT id FROM scheduled_task_runs WHERE {where})"
+                        for row in raw.execute(f"SELECT {fields} FROM {table} WHERE {where}", (account,)):
+                            item = dict(row)
+                            if table in ("scheduled_tasks", "scheduled_task_runs"):
+                                key = "payload" if table == "scheduled_tasks" else "task"
+                                body = json.loads(item[key])
+                                if body.get("account_id") != item["account_id"]:
+                                    raise BackupError("任务内容与微信归属不一致。")
+                            if restore and selected:
+                                if table == "scheduled_tasks" and not item["deleted"]:
+                                    body["enabled"] = False
+                                    item.update(enabled=0, next_due=None, revision=item["revision"] + 1,
+                                                status="draft" if body.get("draft") else "paused",
+                                                payload=json.dumps(body, ensure_ascii=False))
+                                elif table == "scheduled_task_runs" and item["status"] == "running":
+                                    item["status"] = "interrupted"
+                                elif table == "scheduled_task_deliveries" and item["status"] in ("pending", "sending"):
+                                    item.update(status="canceled", message="备份恢复后已取消，请核实原投递结果。")
+                            target.execute(f"INSERT INTO {table} ({fields}) VALUES ({','.join('?' for _ in cols)})",
+                                           tuple(item[col] for col in cols))
+            if target.execute("PRAGMA foreign_key_check").fetchone():
+                raise BackupError("定时任务关联记录不一致。")
+        clean.replace(snapshot)
+    except (OSError, ValueError, AttributeError, TypeError, sqlite3.Error) as exc:
+        raise BackupError("无法按微信账号核对定时任务，已保留原文件。") from exc
+    finally:
+        clean.unlink(missing_ok=True)
+
+
 def _suspend_restored_jobs(staged: Path, relative: Path, account_id: str):
     key = relative.as_posix().casefold()
     if "/plugin_data/jiang_instant_memo/accounts/" in key and key.endswith("/memo.db"):
@@ -242,6 +300,10 @@ def create_customer_backup(
                 prepared_sources.append((part, source, relative))
                 continue
             snap = _snapshot_sqlite_file(source, sqlite_snapshot_dir)
+            if account_id and relative.as_posix().casefold() == _SCHEDULE_FILE:
+                if not snap:
+                    raise BackupError("定时任务快照无效。")
+                _partition_schedules(snap, account_id)
             if snap is not None:
                 snapshotted_dbs.add(relative.as_posix().casefold())
                 prepared_sources.append((snap, source, relative))
@@ -465,6 +527,8 @@ def restore_customer_backup(
                     if relative.as_posix().casefold() in _POLICY_FILES:
                         merged = _partition_policy(fs_staged, account_id, _checked_target(root, relative))
                         fs_staged.write_text(merged, encoding="utf-8")
+                    if relative.as_posix().casefold() == _SCHEDULE_FILE:
+                        _partition_schedules(fs_staged, account_id, restore=True, existing=_checked_target(root, relative))
                     _suspend_restored_jobs(fs_staged, relative, account_id)
 
         create_customer_backup(root, recovery_point, account_id=account_id)

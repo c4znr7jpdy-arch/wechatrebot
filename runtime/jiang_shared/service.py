@@ -76,7 +76,23 @@ def account_mode(account, origin):
     from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
     from pathlib import Path
     root = Path(get_astrbot_plugin_data_path()) / "jiang_knowledge_base/accounts"
-    return Modes(root / Identity(account, "", "").fingerprint).resolve(origin)
+    modes = Modes(root / Identity(account, "", "").fingerprint)
+    data = modes.read()
+    template = data["bindings"].get(origin, "")
+    if template:
+        # Templates are shared with the existing conversation core. A deletion
+        # must also invalidate account-specific overrides without editing other
+        # accounts' files or inferring bindings from an origin suffix.
+        path = root.parent.parent / "astrbot_plugin_angel_heart/chat_profiles.json"
+        try:
+            catalog = json.loads(path.read_text("utf-8-sig"))
+        except FileNotFoundError:
+            catalog = {"templates": []}
+        if not isinstance(catalog.get("templates"), list):
+            raise ValueError("无法核对配置模板。")
+        if not any(row.get("id") == template for row in catalog["templates"]):
+            template = ""
+    return data["profiles"].get(template, data["profiles"].get("", {"mode":"chat"}))
 
 
 def service_question(text, group, wake):
