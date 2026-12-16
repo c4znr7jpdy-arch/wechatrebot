@@ -152,7 +152,8 @@ def test_news_failure_does_not_expose_credentials(monkeypatch):
 
 
 def test_news_schedule_uses_same_credentials_and_adapter(tmp_path: Path) -> None:
-    package = tmp_path / "runtime"
+    # The real runtime package may already be loaded by other plugin tests.
+    package = tmp_path / "_news_schedule_fixture"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "content.py").write_text(
@@ -166,9 +167,12 @@ def test_news_schedule_uses_same_credentials_and_adapter(tmp_path: Path) -> None
         )
     sys.path.insert(0, str(tmp_path))
     try:
-        module = __import__("runtime.content", fromlist=["ContentService"])
+        module = importlib.import_module(f"{package.name}.content")
     finally:
         sys.path.remove(str(tmp_path))
+        for name in tuple(sys.modules):
+            if name == package.name or name.startswith(package.name + "."):
+                sys.modules.pop(name, None)
 
     config_root = tmp_path / "app/astrbot/data/config"
     config_root.mkdir(parents=True)

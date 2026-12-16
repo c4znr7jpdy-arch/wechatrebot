@@ -205,6 +205,12 @@ SCENARIOS = [
     ("natural", "杭州这会儿温度大概几度呀", "info.weather"),
     ("natural", "四川的九二现在加一升要多少钱", "info.oilprice"),
     ("tools", "读一下截图中的报错，我看不懂", "angel_describe_image"),
+    ("commands", "不想再追问了，帮我取消总结", "stop_summary"),
+    ("tools", "这个视频讲了什么，简单说说", "summarize_bilibili_video"),
+    ("tools", "明天早上九点提醒我带文件", "instant_memo"),
+    ("tools", "查备忘，看看上周的会议安排", "instant_memo"),
+    ("declarations", "想要收到B站投稿通知，在哪里设置", "jiang_bili:up_subscriptions"),
+    ("declarations", "怎么为客服模式绑定客服资料", "jiang_knowledge_base:customer_knowledge"),
 ]
 
 
