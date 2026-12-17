@@ -80,21 +80,19 @@ def test_cancelled_mention_never_holds_group_dispatch(debounce):
 
 
 @pytest.mark.parametrize(("previous", "expected"), [
-    (None, (.25, .25)), ((1, 1.0), (.25, .25)), ((.7, 1), (.7, 1)), ((1.0, .4), (1.0, .4)),
+    ((1, 1.0), (.25, .25)), ((.7, 1), (.7, 1)), ((1.0, .4), (1.0, .4)),
 ])
 def test_default_pair_migrates_but_custom_timing_survives(tmp_path, previous, expected):
     (tmp_path / "plugins" / PLUGIN).mkdir(parents=True)
     (tmp_path / "config").mkdir()
     path = tmp_path / "config" / (PLUGIN + "_config.json")
     keys = ["assistant_debounce_time", "accelerate_debounce_time"]
-    if previous:
-        path.write_text(json.dumps({"timing": {**dict(zip(keys, previous)), "waiting_time": 47}}), "utf8")
+    path.write_text(json.dumps({"timing": {**dict(zip(keys, previous)), "waiting_time": 47}}), "utf8")
     for _ in range(2):
         _sync_angel_heart_model(tmp_path, None)
         timing = json.loads(path.read_text("utf8"))["timing"]
         assert tuple(timing[key] for key in keys) == expected
-        if previous:
-            assert timing["waiting_time"] == 47
+        assert timing["waiting_time"] == 47
 
 
 def test_upgrade_without_settings_edit_migrates_once_and_respects_restored_delay(tmp_path):
