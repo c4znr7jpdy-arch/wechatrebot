@@ -121,3 +121,27 @@ def test_nonexhausted_failure_still_retries_the_existing_merged_range(reflection
     asyncio.run(run())
     assert handler._storage_task.await_args.args[3:6] == (0, 100, 2)
     assert read()["last_summarized_index"] == 0
+
+
+@pytest.mark.parametrize("retries", [0, 2, 3])
+def test_large_backlogs_are_bounded_and_only_committed_messages_advance(reflection, retries):
+    handler, event, response, seed, read, db = reflection
+    manager = handler.conversation_manager
+    db.raw.executemany("INSERT INTO messages VALUES (?, ?)", [(i, str(i)) for i in range(100, 9500)])
+    manager.store.get_message_count.return_value = 9500
+    seed(end=9268, retries=retries)
+
+    async def run():
+        for start in (0, 200, 400):
+            await handler.handle_memory_reflection(event, response)
+            await asyncio.gather(*handler._storage_tasks)
+            call = handler._storage_task.await_args
+            assert call.args[3:6] == (start, start + 200, 0)
+            assert [m["id"] for m in call.args[1]] == list(range(start, start + 200))
+            assert read()["last_summarized_index"] == start
+            handler._storage_sessions_inflight.clear()
+            await manager.update_session_metadata(SESSION, "last_summarized_index", start + 200)
+            await manager.update_session_metadata(SESSION, "pending_summary", None)
+
+    asyncio.run(run())
+    assert db.raw.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 9500

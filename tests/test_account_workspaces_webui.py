@@ -12,7 +12,7 @@ from wechatrebot_manager.plugin_center import _public_plugin_id
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = {
-    "astrbot_plugin_parser": ("链接解析", "解析与 B 站总结"),
+    "astrbot_plugin_parser": ("链接解析", "多平台解析"),
     "astrbot_plugin_twitter": ("推特推送", "推特订阅"),
     "jiang_bili": ("B 站 UP 主订阅", "B 站 UP 主订阅"),
     "jiang_knowledge_base": ("本地知识库", ""),

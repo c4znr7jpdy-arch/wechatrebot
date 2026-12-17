@@ -133,6 +133,7 @@ def test_reset_discards_inflight_old_summary_and_new_history_still_commits(summa
         started, release = asyncio.Event(), asyncio.Event()
 
         async def process(**kwargs):
+            assert kwargs["umo"] == SESSION
             started.set()
             await release.wait()
             if outcome == "provider-error":
