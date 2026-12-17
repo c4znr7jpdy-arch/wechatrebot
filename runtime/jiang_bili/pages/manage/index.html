@@ -1,28 +1,59 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>B 站 UP 主订阅</title><link rel="stylesheet" href="/workspace.css"></head>
+<title>B 站 UP 主订阅</title>
+<link rel="stylesheet" href="/workspace.css"><link rel="stylesheet" href="./subscriptions.css"></head>
 <body><div id="status" role="status" aria-live="polite">正在核对微信身份…</div><main>
-<section id="new" data-draft>
-<header><h2>订阅 UP 主</h2><button id="refresh">重新读取</button></header>
-<p>首次订阅从最新一条开始。群和好友需单独允许此功能。测试只读取动态。</p>
-<div class="controls"><input class="grow" id="uid" aria-label="UID 或空间链接" placeholder="输入 UID 或 space.bilibili.com 空间链接"><button id="test">测试拉取</button></div>
-<small id="preview"></small>
-<div class="grid">
-<label>会话类型<select id="kind"><option value="group">群聊</option><option value="friend">好友</option></select></label>
-<label>推送目标<select id="target"><option value="">请选择会话</option></select></label>
-<label>动态范围<select id="scope"><option value="video">仅视频</option><option value="article">视频与专栏</option><option value="all">全部动态</option></select></label>
+<header class="page-head">
+  <h2>UP 主订阅</h2>
+  <div class="controls"><button id="refresh">重新读取</button><button id="open-add" class="primary" aria-controls="new" aria-expanded="true">收起表单</button></div>
+</header>
+<div class="metrics" aria-label="订阅概况">
+  <div>订阅群聊<strong id="groups-count">—</strong></div>
+  <div>订阅好友<strong id="friends-count">—</strong></div>
+  <div>UP 主<strong id="authors-count">—</strong></div>
+  <div>已启用 / 总数<strong id="active-count">—</strong></div>
 </div>
-<header><label><input type="checkbox" id="ai">由聊天模型提炼标题看点</label><button id="add" class="primary">保存订阅</button></header>
+<section id="new" data-draft>
+  <h3>添加或调整订阅</h3>
+  <div class="controls lookup">
+    <label class="grow"><span>UP 主 <em>必填</em></span><input id="uid" required aria-label="UID 或空间链接" placeholder="数字 UID 或 space.bilibili.com 个人主页链接"></label>
+    <button id="test">测试拉取</button>
+  </div>
+  <small id="preview" aria-live="polite"></small>
+  <div class="grid">
+    <label><span>会话类型 <em>必选</em></span><select id="kind" required><option value="group">群聊</option><option value="friend">好友</option></select></label>
+    <label><span>推送目标 <em>必选</em></span><select id="target" required><option value="">请选择会话</option></select></label>
+    <label><span>动态范围 <em>必选</em></span><select id="scope" required><option value="video">仅视频</option><option value="article">视频与专栏</option><option value="all">全部动态</option></select></label>
+  </div>
+  <small>请先允许目标会话使用本功能。新增订阅只推送之后的更新，测试拉取不发消息。</small>
+  <header><label><input type="checkbox" id="ai">由聊天模型提炼标题看点（可选）</label><button id="add" class="primary">保存订阅</button></header>
 </section>
-<section><h2>当前订阅</h2><div id="rows"></div></section>
+<section class="subscriptions">
+  <header><h3>当前订阅</h3><small id="matches" aria-live="polite"></small></header>
+  <div class="controls filters">
+    <div id="views" role="group" aria-label="查看订阅">
+      <button data-view="all" aria-pressed="true">全部</button><button data-view="group" aria-pressed="false">群聊</button><button data-view="friend" aria-pressed="false">好友</button><button data-view="author" aria-pressed="false">按 UP 主</button>
+    </div>
+    <input class="grow" id="search" type="search" aria-label="搜索订阅" placeholder="搜索群、好友、订阅人、UP 主或 UID">
+  </div>
+  <small id="contact-note" role="status" hidden></small>
+  <div id="rows" aria-live="polite"></div>
+</section>
+<details class="usage"><summary>群聊与私聊命令</summary>
+  <p>发到哪个会话，就订阅到哪个会话。B 不区分大小写，可以省略空格和斜杠。</p>
+  <p><code>B站订阅12345</code> 默认仅推视频。也可以发 <code>b站订阅 12345 全部动态</code>，或用个人主页链接、准确昵称替换 UID。</p>
+  <p><code>B站订阅列表</code> 查看当前会话，<code>B站我的订阅</code> 只看自己，<code>B站退订12345</code> 移除自己的订阅。</p>
+  <p>也可以说「请帮我订阅 B 站 UP 主 12345」。同群多人订阅同一位 UP 主，每条更新只推一次。</p>
+</details>
 <details id="settings" data-draft><summary>轮询与安静时段</summary>
-<div class="grid"><label>轮询间隔（分钟）<input type="number" min="5" max="1440" id="minutes" value="10"></label>
-<label>遇到会话安静时段<select id="quiet"><option value="delay">延后</option><option value="skip">跳过</option></select></label></div>
-<button id="save">保存设置</button></details>
+  <div class="grid"><label>轮询间隔（分钟，必填）<input required type="number" min="5" max="1440" id="minutes" value="10"></label>
+  <label>遇到会话安静时段（必选）<select required id="quiet"><option value="delay">延后</option><option value="skip">跳过</option></select></label></div>
+  <button id="save">保存设置</button></details>
 <details id="login" data-draft><summary>B 站登录 · <span id="auth"></span></summary>
-<p>管理员私聊发送 /登录B站 扫码，也可在此保存 Cookie。仅当前微信的总结和订阅共用，不随备份导出。</p>
-<input type="password" id="cookie" aria-label="Cookie" autocomplete="off" placeholder="粘贴 Cookie，仅在本机保存">
-<div class="controls"><button id="bind">验证并保存</button><button id="check">检查登录</button><button id="logout">退出登录</button></div></details>
+  <p>管理员私聊发送 /登录B站 扫码，也可在此保存 Cookie。仅当前微信的总结和订阅共用，不随备份导出。</p>
+  <label>Cookie（选填）<input type="password" id="cookie" aria-label="Cookie" autocomplete="off" placeholder="粘贴 Cookie，仅在本机保存"></label>
+  <div class="controls"><button id="bind">验证并保存</button><button id="check">检查登录</button><button id="logout">退出登录</button></div>
+</details>
 <details><summary>近期投递记录</summary><div id="history"></div></details>
 </main><script src="/api/plugin/page/bridge-sdk.js"></script><script src="/workspace.js"></script><script src="./app.js"></script></body></html>

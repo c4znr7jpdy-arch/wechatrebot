@@ -115,12 +115,19 @@ class NetworkSettings:
         managed_base = network_url(
             payload.get("managed_api_base", getattr(p, "managed_api_base", "https://tw.yyslss.online"))
         )
-        fx = network_url(payload.get("fxtwitter_api_base", "https://api.fxtwitter.com"))
-        nitter = network_url(payload.get("nitter_url", ""), optional=True)
-        proxy = network_url(payload.get("proxy", ""), proxy=True, optional=True)
-        mode = payload.get("delivery_mode", "text")
-        theme = payload.get("screenshot_theme", "dark")
-        media = payload.get("pre_download_media", False)
+        # Inactive fields are omitted by the form. Keep the saved values without
+        # validating obsolete endpoints or routing managed traffic through them.
+        fx, nitter, proxy = p.fxtwitter_api_base, p.custom_nitter_url, p.proxy or ""
+        media = p.pre_download_media
+        if provider == "fxtwitter":
+            fx = network_url(payload.get("fxtwitter_api_base", fx))
+        if provider == "nitter":
+            nitter = network_url(payload.get("nitter_url", nitter), optional=True)
+        if provider != "managed":
+            proxy = network_url(payload.get("proxy", proxy), proxy=True, optional=True)
+            media = payload.get("pre_download_media", media)
+        mode = payload.get("delivery_mode", p.text_render_mode)
+        theme = payload.get("screenshot_theme", p.screenshot_theme)
         if mode not in {"text", "card", "screenshot"} or theme not in {"dark", "light"} or type(media) is not bool:
             raise ValueError("推送形式、截图主题或媒体设置无效")
         translation = {key: payload.get(key, value) for key, value in self.settings().items()
@@ -135,7 +142,7 @@ class NetworkSettings:
             raise ValueError("翻译设置无效：请填写目标语言，超时应为 5–120 秒")
         translation["translate_target_lang"] = language.strip()
         translation["translate_provider_id"] = model.strip()
-        if model.strip() and not p.context.get_provider_by_id(model.strip()):
+        if translation["translate_enabled"] and model.strip() and not p.context.get_provider_by_id(model.strip()):
             raise ValueError("指定的翻译模型不可用，请检查模型 ID 或留空跟随会话")
 
         async with p._config_lock:
@@ -181,7 +188,8 @@ class NetworkSettings:
                 setattr(p, key, value)
             p.website_list = ([nitter] if nitter else []) + p._builtin_websites
             api = p.twitter_api
-            api.provider, api.proxy, api.fxtwitter_api_base = provider, p.proxy, fx
+            active_proxy = None if provider == "managed" else p.proxy
+            api.provider, api.proxy, api.fxtwitter_api_base = provider, active_proxy, fx
             if hasattr(api, "managed_api_base"):
                 api.managed_api_base = managed_base
             if hasattr(api, "managed_error"):
@@ -190,7 +198,7 @@ class NetworkSettings:
             if hasattr(api, "_status_cache"):
                 api._status_cache.clear()
             p._provider_ready = False
-            p.message_service.settings = replace(p.message_service.settings, proxy=p.proxy,
+            p.message_service.settings = replace(p.message_service.settings, proxy=active_proxy,
                 text_render_mode=mode, screenshot_theme=theme, pre_download_media=media,
                 **translation)
             p.polling_service.settings = replace(p.polling_service.settings, data_provider=provider,

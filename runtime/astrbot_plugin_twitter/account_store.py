@@ -31,12 +31,14 @@ class AccountStore:
     def __init__(self, context, legacy, api):
         self.context, self.legacy, self.api = context, legacy, api
         self.owner = ContextVar("twitter_owner", default=None)
+        self.request = ContextVar("twitter_request", default=None)
         self.post = ContextVar("twitter_delivery", default=None)
         self.poll_login = None
 
     async def bind(self, event=None, *, poll=None):
         who = await self.api.current(self.context, event=event)
         self.owner.set(who)
+        self.request.set(event)
         self.post.set(None)
         if poll is not None and who != self.poll_login:
             for mapping in (poll._pending_collective_cursors, poll._pending_collective_tweet_ids,
@@ -86,6 +88,11 @@ class AccountStore:
             tmp.unlink(missing_ok=True)
 
     async def put(self, key, value):
+        event = self.request.get()
+        if event is not None:
+            from astrbot.core.platform.wechat_group_policy import plugin_allowed
+            if not await plugin_allowed(self.context, event, MODULE):
+                raise PermissionError("会话已关闭推特订阅")
         self._write(self.path(await self.check(), key), value)
 
     async def resume_legacy(self, service, username, umo):
