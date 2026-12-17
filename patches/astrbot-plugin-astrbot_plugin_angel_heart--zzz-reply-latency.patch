@@ -1,0 +1,147 @@
+diff --git a/_conf_schema.json b/_conf_schema.json
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -34,8 +34,8 @@
+       "assistant_debounce_time": {
+         "type": "float",
+         "description": "点名等待时间（秒）",
+-        "hint": "有人 @ 助理或叫到助理时，前台会先整理这段时间内的补充消息，再交给秘书根据最后一条消息判断。默认值：1。",
+-        "default": 1.0
++        "hint": "被点名后默认等 0.25 秒，合并同一位群友的补充消息。其他人插话不会延长等待。",
++        "default": 0.25
+       },
+       "secretary_debounce_time": {
+         "type": "float",
+@@ -46,8 +46,8 @@
+       "accelerate_debounce_time": {
+         "type": "float",
+         "description": "连续点名加速等待时间（秒）",
+-        "hint": "前台正在等待消息补充时又有人叫到助理，会把本轮等待缩短到这里设定的时长，再交给秘书判断。默认值：1。",
+-        "default": 1.0
++        "hint": "群里已有消息等待处理时，再次点名默认等 0.25 秒。",
++        "default": 0.25
+       },
+       "observation_timeout": {
+         "type": "int",
+diff --git a/core/config_manager.py b/core/config_manager.py
+--- a/core/config_manager.py
++++ b/core/config_manager.py
+@@ -95,7 +95,7 @@
+     @property
+     def assistant_debounce_time(self) -> float:
+         """点名等待时间（秒）。"""
+-        return self._get_grouped("timing", "assistant_debounce_time", 1.0)
++        return self._get_grouped("timing", "assistant_debounce_time", 0.25)
+ 
+     @property
+     def secretary_debounce_time(self) -> float:
+@@ -105,7 +105,7 @@
+     @property
+     def accelerate_debounce_time(self) -> float:
+         """连续点名加速等待时间（秒）。"""
+-        return self._get_grouped("timing", "accelerate_debounce_time", 1.0)
++        return self._get_grouped("timing", "accelerate_debounce_time", 0.25)
+ 
+     @property
+     def observation_timeout(self) -> int:
+diff --git a/core/debounce_manager.py b/core/debounce_manager.py
+--- a/core/debounce_manager.py
++++ b/core/debounce_manager.py
+@@ -80,7 +80,7 @@
+ 
+     def _assistant_delay(self, chat_id: str) -> float:
+         cm = self.config_manager.for_chat(chat_id)
+-        return max(0.05, float(getattr(cm, "assistant_debounce_time", 1.0)))
++        return max(0.05, float(getattr(cm, "assistant_debounce_time", 0.25)))
+ 
+     def _secretary_delay(self, chat_id: str) -> float:
+         cm = self.config_manager.for_chat(chat_id)
+@@ -88,7 +88,7 @@
+ 
+     def _accelerate_delay(self, chat_id: str) -> float:
+         cm = self.config_manager.for_chat(chat_id)
+-        return max(0.05, float(getattr(cm, "accelerate_debounce_time", 1.0)))
++        return max(0.05, float(getattr(cm, "accelerate_debounce_time", 0.25)))
+ 
+     def _initial_energy(self, chat_id: str) -> float:
+         cm = self.config_manager.for_chat(chat_id)
+@@ -485,17 +485,19 @@
+                 reason="assistant_wake_accelerate",
+             )
+ 
+-        existing_secretary = self._secretary.get(chat_id)
++        # Move a pending patrol to the sender's own queue. An unrelated
++        # message must never replace the mention or restart the patrol clock.
++        existing_secretary = self._secretary.pop(chat_id, None)
+         if existing_secretary:
+             return await self._replace_record(
+-                store="secretary",
+-                key=chat_id,
++                store="assistant",
++                key=key,
+                 old=existing_secretary,
+                 chat_id=chat_id,
+                 event=event,
+                 sender_id=sender_id,
+                 message_id=message_id,
+-                kind="secretary",
++                kind="assistant",
+                 delay=self._accelerate_delay(chat_id),
+                 must_reply=True,
+                 keep_start=True,
+@@ -529,21 +531,11 @@
+         key = (chat_id, sender_id)
+         existing_assistant = self._assistant.get(key)
+         if existing_assistant:
+-            # 同一群友助理防抖期间，后续消息更新边界，无需再次唤醒
+-            return await self._replace_record(
+-                store="assistant",
+-                key=key,
+-                old=existing_assistant,
+-                chat_id=chat_id,
+-                event=event,
+-                sender_id=sender_id,
+-                message_id=message_id,
+-                kind="assistant",
+-                delay=self._assistant_delay(chat_id),
+-                must_reply=existing_assistant.must_reply,
+-                keep_start=True,
+-                reason="assistant_boundary_update",
+-            )
++            # The follow-up is already in the ledger. Extend only the snapshot
++            # boundary, keeping the actual wake event, target and deadline.
++            if message_id:
++                existing_assistant.end_message_id = message_id
++            return None
+ 
+         if self.has_assistant_debounce(chat_id):
+             # 有其他群友的助理防抖时，不发起秘书防抖
+@@ -736,6 +728,11 @@
+             async with self._lock:
+                 current = self._get_current_record(record)
+                 if current is None or current.version != record.version:
++                    return
++
++                # Cancelled waiters cannot release a dispatch gate.
++                if record.future.done():
++                    self._pop_current_record(record)
+                     return
+ 
+                 if self._secretary_dispatching.get(record.chat_id):
+diff --git a/roles/front_desk.py b/roles/front_desk.py
+--- a/roles/front_desk.py
++++ b/roles/front_desk.py
+@@ -605,7 +605,12 @@
+             event.stop_event()
+             return
+ 
+-        result = await ticket
++        from astrbot.core.wechat_reply_trace import trace_stage
++
++        with trace_stage(event, "debounce") as wait:
++            result = await ticket
++            if result != PROCESS:
++                wait["status"] = "skipped"
+         if result == KILL:
+             logger.debug(f"AngelHeart[{chat_id}]: 防抖旧事件被替换，停止当前事件")
+             result_obj = event.get_result()

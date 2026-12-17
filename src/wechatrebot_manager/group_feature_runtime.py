@@ -73,11 +73,12 @@ def conversation_plugins(
     stars: Iterable[Any],
     *,
     command_handler: str | None = None,
+    command_grants: set[str] | None = None,
 ) -> list[str] | None:
     """Return feature grants for either a WeChat group or private chat."""
     if not account_id or not target_id or target_id.endswith("@chatroom"):
         return group_plugins(policy_path, account_id, target_id, globally_enabled, stars,
-                             command_handler=command_handler)
+                             command_handler=command_handler, command_grants=command_grants)
     private_path = policy_path.with_name("private-chat-policies.json")
     try:
         payload = json.loads(private_path.read_text(encoding="utf-8-sig"))
@@ -102,16 +103,21 @@ def conversation_plugins(
         return None
     # Private contacts expose the command plugin as one feature; only the group
     # policy UI has an independent random-image grant.
+    if command_grants is not None and "jiang_commands" in allowed:
+        command_grants.update(("jiang_commands", "jiang_commands.setu"))
     return _granted_plugins(allowed, globally_enabled, stars, None)
 
 
 async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterable[Any],
                         *, policy_path: Path | None = None,
+                        command_grants: set[str] | None = None,
                         command_handler: str | None = None, dispatch: bool = False) -> list[str] | None:
     """Apply conversation policy and session grants to a live event."""
     try:
         from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
+        if command_grants is not None:
+            command_grants.clear()
         stars = list(stars)
         if globally_enabled is not None and (not isinstance(globally_enabled, list)
                 or any(not isinstance(item, str) for item in globally_enabled)):
@@ -124,11 +130,15 @@ async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterab
                 target = str(event.get_sender_id() or "").strip()
             policy_path = policy_path or Path.cwd().parent.parent / "data/manager/group-policies.json"
             allowed = conversation_plugins(policy_path, account, target, globally_enabled, stars,
-                                           command_handler=command_handler)
+                                           command_handler=command_handler, command_grants=command_grants)
             if allowed is None:
                 return None
         previous = getattr(event, "plugins_name", None)
         result: set[str] = set()
+        # One immutable snapshot for this dispatch only. Delayed work and
+        # side-effect checks below always consult the current permissions.
+        read_disabled = getattr(SessionPluginManager, "disabled_for_session", None)
+        disabled = await read_disabled(event.unified_msg_origin) if dispatch and read_disabled else None
         for star in stars:
             root = str(getattr(star, "root_dir_name", "") or "")
             name = str(getattr(star, "name", "") or "")
@@ -142,7 +152,9 @@ async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterab
                 continue
             if previous is not None and previous != ["*"] and not names.intersection(previous):
                 continue
-            if await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, name):
+            enabled = (name not in disabled if disabled is not None else
+                       await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, name))
+            if enabled:
                 result.update(names)
         for module, dependencies in _DEPENDENCIES.items():
             if not dependencies.issubset(result):
@@ -244,6 +256,7 @@ def group_plugins(
     stars: Iterable[Any],
     *,
     command_handler: str | None = None,
+    command_grants: set[str] | None = None,
 ) -> list[str] | None:
     """Return engine names intersected with group grants; None denies the event.
 
@@ -272,6 +285,8 @@ def group_plugins(
     allowed = raw.get("allowed_features", list(DEFAULT_GROUP_FEATURES))
     if not isinstance(allowed, list) or any(not isinstance(item, str) for item in allowed):
         return None
+    if command_grants is not None:
+        command_grants.update({"jiang_commands", "jiang_commands.setu"}.intersection(allowed))
     return _granted_plugins(allowed, globally_enabled, stars, command_handler)
 
 

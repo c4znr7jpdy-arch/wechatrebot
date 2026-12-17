@@ -16,6 +16,7 @@ window.createActivityView = function (helpers) {
   let loaded = false;
   let renderedItems = null;
   let renderedSources = null;
+  let replyTimings = [];
   const labels = {error: "错误", warning: "警告", info: "提示"};
 
   async function boundedRequest(method) {
@@ -63,6 +64,48 @@ window.createActivityView = function (helpers) {
       if (item) await copyReport(item);
     });
     $("#exportActivity").addEventListener("click", exportActivity);
+    $("#replyTimingPanel").addEventListener("toggle", () => {
+      if ($("#replyTimingPanel").open) loadReplyTimings();
+    });
+    $("#refreshReplyTimings").addEventListener("click", loadReplyTimings);
+    $("#replyTimingChoice").addEventListener("change", renderReplyTiming);
+  }
+
+  async function loadReplyTimings() {
+    const button = $("#refreshReplyTimings");
+    if (button.disabled) return;
+    const list = $("#replyTimingList");
+    const choice = $("#replyTimingChoice");
+    button.disabled = true;
+    choice.hidden = true;
+    list.textContent = "正在读取最近的聊天回复…";
+    try {
+      const result = await boundedRequest("get_response_traces");
+      replyTimings = Array.isArray(result) ? result : [];
+      if (!replyTimings.length) {
+        list.textContent = "当前日志中暂无回复记录。收到新的聊天回复后可刷新查看。";
+        return;
+      }
+      choice.innerHTML = replyTimings.map((item, i) => {
+        const search = item.search_count ? " · 联网 " + item.search_count + " 次" : "";
+        const text = [fullTime(item.time), item.title, item.duration_text].filter(Boolean).join(" · ");
+        return `<option value="${i}">${escapeHtml(text + search)}</option>`;
+      }).join("");
+      choice.hidden = false;
+      choice.value = "0";
+      renderReplyTiming();
+    } catch (error) {
+      list.textContent = "暂时无法读取回复耗时，请稍后刷新。";
+      reportError(error);
+    } finally { button.disabled = false; }
+  }
+
+  function renderReplyTiming() {
+    const item = replyTimings[Number($("#replyTimingChoice").value)];
+    if (!item) return;
+    const status = {success: "已提交微信接口", failed: "处理失败", skipped: "未发送", cancelled: "已取消"};
+    const label = item.complete ? status[item.status] || "待确认" : "记录不完整";
+    renderTimeline($("#replyTimingList"), item, label, true);
   }
 
   async function copyReport(item, card = null) {
@@ -258,6 +301,12 @@ window.createActivityView = function (helpers) {
       return;
     }
 
+    const resultLabel = hasFailure ? "发送失败" : hasPending ? "结果待确认" : hasSkipped ? "未发送" : "已提交微信接口";
+    renderTimeline(list, latest, resultLabel, false);
+  }
+
+  function renderTimeline(list, latest, resultLabel, chat) {
+    const rawStages = Array.isArray(latest.stages) ? latest.stages : [];
     const numericDuration = (stage) => {
       const raw = Number(stage.duration_seconds);
       if (Number.isFinite(raw)) return Math.max(0, raw);
@@ -286,37 +335,52 @@ window.createActivityView = function (helpers) {
       : seconds < 0.1
       ? `${Math.max(1, Math.round(seconds * 1000))} 毫秒`
       : `${seconds.toFixed(seconds < 10 ? 1 : 0)} 秒`;
-    const statusLabel = {success: "完成", skipped: "已跳过", pending: "发送中", failed: "失败"};
+    const statusLabel = {success: "完成", skipped: "已跳过", pending: chat ? "待确认" : "发送中", failed: "失败"};
     const ticks = [0, .25, .5, .75, 1].map((ratio) => (
-      `<span style="left:${ratio * 100}%">${escapeHtml(conciseDuration(total * ratio))}</span>`
+      `<span>${escapeHtml(conciseDuration(total * ratio))}</span>`
     )).join("");
     const rows = stages.map((stage, index) => {
       const status = ["success", "skipped", "pending", "failed"].includes(stage.status) ? stage.status : "success";
-      const start = Math.min(98.5, (stage.offset / total) * 100);
-      const proportionalWidth = (stage.duration / total) * 100;
-      const width = Math.max(1.5, Math.min(100 - start, proportionalWidth));
-      const durationText = stage.duration_text || (stage.duration ? conciseDuration(stage.duration) : "<0.1 秒");
+      const measurable = !chat || Number.isFinite(stage.duration_seconds) && Number.isFinite(stage.offset_seconds);
+      const durationText = stage.code === "received" ? "起点"
+        : chat && measurable && stage.duration < 1 ? Math.round(stage.duration * 1000) + " 毫秒"
+        : stage.duration_text || "耗时未知";
       const detail = stage.detail || statusLabel[status];
       const label = stage.label || stage.code || "处理阶段";
       return `<div class="gantt-row ${escapeHtml(status)}">
         <div class="gantt-label"><span>${index + 1}</span><div><strong>${escapeHtml(label)}</strong><small>${escapeHtml(detail)}</small></div></div>
-        <div class="gantt-track"><span class="gantt-bar ${escapeHtml(status)}" style="left:${start.toFixed(3)}%;width:${width.toFixed(3)}%" role="img" aria-label="${escapeHtml(`${label}，${statusLabel[status]}，耗时 ${durationText}`)}"></span></div>
+        <div class="gantt-track" ${measurable ? "" : "hidden"}><span class="gantt-bar ${escapeHtml(status)}" role="img" aria-label="${escapeHtml(`${label}，${statusLabel[status]}，耗时 ${durationText}`)}"></span></div>
         <strong class="gantt-duration">${escapeHtml(durationText)}</strong>
       </div>`;
     }).join("");
-    const resultLabel = hasFailure ? "发送失败" : hasPending ? "结果待确认" : hasSkipped ? "未发送" : "已提交微信接口";
+    const searchTime = Number.isFinite(latest.search_seconds) ? latest.search_seconds.toFixed(2) + " 秒" : "耗时未知";
+    const search = chat && latest.search_count ? `<div><dt>联网 ${escapeHtml(String(latest.search_count))} 次</dt><dd>${searchTime}</dd></div>` : "";
+    const first = chat && Number.isFinite(latest.first_send_seconds)
+      ? `<div><dt>首次提交回复</dt><dd>${latest.first_send_seconds.toFixed(2)} 秒</dd></div>` : "";
+    const beforeModel = chat && Number.isFinite(latest.before_model_seconds)
+      ? `<div><dt>调用模型前</dt><dd>${latest.before_model_seconds.toFixed(2)} 秒</dd></div>` : "";
     list.innerHTML = `<article class="trace-gantt-card">
       <header class="trace-summary">
-        <div><span>本次测试发送</span><strong>${escapeHtml(latest.title || "微信团队私聊测试")}</strong><time>${escapeHtml(fullTime(latest.time))}</time></div>
-        <dl><div><dt>总耗时</dt><dd>${escapeHtml(latest.duration_text || conciseDuration(total))}</dd></div><div><dt>结果</dt><dd>${escapeHtml(resultLabel)}</dd></div></dl>
+        <div><span>${chat ? "聊天回复" : "本次测试发送"}</span><strong>${escapeHtml(latest.title || (chat ? "回复" : "微信团队私聊测试"))}</strong><time>${escapeHtml(fullTime(latest.time))}</time></div>
+        <dl><div><dt>总耗时</dt><dd>${escapeHtml(latest.duration_text || (chat ? "耗时未知" : conciseDuration(total)))}</dd></div>${beforeModel}${search}${first}<div><dt>结果</dt><dd>${escapeHtml(resultLabel)}</dd></div></dl>
       </header>
-      <div class="gantt-legend" aria-label="阶段状态说明"><span class="success">完成</span><span class="skipped">已跳过</span><span class="pending">发送中</span><span class="failed">失败</span></div>
+      <div class="gantt-legend" aria-label="阶段状态说明"><span class="success">完成</span><span class="skipped">已跳过</span><span class="pending">${statusLabel.pending}</span><span class="failed">失败</span></div>
       <div class="gantt-chart" aria-label="机器人消息发送阶段甘特图">
         <div class="gantt-axis"><span>处理阶段</span><div>${ticks}</div><span>耗时</span></div>
         ${rows || '<div class="empty-state compact">等待处理详情</div>'}
       </div>
-      <footer>本图显示从测试发送请求到微信返回结果的耗时；每次点击只发送一条固定测试文本。</footer>
+      <footer>${chat ? "首次提交回复不含联网提示。并行查询重叠的时间只计一次。微信接口接受后，实际送达时间仍取决于微信。" : "本图显示从测试发送请求到微信返回结果的耗时。每次点击只发送一条固定测试文本。"}</footer>
     </article>`;
+    // The manager's CSP blocks style attributes parsed from markup.
+    list.querySelectorAll(".gantt-axis > div span").forEach((tick, i) => {
+      tick.style.left = `${i * 25}%`;
+    });
+    list.querySelectorAll(".gantt-bar").forEach((bar, i) => {
+      const start = Math.min(100, stages[i].offset / total * 100);
+      const width = Math.min(100 - start, stages[i].duration / total * 100);
+      bar.style.left = `${start.toFixed(3)}%`;
+      bar.style.width = `${width.toFixed(3)}%`;
+    });
   }
 
   return {

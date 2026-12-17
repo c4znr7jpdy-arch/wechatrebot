@@ -428,6 +428,15 @@ def _sync_angel_heart_model(
         payload["wake_interaction"] = wake
     wake.setdefault("enter_on_mention_only", False)
     wake.setdefault("direct_wake_fast_path", True)
+    # The engine materialised both old defaults in existing installations.
+    # Only migrate the original pair. Keep individually customised intervals.
+    timing = payload.setdefault("timing", {})
+    if isinstance(timing, dict):
+        keys = ("assistant_debounce_time", "accelerate_debounce_time")
+        if all(type(timing.get(k)) in (float, int) and timing[k] == 1 for k in keys):
+            timing.update(dict.fromkeys(keys, 0.25))
+        for key in keys:
+            timing.setdefault(key, 0.25)
     if new_config:
         wake["alias"] = robot_name
         payload["personality"] = {

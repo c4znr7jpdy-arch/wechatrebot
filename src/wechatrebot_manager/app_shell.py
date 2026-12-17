@@ -846,7 +846,7 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
             service = getattr(self, "_response_traces", None)
             if service is None:
                 service = ResponseTraceService(self._install_root)
-            return self._ok(service.recent())
+            return self._ok(service.recent(replies_only=True))
         except (OSError, ValueError) as exc:
             return self._failed(exc)
 

@@ -6,7 +6,7 @@ response, exception text, provider metadata or chat identity to this boundary.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import logging
@@ -16,8 +16,12 @@ from uuid import UUID, uuid4
 
 _EXTRA = "_wechatrebot_reply_trace"
 _CURRENT = ContextVar("wechatrebot_reply_trace_event", default=None)
-_LOGGER = logging.getLogger("wechatrebot.reply_trace")
-_STAGES = frozenset({"received", "decision", "model", "send", "pipeline"})
+_PROGRESS = ContextVar("wechatrebot_search_progress", default=False)
+# The adapter removes the root handlers at startup. The core logger owns a
+# dedicated handler and preserves this module's source name in the log.
+_LOGGER = logging.getLogger("astrbot" if __name__.startswith("astrbot.") else "wechatrebot.reply_trace")
+_STAGES = frozenset({"received", "policy", "debounce", "decision", "session", "prepare",
+                     "memory", "model", "search", "progress", "send", "pipeline"})
 _STATUSES = frozenset({"pending", "success", "failed", "cancelled", "skipped"})
 _MAX_EVENTS = 512
 
@@ -60,6 +64,8 @@ def _emit(state, stage, phase, status, *, operation=0, started=None, duration=No
     }
     if duration is not None or started is not None:
         payload["duration_ms"] = round(max(0.0, duration if duration is not None else now - started) * 1000, 3)
+    if stage == "received" and state.get("mentioned"):
+        payload["mentioned"] = True
     if cleanup_status in {"failed", "cancelled"}:
         payload["cleanup_status"] = cleanup_status
     try:
@@ -73,6 +79,15 @@ def _emit(state, stage, phase, status, *, operation=0, started=None, duration=No
 def trace_received(event):
     state = _state(event)
     if state is not None and state["sequence"] == 0:
+        if state["kind"] == "group":
+            try:
+                bot = str(event.get_self_id() or "")
+                state["mentioned"] = bool(bot) and any(
+                    type(item).__name__ == "At" and str(item.qq) == bot
+                    for item in event.get_messages() or ()
+                )
+            except (AttributeError, TypeError, ValueError):
+                pass
         _emit(state, "received", "point", "success")
 
 
@@ -156,10 +171,33 @@ def trace_context(event):
 
 
 @contextmanager
+def trace_search_progress():
+    """Distinguish the notice's send action from delivery of the answer."""
+    token = _PROGRESS.set(True)
+    try:
+        yield
+    finally:
+        _PROGRESS.reset(token)
+
+
+@asynccontextmanager
+async def trace_session_lock(event, lock):
+    """Time acquisition alone while retaining the lock's normal exit path."""
+    from contextlib import AsyncExitStack
+
+    async with AsyncExitStack() as stack:
+        with trace_stage(event, "session"):
+            await stack.enter_async_context(lock)
+        yield
+
+
+@contextmanager
 def trace_stage(event, stage):
     """Measure one real operation, including failures and task cancellation."""
     if stage not in _STAGES:
         raise ValueError("unsupported reply trace stage")
+    if stage == "send" and _PROGRESS.get():
+        stage = "progress"
     state = _state(event)
     started = time.monotonic()
     operation = state["sequence"] + 1 if state is not None else 0

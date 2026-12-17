@@ -19,7 +19,12 @@ _LEGACY_SEND = re.compile(
     r"^\[(?P<time>(?:\d{4}-\d{2}-\d{2} )?\d{2}:\d{2}:\d{2}(?:\.\d+)?)\] "
     r"(?:\[Core\] )?\[INFO\] \[respond\.stage(?::\d+)?\]: Prepare to send\b"
 )
-_LABELS = {"received": "收到消息", "decision": "回复判断", "model": "模型请求", "send": "提交微信接口", "pipeline": "回复处理"}
+_LABELS = {
+    "received": "收到消息", "policy": "会话权限", "debounce": "等候补充或前一轮回复",
+    "decision": "回复判断", "session": "等待会话锁", "prepare": "准备模型请求",
+    "memory": "长期记忆召回", "model": "模型请求", "search": "联网查询",
+    "progress": "提交查询提示", "send": "提交微信接口", "pipeline": "回复处理",
+}
 _STATUSES = {"pending", "success", "failed", "cancelled", "skipped"}
 
 
@@ -95,7 +100,7 @@ def _project(events: list[dict[str, Any]]) -> dict[str, Any]:
         if status == "cancelled":
             item["detail"] = "任务已取消"
         elif stage == "send" and status == "success":
-            item["detail"] = "微信接口已接受；不代表对方已收到"
+            item["detail"] = "微信接口已接受，无法确认对方收到的时间"
         if end and end.get("cleanup_status"):
             item["cleanup_status"] = end["cleanup_status"]
             item["detail"] = "模型流清理失败" if end["cleanup_status"] == "failed" else "模型流清理被取消"
@@ -109,8 +114,9 @@ def _project(events: list[dict[str, Any]]) -> dict[str, Any]:
         stages.append(item)
     stages.sort(key=lambda value: value.get("offset_seconds", float("inf")))
     pipeline = next((value for value in reversed(ordered) if value["stage"] == "pipeline" and value["phase"] == "end"), None)
-    complete = bool(received and contiguous and pipeline and pipeline is ordered[-1]
-                    and begins.keys() == ends.keys())
+    complete = bool(received is ordered[0] and contiguous and pipeline and pipeline is ordered[-1]
+                    and begins.keys() == ends.keys() and len(ordered) == 1 + 2 * len(begins)
+                    and all(begin["sequence"] < ends[key]["sequence"] for key, begin in begins.items()))
     duration = pipeline["elapsed_ms"] / 1000 if complete else None
     status = pipeline["status"] if pipeline else "pending"
     sends = [value for value in ends.values() if value["stage"] == "send"]
@@ -123,9 +129,26 @@ def _project(events: list[dict[str, Any]]) -> dict[str, Any]:
         status = "skipped"
     if not complete and status == "success":
         status = "pending"
+    title = "群聊回复" if ordered[0]["kind"] == "group" else "私聊回复"
+    if received and received["kind"] == "group" and received.get("mentioned") is True:
+        title = "群聊 @ 回复"
+    searches = [key for key in begins if key[0] == "search"]
+    search_seconds = None
+    if complete and searches:
+        # Parallel queries overlap. Count each instant only once.
+        right = total = 0.0
+        for key in searches:
+            start, stop = begins[key]["elapsed_ms"], ends[key]["elapsed_ms"]
+            total += max(0.0, stop - max(right, start))
+            right = max(right, stop)
+        search_seconds = total / 1000
+    first_send = min((v["elapsed_ms"] / 1000 for v in sends if v["status"] == "success"), default=None)
+    first_model = next((v["elapsed_ms"] / 1000 for v in begins.values() if v["stage"] == "model"), None)
     return {
         "trace_id": ordered[0]["trace_id"], "time": ordered[-1]["time"],
-        "title": "群聊回复" if ordered[0]["kind"] == "group" else "私聊回复",
+        "title": title, "search_count": len(searches), "search_seconds": search_seconds,
+        "first_send_seconds": first_send if complete else None,
+        "before_model_seconds": first_model if complete else None,
         "status": status, "complete": complete,
         "duration_seconds": duration,
         "duration_text": _duration_text(duration) if duration is not None else "耗时未知",
@@ -143,7 +166,7 @@ class ResponseTraceService:
         # each read so that a missing current log does not pin the legacy path.
         return next(source.path for source in log_sources(self.install_root) if source.key == "engine-runtime")
 
-    def recent(self, limit: int = 12) -> list[dict[str, Any]]:
+    def recent(self, limit: int = 12, *, replies_only: bool = False) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
         try:
@@ -171,7 +194,12 @@ class ResponseTraceService:
         if groups:
             # Do not duplicate the unstructured Prepare-to-send line emitted by
             # the same new engine, or mix uncorrelated stages into a real trace.
-            traces = [_project(events) for events in groups.values()]
+            # A busy room can have hundreds of passive events between two
+            # mentions. Select replies before applying the display limit.
+            traces = [_project(events) for events in groups.values() if not replies_only or any(
+                event["stage"] in {"model", "search", "send"} or event.get("mentioned") is True
+                or event["status"] == "failed" for event in events
+            )]
             traces.sort(key=lambda value: value["time"], reverse=True)
             return traces[:min(limit, 50)]
         return list(reversed(legacy[-min(limit, 50):]))
