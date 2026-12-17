@@ -422,6 +422,35 @@ def _seed_smoke_runtime_cache(source_root: Path, target_root: Path) -> None:
             shutil.copy2(item, dest)
 
 
+def _smoke_interpreter(root: Path, staging: Path | None) -> Path:
+    """Use the final installation layout inside the disposable download check."""
+    target = root / "runtime"
+    if staging is not None:
+        # The staging prefix adds ~75 characters. Windows Python can silently
+        # miss long module names there even after verifying every package.
+        source = staging / "runtime"
+        updates = root / "updates"
+        if (
+            not source.is_dir()
+            or source.is_symlink()
+            or source.is_junction()
+            or updates.is_symlink()
+            or updates.is_junction()
+            or not source.resolve().parents[2].samefile(updates)
+            or not staging.name.startswith("deployment-")
+            or not staging.parent.name.startswith(".ab-rt-")
+            or target.exists()
+            or target.is_symlink()
+            or target.is_junction()
+        ):
+            raise ValueError("下载验证的运行环境目录异常，已停止检查。")
+        source.rename(target)
+    python = target / "python/python.exe"
+    if not python.is_file():
+        raise ValueError("下载验证缺少随包 Python。")
+    return python
+
+
 def _smoke_ab_release(
     channel: UpdateChannel,
     live: dict,
@@ -459,7 +488,7 @@ def _smoke_ab_release(
         raise ValueError("从 GitHub 分层下载的运行壳缺少可执行文件")
     # Test the downloaded manager's engine and plugins against a simulated
     # previous installation. Never launch the services or touch live data.
-    python = (prepared.runtime_staging or smoke_dir) / "runtime/python/python.exe"
+    python = _smoke_interpreter(smoke_dir, prepared.runtime_staging)
     with tempfile.TemporaryDirectory(prefix="wrb-slot-check-") as temp:
         subprocess.run(
             [str(python), "-B", "-I", "-X", "utf8", str(SCRIPTS_ROOT / "verify_slot_plugins.py"),
