@@ -29,7 +29,10 @@ async def _notice(runner, event):
     from astrbot.core.message.message_event_result import MessageChain
     from astrbot.core.wechat_reply_trace import trace_search_progress
 
+    # AngelHeart promotes ambient replies to "awake" before invoking the LLM.
+    # Its original queue kind preserves whether someone actually summoned us.
     if (not event.get_group_id() or not event.is_at_or_wake_command
+            or event.get_extra("angelheart_debounce_kind") == "secretary"
             or event.is_stopped() or event.get_extra(_NOTICE_KEY)
             or getattr(event, "_has_send_oper", False) or runner._is_stop_requested()):
         return

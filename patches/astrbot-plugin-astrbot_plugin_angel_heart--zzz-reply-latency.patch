@@ -12,7 +12,7 @@ diff --git a/_conf_schema.json b/_conf_schema.json
        },
        "secretary_debounce_time": {
          "type": "float",
-@@ -46,8 +46,8 @@
+@@ -46,8 +46,14 @@
        "accelerate_debounce_time": {
          "type": "float",
          "description": "连续点名加速等待时间（秒）",
@@ -20,6 +20,12 @@ diff --git a/_conf_schema.json b/_conf_schema.json
 -        "default": 1.0
 +        "hint": "群里已有消息等待处理时，再次点名默认等 0.25 秒。",
 +        "default": 0.25
++      },
++      "mention_timing_v2": {
++        "type": "bool",
++        "description": "已更新点名等待默认值",
++        "invisible": true,
++        "default": true
        },
        "observation_timeout": {
          "type": "int",
