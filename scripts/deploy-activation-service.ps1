@@ -1,7 +1,10 @@
 param(
     [switch]$Plan,
+    [switch]$ReuseDependencies,
     [switch]$Rollback,
-    [string]$ServiceUrl = ''
+    [string]$ServiceUrl = '',
+    [string]$SshHost = '',
+    [string]$IdentityFile = ''
 )
 $ErrorActionPreference = 'Stop'
 $exitCode = 1
@@ -9,6 +12,9 @@ try {
     $script = Join-Path $PSScriptRoot 'deploy_activation_service.py'
     $baseArgs = @($script)
     if ($ServiceUrl) { $baseArgs += @('--service-url', $ServiceUrl) }
+    if ($SshHost) { $baseArgs += @('--host', $SshHost) }
+    if ($IdentityFile) { $baseArgs += @('--identity-file', $IdentityFile) }
+    if ($ReuseDependencies) { $baseArgs += '--reuse-dependencies' }
     if ($Rollback) { $baseArgs += '--rollback' }
 
     # The plan never connects to the server: it computes the content identity

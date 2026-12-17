@@ -764,7 +764,18 @@ diff --git a/official/astrbot/dashboard/api/plugins.py b/expected/astrbot/dashbo
 diff --git a/official/astrbot/core/star/star_manager.py b/expected/astrbot/core/star/star_manager.py
 --- a/official/astrbot/core/star/star_manager.py
 +++ b/expected/astrbot/core/star/star_manager.py
-@@ -985,6 +985,9 @@
+@@ -190,6 +190,10 @@
+ 
+         self.config = config
+         self.plugin_store_path = get_astrbot_plugin_path()
++        if os.environ.get("ASTRBOT_PLUGIN_PATH"):
++            from astrbot.core.jiang.slot_plugins import bind_plugin_namespace
++
++            bind_plugin_namespace(self.plugin_store_path)
+         """存储插件的路径。即 data/plugins"""
+         self.plugin_config_path = get_astrbot_config_path()
+         """存储插件配置的路径。data/config"""
+@@ -985,6 +989,9 @@
                          specified_module_path = smd.module_path
                          break
  

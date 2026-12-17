@@ -373,6 +373,20 @@ def _sync_delivery_plugins(
         ]
 
 
+def sync_startup_plugins(install_root: str | Path) -> None:
+    """Reconcile only the delivery allowlist, even if no settings were edited."""
+    root = Path(install_root).resolve()
+    path = root / "app/astrbot/data/cmd_config.json"
+    with CONFIG_FILE_LOCK:
+        if not path.is_file():
+            return
+        current = _load_object(path)
+        desired = dict(current)
+        _sync_delivery_plugins(root, desired)
+        if desired != current:
+            write_json_atomic(path, desired)
+
+
 def bind_missing_analysis_model(
     config: dict[str, object],
     profile: OpenAIProviderProfile | None,

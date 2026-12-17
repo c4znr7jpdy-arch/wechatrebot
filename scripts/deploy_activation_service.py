@@ -16,7 +16,7 @@ the signing private key or the database.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import io
 import json
@@ -79,7 +79,7 @@ def packaged_service_url() -> str:
 # ---------------------------------------------------------------- parameter boundaries
 
 def safe_host(host: str) -> str:
-    if not host or any(character not in _HOST_CHARS for character in host):
+    if not host or host.startswith("-") or any(character not in _HOST_CHARS for character in host):
         raise ValueError("SSH 主机参数包含不安全字符")
     return host
 
@@ -244,6 +244,8 @@ class Settings:
     container: str
     service_url: str
     nonce: str
+    identity_file: Path | None = field(default=None, kw_only=True)
+    reuse_dependencies: bool = field(default=False, kw_only=True)
 
     @property
     def releases_dir(self) -> str:
@@ -316,11 +318,18 @@ class Settings:
     def contact_url(self) -> str:
         return self.url(CONTACT_ENDPOINT)
 
+    def _transport(self, executable: str) -> list[str]:
+        argv = [executable, "-o", "BatchMode=yes"]
+        if self.identity_file is not None:
+            argv.extend(["-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
+                         "-o", "ForwardAgent=no", "-i", str(self.identity_file)])
+        return argv
+
     def ssh(self, command: str) -> list[str]:
-        return ["ssh.exe", "-o", "BatchMode=yes", self.host, command]
+        return [*self._transport("ssh.exe"), self.host, command]
 
     def scp(self, local_path, remote_path: str) -> list[str]:
-        return ["scp.exe", "-o", "BatchMode=yes", "-p", str(local_path), f"{self.host}:{remote_path}"]
+        return [*self._transport("scp.exe"), "-p", str(local_path), f"{self.host}:{remote_path}"]
 
     def read_env_command(self) -> list[str]:
         return self.ssh(f"cat {_q(self.env_file)}")
@@ -406,6 +415,26 @@ class Plan(Settings):
                         f"else mkdir {staging}; tar -xf {archive} -C {staging}; rm -f {archive}; mv -T {staging} {release}; fi")
 
     def build_command(self) -> list[str]:
+        if self.reuse_dependencies:
+            # Use the running image's immutable ID. Compare both the recipe and
+            # requirements, then let pip re-check the pins with networking off.
+            check = "services/activation_service/requirements.txt"
+            packages = "/usr/local/lib/python3.13/site-packages/"
+            edit = (
+                f"/^RUN python -m pip install /i COPY --from=installed {packages} {packages}\n"
+                "s/^RUN python -m pip install /RUN python -m pip install --no-index /"
+            )
+            return self.ssh(
+                f"set -eu; cd {_q(self.release_dir)}; "
+                f"cmp {_q(self.remote_dockerfile)} {_q(self.current_link + '/' + DOCKERFILE)}; "
+                f"cmp {check} {_q(self.current_link + '/' + check)}; "
+                f"base=$(docker inspect --format '{{{{.Image}}}}' {_q(self.container)}); "
+                "test -n \"$base\"; "
+                f"{{ echo \"FROM $base AS installed\"; sed {_q(edit)} {_q(self.remote_dockerfile)}; "
+                f"}} | docker build --network=none -t {self.image} -f - .; "
+                f"docker run --rm --network=none --entrypoint python {self.image} -m pip check; "
+                f"docker image inspect --format '{{{{.Id}}}}' {self.image}"
+            )
         return self.ssh(f"set -eu; docker build -t {self.image} -f {_q(self.remote_dockerfile)} {_q(self.release_dir)}; "
                         f"docker image inspect --format '{{{{.Id}}}}' {self.image}")
 
@@ -413,9 +442,15 @@ class Plan(Settings):
 def build_settings(
     *, host: str = DEFAULT_HOST, remote_root: str = DEFAULT_REMOTE_ROOT, env_file: str = DEFAULT_ENV_FILE,
     backup_dir: str = DEFAULT_BACKUP_DIR, image_name: str = DEFAULT_IMAGE_NAME, container: str = DEFAULT_CONTAINER,
-    service_url: str | None = None, nonce: str | None = None,
+    service_url: str | None = None, nonce: str | None = None, identity_file: Path | None = None,
+    reuse_dependencies: bool = False,
 ) -> Settings:
+    if identity_file is not None:
+        identity_file = Path(identity_file).expanduser().resolve()
+        if not identity_file.is_file():
+            raise ValueError("SSH 身份文件不存在。")
     return Settings(
+        identity_file=identity_file, reuse_dependencies=reuse_dependencies,
         host=safe_host(host), remote_root=safe_remote_path(remote_root, "服务器发布目录"),
         env_file=safe_remote_path(env_file, "服务环境文件"), backup_dir=safe_remote_path(backup_dir, "备份目录"),
         image_name=safe_name(image_name, "镜像名称"), container=safe_name(container, "容器名称"),
@@ -747,6 +782,8 @@ def describe_rollback(settings: Settings) -> str:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="升级授权服务镜像并从公网核对，失败自动回滚")
     parser.add_argument("--host", default=DEFAULT_HOST, help="授权服务器 SSH 目标")
+    parser.add_argument("--reuse-dependencies", action="store_true", help="仅在运行镜像依赖清单与构建文件一致时离线复用依赖")
+    parser.add_argument("--identity-file", type=Path, help="本机 SSH 密钥路径，仅用于连接已验证主机")
     parser.add_argument("--remote-root", default=DEFAULT_REMOTE_ROOT, help="服务器发布目录")
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="systemd 读取的服务环境文件")
     parser.add_argument("--backup-dir", default=DEFAULT_BACKUP_DIR, help="备份单元写入的快照目录")
@@ -762,7 +799,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     options = {"host": args.host, "remote_root": args.remote_root, "env_file": args.env_file,
                "backup_dir": args.backup_dir, "image_name": args.image_name, "container": args.container,
-               "service_url": args.service_url}
+               "service_url": args.service_url, "identity_file": args.identity_file,
+               "reuse_dependencies": args.reuse_dependencies}
     action = "回滚" if args.rollback else "升级"
     try:
         if args.rollback:

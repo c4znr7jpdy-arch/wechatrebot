@@ -457,6 +457,16 @@ def _smoke_ab_release(
         raise ValueError("从 GitHub 分层下载的槽位缺少 version-manifest.json")
     if not prepared.shell_executable.is_file():
         raise ValueError("从 GitHub 分层下载的运行壳缺少可执行文件")
+    # Test the downloaded manager's engine and plugins against a simulated
+    # previous installation. Never launch the services or touch live data.
+    python = (prepared.runtime_staging or smoke_dir) / "runtime/python/python.exe"
+    with tempfile.TemporaryDirectory(prefix="wrb-slot-check-") as temp:
+        subprocess.run(
+            [str(python), "-B", "-I", "-X", "utf8", str(SCRIPTS_ROOT / "verify_slot_plugins.py"),
+             str(prepared.version_root.resolve()), str(Path(temp) / "app/astrbot"),
+             str((smoke_root / "slot-plugins.json").resolve())],
+            timeout=150, check=True, cwd=temp,
+        )
 
 
 def smoke_update_from_github(
