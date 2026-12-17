@@ -16,7 +16,7 @@ from test_reply_trace_runtime import event, patched_engine
 from test_response_trace import FIRST, SECOND, completed, log, record
 from wechatrebot_manager.response_trace import ResponseTraceService
 from wechatrebot_manager import group_feature_runtime as policy, reply_trace_runtime as trace
-from wechatrebot_manager.runtime_config import _sync_angel_heart_model
+from wechatrebot_manager.runtime_config import _sync_angel_heart_model, sync_startup_plugins
 
 PLUGIN = "astrbot_plugin_angel_heart"
 
@@ -31,6 +31,7 @@ def debounce(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     schema = json.loads((plugin / "_conf_schema.json").read_text("utf8"))["timing"]["items"]
+    assert schema["mention_timing_v2"]["invisible"] and schema["mention_timing_v2"]["default"]
     timing = NS(**{name: item["default"] for name, item in schema.items()})
     assert timing.assistant_debounce_time == timing.accelerate_debounce_time == .25
     return module.DebounceManager(NS(for_chat=lambda _: timing))
@@ -94,6 +95,38 @@ def test_default_pair_migrates_but_custom_timing_survives(tmp_path, previous, ex
         assert tuple(timing[key] for key in keys) == expected
         if previous:
             assert timing["waiting_time"] == 47
+
+
+def test_upgrade_without_settings_edit_migrates_once_and_respects_restored_delay(tmp_path):
+    data = tmp_path / "app/astrbot/data"
+    (data / "config").mkdir(parents=True)
+    (data / "cmd_config.json").write_text("{}", "utf8")
+    path = data / "config" / (PLUGIN + "_config.json")
+    old = dict(assistant_debounce_time=1, accelerate_debounce_time=1.0)
+    path.write_text(json.dumps({"timing": old, "analyzer_model": "custom"}), "utf8")
+    sync_startup_plugins(tmp_path)
+    payload = json.loads(path.read_text("utf8"))
+    assert payload["analyzer_model"] == "custom"
+    assert all(payload["timing"][key] == .25 for key in old)
+    payload["timing"].update(old)
+    path.write_text(json.dumps(payload), "utf8")
+    previous = path.stat().st_mtime_ns
+    sync_startup_plugins(tmp_path)
+    assert path.stat().st_mtime_ns == previous
+    (data / "plugins" / PLUGIN).mkdir(parents=True)
+    _sync_angel_heart_model(data, None)
+    assert json.loads(path.read_text("utf8"))["timing"] == payload["timing"]
+
+
+def test_startup_migration_does_not_overwrite_invalid_plugin_settings(tmp_path):
+    data = tmp_path / "app/astrbot/data"
+    (data / "config").mkdir(parents=True)
+    (data / "cmd_config.json").write_text("{}", "utf8")
+    path = data / "config" / (PLUGIN + "_config.json")
+    for invalid in ('{"timing": null}', "{invalid"):
+        path.write_text(invalid, "utf8")
+        sync_startup_plugins(tmp_path)
+        assert path.read_text("utf8") == invalid
 
 
 @pytest.mark.parametrize("feature", ["jiang_commands", "jiang_commands.setu"])
