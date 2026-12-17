@@ -32,6 +32,16 @@ def launch_picker(workspace_page, monkeypatch, patched_plugin, skin, theme, widt
         return item
 
     monkeypatch.setattr(workspace, "detail", detail)
+    # The real manager forwards zh-CN in its page context, independently of
+    # Chromium's host locale. The shared voice-page SDK only implements requests.
+    monkeypatch.setattr(
+        workspace, "_PAGE_SDK",
+        workspace._PAGE_SDK + """
+        const context = {locale: 'zh-CN'};
+        Object.assign(window.AstrBotPluginPage, {
+          getContext: () => context, ready: async () => context, onContext: fn => fn(context)
+        });""",
+    )
     page, frame, modes = workspace_page(skin, theme, width)
 
     def asset(route):
