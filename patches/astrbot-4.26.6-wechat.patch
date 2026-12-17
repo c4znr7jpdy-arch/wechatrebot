@@ -1851,5 +1851,51 @@ diff --git a/official/astrbot/dashboard/server.py b/expected/astrbot/dashboard/s
              bundled_dist = get_bundled_dashboard_dist_path()
              user_version = get_dashboard_dist_version(user_dist)
              if os.path.exists(user_dist) and is_dashboard_dist_compatible(
-
-
+diff --git a/official/astrbot/core/knowledge_base/kb_helper.py b/expected/astrbot/core/knowledge_base/kb_helper.py
+--- a/official/astrbot/core/knowledge_base/kb_helper.py
++++ b/expected/astrbot/core/knowledge_base/kb_helper.py
+@@ -127,4 +127,6 @@
+         kb_root_dir: str,
+         chunker: BaseChunker,
++        *,
++        compact_storage: bool = False,
+     ) -> None:
+         self.kb_db = kb_db
+@@ -135,7 +137,10 @@
+         self.init_error = None
+ 
+-        self.kb_dir = Path(self.kb_root_dir) / self.kb.kb_id
+-        self.kb_medias_dir = Path(self.kb_dir) / "medias" / self.kb.kb_id
+-        self.kb_files_dir = Path(self.kb_dir) / "files" / self.kb.kb_id
++        # A private index generation holds exactly one library. Avoid repeating
++        # its full identifier in paths while keeping the database identity intact.
++        storage_id = "k" if compact_storage else self.kb.kb_id
++        self.kb_dir = Path(self.kb_root_dir) / storage_id
++        self.kb_medias_dir = self.kb_dir / "medias" / storage_id
++        self.kb_files_dir = self.kb_dir / "files" / storage_id
+ 
+         self.kb_medias_dir.mkdir(parents=True, exist_ok=True)
+diff --git a/official/astrbot/core/db/vec_db/faiss_impl/embedding_storage.py b/expected/astrbot/core/db/vec_db/faiss_impl/embedding_storage.py
+--- a/official/astrbot/core/db/vec_db/faiss_impl/embedding_storage.py
++++ b/expected/astrbot/core/db/vec_db/faiss_impl/embedding_storage.py
+@@ -17,5 +17,10 @@
+         self.index = None
+         if path and os.path.exists(path):
+-            self.index = faiss.read_index(path)
++            if os.name == "nt":
++                # FAISS native file names use the Windows narrow-character API.
++                with open(path, "rb") as stream:
++                    self.index = faiss.read_index(faiss.PyCallbackIOReader(stream.read))
++            else:
++                self.index = faiss.read_index(path)
+         else:
+             base_index = faiss.IndexFlatL2(dimension)
+@@ -94,3 +99,7 @@
+         if self.index is None:
+             return
+-        self._faiss.write_index(self.index, self.path)
++        if os.name == "nt":
++            with open(self.path, "wb") as stream:
++                self._faiss.write_index(self.index, self._faiss.PyCallbackIOWriter(stream.write))
++        else:
++            self._faiss.write_index(self.index, self.path)

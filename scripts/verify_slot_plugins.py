@@ -25,6 +25,48 @@ def _offline(event, args):
         raise RuntimeError(f"Unexpected activity during isolated plugin check: {event}")
 
 
+async def verify_knowledge_index(root: Path) -> bool:
+    """Exercise the packaged SQLite and FAISS backends without a remote model."""
+    from data.plugins.jiang_knowledge_base import native
+    from data.plugins.jiang_knowledge_base.catalog import Library
+
+    class LocalEmbedding:
+        provider_config = {"id": "offline-check", "model": "offline"}
+
+        def get_dim(self):
+            return 2
+
+        async def get_embedding(self, text):
+            return [1.0, 0.0] if "列车" in text else [0.0, 1.0]
+
+        async def get_embeddings_batch(self, texts, **kwargs):
+            return [await self.get_embedding(text) for text in texts]
+
+    model = LocalEmbedding()
+
+    async def provider(name):
+        return model if name == "offline-check" else None
+
+    async def check():
+        pass
+
+    context = SimpleNamespace(
+        provider_manager=SimpleNamespace(get_provider_by_id=provider),
+        get_all_embedding_providers=lambda: [model],
+    )
+    # Match the account partition length and force Windows Unicode file I/O.
+    path = root / "data/plugin_data/jiang_knowledge_base/accounts" / ("a" * 64) / "中文 空格"
+    catalog = Library(path)
+    row = catalog.create("检查", "offline-check", native.signature(context, "offline-check"))
+    docs = [{"id": "d1", "name": "时刻表", "chunks": ["列车每天九点出发。", "公交车下午两点到达。"]}]
+    await native.build(context, catalog, row, docs, "offline-check", lambda _: None, check)
+    # A new catalog and a new engine instance must open the persisted files.
+    hits = await native.search(context, Library(path), [row["id"]], "列车几点出发", 1)
+    if not hits or hits[0]["kb_id"] != row["id"] or "九点" not in hits[0]["content"]:
+        raise RuntimeError("Offline knowledge index readback failed")
+    return True
+
+
 async def verify(slot: Path, root: Path) -> dict:
     engine = slot / "app/engine/python"
     plugins = slot / "app/astrbot/data/plugins"
@@ -66,7 +108,10 @@ async def verify(slot: Path, root: Path) -> dict:
                 raise RuntimeError(f"Missing management API for {name}")
         finally:
             await instance.terminate()
-    return {"plugins": checked, "pages": list(PAGE_PLUGINS), "routes": sorted(routes)}
+    return {
+        "plugins": checked, "pages": list(PAGE_PLUGINS), "routes": sorted(routes),
+        "knowledge_index_readback": await verify_knowledge_index(root),
+    }
 
 
 if __name__ == "__main__":

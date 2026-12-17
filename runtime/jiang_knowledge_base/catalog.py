@@ -1,5 +1,6 @@
 """Per-account document catalog. Publish the index and its sources in one transaction."""
 from contextlib import contextmanager, closing
+import hashlib
 import json
 import re
 import sqlite3
@@ -32,9 +33,16 @@ class Library:
             db.execute("PRAGMA foreign_keys=ON")
             yield db
 
-    def folder(self, key, gen):
+    def folder(self, key, gen, *, new=False):
         if not all(re.fullmatch("[a-f0-9]{32}", part) for part in (key, gen)):
             raise ValueError("无效的资料编号。")
+        # Keep full account and logical IDs, including the old generation format.
+        # Only the physical directory needs a short, collision-resistant name.
+        name = hashlib.blake2s((key + gen).encode("ascii"), digest_size=16).hexdigest()
+        compact = self.root / ("i-" + name)
+        if new or compact.is_dir():
+            return compact
+        # Open an existing pre-1.0.42 index in place until a rebuild succeeds.
         return self.root / "libraries" / key / gen
 
     def create(self, name, provider, signature):

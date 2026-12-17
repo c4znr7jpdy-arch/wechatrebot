@@ -50,7 +50,8 @@ async def isolated(context, folder, key, provider, *, create=False):
             if record is None or record.embedding_provider_id != provider:
                 raise ValueError("资料与向量模型不一致。")
             helper = KBHelper(kb_db=self.kb_db, kb=record, provider_manager=self.provider_manager,
-                              kb_root_dir=str(folder), chunker=CHUNKER)
+                              kb_root_dir=str(folder), chunker=CHUNKER,
+                              compact_storage=folder.name.startswith("i-"))
             self.kb_insts[key] = helper
             await helper.initialize()
             self.ready = True
@@ -66,13 +67,14 @@ async def isolated(context, folder, key, provider, *, create=False):
 
 
 def digest(folder, key):
+    data = folder / ("k" if folder.name.startswith("i-") else key)
     values = {}
     # PRAGMA optimize, WAL checkpoints and backup() legitimately change SQLite pages.
     # Hash stable logical records, including the integer IDs used by the FAISS index.
     for path, queries in (
         (folder / "kb.db", ("SELECT kb_id,kb_name,embedding_provider_id FROM knowledge_bases ORDER BY id",
                             "SELECT kb_id,doc_id,doc_name FROM kb_documents ORDER BY id")),
-        (folder / key / "doc.db", ("SELECT id,doc_id,text,metadata FROM documents ORDER BY id",)),
+        (data / "doc.db", ("SELECT id,doc_id,text,metadata FROM documents ORDER BY id",)),
     ):
         digest = hashlib.sha256()
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -80,7 +82,7 @@ def digest(folder, key):
                 for row in db.execute(query):
                     digest.update(json.dumps(row, ensure_ascii=False).encode())
         values[path.name] = digest.hexdigest()
-    with (folder / key / "index.faiss").open("rb") as f:
+    with (data / "index.faiss").open("rb") as f:
         values["index.faiss"] = hashlib.file_digest(f, "sha256").hexdigest()
     return values
 
@@ -104,7 +106,7 @@ async def build(context, catalog, row, docs, provider, progress, check, *, publi
     key, previous = row["id"], row["generation"]
     sig = signature(context, provider)
     generation = uuid.uuid4().hex
-    folder = catalog.folder(key, generation)
+    folder = catalog.folder(key, generation, new=True)
     folder.mkdir(parents=True)
     published = False
     try:
