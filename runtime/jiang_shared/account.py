@@ -66,15 +66,27 @@ async def current(context, expected=None, *, event=None):
         raise PermissionError("请确认原微信已登录、授权有效，并重新打开此页。") from exc
 
 
-async def contacts(context, who, *, groups):
+async def contact_labels(context, who, *, groups):
+    """Read display names and alternate nicknames for the same verified login."""
     bot = context.get_platform_inst(who.platform).bot
     key = "group_id" if groups else "user_id"
     getter = bot.get_group_list if groups else bot.get_friend_list
     rows = await asyncio.wait_for(getter(self_id=who.account, account_session=who.session), timeout=10)
     await current(context, who)
-    return {str(r[key]): str(r.get("group_name") or r.get("remark") or r.get("nickname") or r[key])
-            for r in rows if isinstance(r, dict) and _ID.fullmatch(str(r.get(key) or ""))
-            and str(r[key]).endswith("@chatroom") == groups}
+    labels = {}
+    for row in rows:
+        target = str(row.get(key) or "") if isinstance(row, dict) else ""
+        if not _ID.fullmatch(target) or target in (".", "..") or target.endswith("@chatroom") != groups:
+            continue
+        nickname = str(row.get("nickname") or "").strip()
+        name = str(row.get("group_name") or row.get("remark") or "").strip() or nickname or target
+        labels[target] = (name, nickname if nickname != name else "")
+    return labels
+
+
+async def contacts(context, who, *, groups):
+    labels = await contact_labels(context, who, groups=groups)
+    return {target: label[0] for target, label in labels.items()}
 
 
 def policy(who, target):

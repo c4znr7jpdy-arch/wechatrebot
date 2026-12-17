@@ -1,0 +1,998 @@
+diff --git a/core/page_api.py b/core/page_api.py
+index 56d1d37..7e320a6 100644
+--- a/core/page_api.py
++++ b/core/page_api.py
+@@ -11,6 +11,9 @@ from __future__ import annotations
+ 
+ from typing import Any
+ 
++from quart import request
++
++from .page_api_modules.graph_sessions import graph_sessions
+ from .page_api_modules import (
+     BackupHandler,
+     ConsolidationHandler,
+@@ -119,6 +122,12 @@ class PluginPageApi:
+             ["POST"],
+             "LivingMemory Page recall test",
+         )
++        register(
++            f"{PAGE_API_PREFIX}/graph/sessions",
++            self.get_graph_sessions,
++            ["GET"],
++            "LivingMemory Page graph sessions",
++        )
+         register(
+             f"{PAGE_API_PREFIX}/graph/overview",
+             self.get_graph_overview,
+@@ -257,6 +266,17 @@ class PluginPageApi:
+             return error
+         return await self.recall_handler.test_recall(ready["memory_engine"])
+ 
++    async def get_graph_sessions(self):
++        ready, error = await self._ensure_plugin_ready()
++        if error:
++            return error
++        kind = request.args.get("kind")
++        if kind not in ("group", "private"):
++            return self.utils.error("会话类型无效")
++        return self.utils.ok(await graph_sessions(
++            self.plugin.context, ready["conversation_manager"], kind
++        ))
++
+     async def get_graph_overview(self):
+         """获取图谱概览"""
+         ready, error = await self._ensure_plugin_ready()
+diff --git a/core/page_api_modules/graph_handler.py b/core/page_api_modules/graph_handler.py
+index fd71340..caf2573 100644
+--- a/core/page_api_modules/graph_handler.py
++++ b/core/page_api_modules/graph_handler.py
+@@ -39,6 +39,17 @@ class GraphHandler:
+             memory_ids.append(memory_id)
+         return memory_id
+ 
++    @staticmethod
++    async def _graph_stats(memory_engine, graph_store, session_id):
++        stats = await graph_store.get_memory_entry_stats(session_id) if graph_store else {}
++        if session_id is not None:
++            async with memory_engine.db_connection.execute(
++                "SELECT COUNT(*) FROM documents WHERE json_extract(metadata, '$.session_id') = ?",
++                (session_id,),
++            ) as cursor:
++                stats["session_memories"] = (await cursor.fetchone())[0]
++        return stats
++
+     async def get_graph_overview(self, memory_engine) -> dict[str, Any]:
+         """
+         获取图谱概览
+@@ -75,10 +86,7 @@ class GraphHandler:
+ 
+         try:
+             graph_store = self.utils.get_graph_store(memory_engine)
+-            # payload 只消费 graph 计数，无需触发全表统计扫描
+-            stats = (
+-                await graph_store.get_memory_entry_stats() if graph_store else {}
+-            )
++            stats = await self._graph_stats(memory_engine, graph_store, session_id)
+             empty_snapshot = {
+                 "nodes": [],
+                 "edges": [],
+@@ -167,10 +175,7 @@ class GraphHandler:
+ 
+         try:
+             graph_store = self.utils.get_graph_store(memory_engine)
+-            # payload 只消费 graph 计数，无需触发全表统计扫描
+-            stats = (
+-                await graph_store.get_memory_entry_stats() if graph_store else {}
+-            )
++            stats = await self._graph_stats(memory_engine, graph_store, session_id)
+             empty_snapshot = {
+                 "nodes": [],
+                 "edges": [],
+@@ -199,6 +204,11 @@ class GraphHandler:
+                 except (TypeError, ValueError):
+                     return self.utils.error("memory_id 必须是整数")
+ 
++                if session_id is not None:
++                    record = await memory_engine.get_memory(memory_id)
++                    metadata = self.utils.normalize_metadata((record or {}).get("metadata"))
++                    if metadata.get("session_id") != session_id:
++                        return self.utils.error("当前会话中未找到这条记忆")
+                 snapshot = await graph_store.get_subgraph_for_memories(
+                     [memory_id],
+                     limit_entries=limit_entries,
+@@ -298,6 +308,7 @@ class GraphHandler:
+                 node_hits = await graph_store.search_nodes_by_tokens(
+                     tokens,
+                     limit=max(8, min(limit_nodes, 24)),
++                    session_id=session_id,
+                 )
+                 matched_node_ids = [int(item["id"]) for item in node_hits]
+ 
+diff --git a/core/page_api_modules/graph_sessions.py b/core/page_api_modules/graph_sessions.py
+new file mode 100644
+index 0000000..80acf13
+--- /dev/null
++++ b/core/page_api_modules/graph_sessions.py
+@@ -0,0 +1,38 @@
++"""Read only the names needed by the graph's session selector."""
++from __future__ import annotations
++
++from astrbot.api import logger
++
++
++async def graph_sessions(context, conversations, kind: str) -> dict:
++    if kind not in ("group", "private"):
++        raise ValueError("会话类型无效")
++    is_group = kind == "group"
++    message_type = "GroupMessage" if is_group else "FriendMessage"
++    items = {}
++    # Include local conversations even before their first summary succeeds.
++    connection = getattr(getattr(conversations, "store", None), "connection", None)
++    if connection is not None:
++        async with connection.execute(
++            "SELECT session_id FROM sessions WHERE message_count > 0 ORDER BY last_active_at DESC"
++        ) as cursor:
++            async for row in cursor:
++                sid = str(row[0])
++                parts = sid.split(":", 2)
++                if len(parts) == 3 and parts[1] == message_type and parts[2]:
++                    items[sid] = {"id": sid, "name": parts[2]}
++
++    # Resolve names against the current login only. Never persist the address book.
++    try:
++        from astrbot.core.jiang import account
++
++        who = await account.current(context)
++        labels = await account.contact_labels(context, who, groups=is_group)
++        for target, (name, nickname) in labels.items():
++            sid = who.origin(target)
++            items[sid] = {"id": sid, "name": name, "nickname": nickname}
++        available = True
++    except Exception as exc:
++        logger.debug("图谱会话列表使用本地记录: %s", type(exc).__name__)
++        available = False
++    return {"items": list(items.values()), "available": available}
+diff --git a/core/page_api_modules/utils.py b/core/page_api_modules/utils.py
+index 2f5a911..c84372f 100644
+--- a/core/page_api_modules/utils.py
++++ b/core/page_api_modules/utils.py
+@@ -251,6 +251,7 @@ class PageApiUtils:
+             "graph_node_count": int(stats.get("graph_nodes", 0) or 0),
+             "graph_edge_count": int(stats.get("graph_edges", 0) or 0),
+             "graph_entry_count": int(stats.get("graph_entries", 0) or 0),
++            **({"session_memories": stats["session_memories"]} if "session_memories" in stats else {}),
+             "graph_memory_enabled": bool(enabled),
+             "node_type_breakdown": node_type_breakdown,
+             "relation_breakdown": relation_breakdown,
+diff --git a/pages/dashboard/app.js b/pages/dashboard/app.js
+index 5294faf..eee1e28 100644
+--- a/pages/dashboard/app.js
++++ b/pages/dashboard/app.js
+@@ -157,7 +157,6 @@ import {
+     });
+ 
+     if (name === "graph") {
+-      fetchGraphStats();
+       if (window.ensureGraphScene) window.ensureGraphScene();
+     }
+     if (window.Graph2D && typeof window.Graph2D.setActive === "function") {
+@@ -267,20 +266,11 @@ import {
+   /* ================================================================
+      Graph Page (依赖 graph-ui.js)
+      ================================================================ */
+-  async function fetchGraphStats() {
+-    try {
+-      const data = await api.get("stats");
+-
+-      document.getElementById("gs-total").textContent = data.total_memories || 0;
+-      document.getElementById("gs-nodes").textContent = data.graph_nodes || 0;
+-      document.getElementById("gs-edges").textContent = data.graph_edges || 0;
+-
+-      const sessions = data.sessions || {};
+-      const sessionCount = typeof sessions === "object" ? Object.keys(sessions).length : 0;
+-      document.getElementById("gs-sessions").textContent = sessionCount;
+-    } catch (e) {
+-      showToast(e.message || window.t("misc.statsFail"), true);
+-    }
++  function showGraphStats(total, nodes, edges, sessions) {
++    document.getElementById("gs-total").textContent = total ?? "--";
++    document.getElementById("gs-nodes").textContent = nodes ?? "--";
++    document.getElementById("gs-edges").textContent = edges ?? "--";
++    document.getElementById("gs-sessions").textContent = sessions ?? "--";
+   }
+ 
+   /* ================================================================
+@@ -326,7 +316,6 @@ import {
+     });
+     window.addEventListener("languagechange", refreshDynamicI18n);
+ 
+-    fetchGraphStats();
+     switchPage("graph");
+   }
+ 
+@@ -345,7 +334,7 @@ import {
+   window.lmOpenPeekNode = (nodeData) => peekPanel.renderNode(nodeData);
+   window.lmOpenPeekMemory = (memory) => peekPanel.renderMemory(memory);
+   window.lmClosePeek = () => peekPanel.close();
+-  window.lmFetchGraphStats = fetchGraphStats;
++  window.lmShowGraphStats = showGraphStats;
+   window.lmRefreshMemories = () => memoryPage.fetch();
+   window.lmEsc = esc;
+   window.lmStatusPill = statusPill;
+diff --git a/pages/dashboard/graph-sessions.css b/pages/dashboard/graph-sessions.css
+new file mode 100644
+index 0000000..7fd8dec
+--- /dev/null
++++ b/pages/dashboard/graph-sessions.css
+@@ -0,0 +1,196 @@
++/* The manager forwards these variables to both nested frames. Standalone views
++   retain the dashboard palette. */
++:root[data-skin] {
++  --bg-app: var(--surface-2, var(--surface));
++  --bg-sidebar: var(--surface);
++  --bg-card: var(--surface);
++  --bg-input: var(--control-surface, var(--surface));
++  --bg-hover: var(--surface-hover, var(--surface-muted));
++  --bg-active: var(--blue-100);
++  --bg-tint: var(--surface-muted);
++  --bg-toolbar: var(--surface);
++  --bg-table-head: var(--surface-muted);
++  --bg-overlay: var(--surface);
++  --graph-surface: var(--surface);
++  --border-light: var(--line);
++  --border-normal: var(--line-strong, var(--line));
++  --border-focus: var(--blue-600);
++  --text-primary: var(--ink);
++  --text-secondary: var(--muted);
++  --text-tertiary: var(--subtle, var(--muted));
++  --text-inverse: var(--surface);
++  --accent: var(--blue-700);
++  --accent-color: var(--blue-700);
++  --accent-hover: var(--blue-600);
++  --accent-light: var(--blue-100);
++}
++:root[data-skin][data-theme="dark"] #graph-stat-pills .stat-pill-value {
++  color: color-mix(in srgb, var(--accent) 65%, var(--text-primary));
++}
++#page-graph .page-header { z-index: 6; flex-shrink: 0; }
++#page-graph .graph-page-body { isolation: isolate; }
++#page-graph .graph-legend { min-height: min-content; }
++#page-graph .graph-legend:empty { display: none; }
++#page-graph .graph-toolbar { align-self: start; }
++#page-graph .page-actions { position: relative; min-width: 0; align-self: center; }
++#page-graph .page-heading { flex: 1 1 auto; }
++#page-graph .page-title { white-space: nowrap; }
++.graph-picker {
++  --scope-radius: clamp(6px, var(--radius, 10px), 14px);
++  min-width: 0;
++  color: var(--text-primary);
++  font-size: 13px;
++}
++.graph-picker button, .scope-search {
++  display: flex;
++  align-items: center;
++  justify-content: center;
++  gap: 7px;
++  min-height: 34px;
++  padding: 0 10px;
++  border: 1px solid transparent;
++  border-radius: calc(var(--scope-radius) - 3px);
++  color: inherit;
++  background: transparent;
++  font: inherit;
++  font-weight: 600;
++  white-space: nowrap;
++  cursor: pointer;
++}
++.graph-picker svg { width: 16px; height: 16px; flex: none; }
++.graph-picker button:focus-visible, .scope-search:focus-within {
++  outline: 2px solid var(--accent);
++  outline-offset: 1px;
++}
++.graph-picker button:hover, #graph-session-options [role=option]:hover { background: var(--bg-hover); }
++#graph-session-filter {
++  width: 100%;
++  max-width: min(264px, 31vw);
++  border-color: var(--border-normal);
++  background: var(--bg-input);
++  color: var(--text-primary);
++}
++#graph-session-filter:hover, #graph-session-filter[aria-expanded=true] {
++  border-color: var(--accent);
++  color: var(--accent);
++}
++#graph-session-filter[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
++#graph-session-label, #graph-session-options span, #graph-session-options span small {
++  overflow: hidden;
++  white-space: nowrap;
++  text-overflow: ellipsis;
++}
++#graph-session-menu[hidden] { display: none; }
++#graph-session-menu {
++  position: absolute;
++  z-index: 5;
++  right: 0;
++  top: calc(100% + 8px);
++  display: flex;
++  flex-direction: column;
++  width: min(344px, 100vw - 32px);
++  max-height: calc(100vh - 80px);
++  overflow: auto;
++  overscroll-behavior: contain;
++  padding: 12px;
++  border: 1px solid var(--border-light);
++  border-radius: var(--scope-radius);
++  background: var(--bg-card);
++  box-shadow: 0 9px 30px rgba(0,0,0,.16);
++}
++.scope-kinds, .scope-footer { display: flex; flex: none; gap: 4px; }
++.scope-kinds { background: var(--bg-tint); padding: 3px; border-radius: var(--scope-radius); }
++.scope-kinds button { flex: 1; color: var(--text-secondary); min-height: 30px; }
++.scope-kinds button[aria-pressed=true] {
++  background: var(--bg-card);
++  color: var(--accent);
++  box-shadow: 0 1px 4px rgba(0,0,0,.12);
++}
++.scope-search {
++  margin: 10px 1px 8px;
++  color: var(--text-secondary);
++  background: var(--bg-input);
++  border-color: var(--border-normal);
++  cursor: text;
++}
++#graph-session-search {
++  min-width: 0;
++  width: 100%;
++  height: 32px;
++  font: inherit;
++  font-weight: 400;
++  color: var(--text-primary);
++  background: transparent;
++  padding: 0;
++  border: 0;
++  outline: 0;
++  box-shadow: none;
++}
++#graph-session-search::placeholder { color: var(--text-secondary); }
++#graph-session-options { max-height: 270px; min-height: 40px; overflow-y: auto; overscroll-behavior: contain; }
++#graph-session-options:empty, .scope-status:empty { display: none; }
++#graph-session-options [role=option] {
++  display: flex;
++  justify-content: space-between;
++  align-items: center;
++  gap: 10px;
++  min-height: 40px;
++  padding: 8px 10px;
++  border-radius: calc(var(--scope-radius) - 3px);
++  line-height: 1.45;
++  cursor: pointer;
++}
++#graph-session-options [role=option].current { background: var(--bg-hover); }
++#graph-session-options [role=option][aria-selected=true] {
++  color: var(--accent);
++  font-weight: 650;
++  background: var(--accent-light);
++}
++#graph-session-options small { display: block; font-size: 12px; font-weight: 400; color: var(--text-secondary); }
++.scope-count { flex: none; font-variant-numeric: tabular-nums; }
++.scope-status { padding: 12px 6px; text-align: center; font-size: 12px; color: var(--text-secondary); }
++.scope-footer { justify-content: space-between; border-top: 1px solid var(--border-light); margin-top: 6px; padding-top: 6px; }
++.scope-footer button { color: var(--accent); font-size: 12px; min-height: 30px; }
++.scope-footer button:disabled { opacity: .65; cursor: wait; }
++
++@media (min-width: 769px) and (max-width: 1600px) {
++  #page-graph .graph-page-body {
++    grid-template-rows: minmax(244px, 1fr) max-content max-content;
++    padding: 14px 20px;
++    gap: 9px;
++  }
++  #page-graph .graph-canvas-container { min-height: 0; }
++  #page-graph .stat-pills { display: grid; grid-template-rows: repeat(4, 1fr); }
++  #page-graph .stat-pill { padding: 6px; align-content: center; }
++  #page-graph .stat-pill-value { font-size: clamp(22px, 5vh, 36px); }
++}
++@media (min-width: 610px) and (max-width: 1100px) {
++  #page-graph .graph-toolbar {
++    grid-template-columns: minmax(0, 1fr) 100px auto auto;
++    padding: 7px;
++  }
++  #page-graph .graph-toolbar .input { grid-column: auto; min-width: 0; }
++}
++@media (max-width: 950px) {
++  #page-graph .page-heading { gap: 6px; }
++  #page-graph .page-title { font-size: 24px; }
++  #graph-session-filter { max-width: min(215px, 28vw); }
++}
++@media (max-width: 768px) {
++  #graph-session-menu { max-height: calc(100vh - 146px); }
++  #page-graph .graph-page-body { grid-template-rows: max-content minmax(240px, 1fr) max-content max-content; }
++  #page-graph .graph-canvas-container { min-height: 0; }
++}
++@media (max-width: 580px) {
++  #page-graph .page-header { gap: 6px; padding-inline: 12px; }
++  #page-graph .page-index, #graph-overview-btn span, #graph-session-filter svg:first-child { display: none; }
++  #page-graph .page-title { font-size: 19px; }
++  #graph-session-filter { max-width: 42vw; padding-inline: 8px; }
++  #graph-overview-btn { min-width: 34px; padding: 0 8px; }
++}
++@media (max-height: 400px) {
++  #graph-session-menu { padding: 8px; }
++  #graph-session-options [role=option] { min-height: 30px; padding-block: 5px; }
++  .scope-search { margin: 6px 1px; }
++  .scope-footer { margin-top: 2px; padding-top: 2px; }
++}
+diff --git a/pages/dashboard/graph-sessions.js b/pages/dashboard/graph-sessions.js
+new file mode 100644
+index 0000000..b3f2b62
+--- /dev/null
++++ b/pages/dashboard/graph-sessions.js
+@@ -0,0 +1,219 @@
++(() => {
++  "use strict";
++
++  const normalize = s => String(s || "").normalize("NFKC").toLowerCase().replace(/\s+/gu, "");
++  const collator = new Intl.Collator("zh-CN", {numeric: true});
++  function matches(text, query) {
++    // Allow skipped characters, e.g. 星群 → 星空摄影群.
++    let offset = 0;
++    for (const char of query) {
++      const found = text.indexOf(char, offset);
++      if (found === -1) return false;
++      offset = found + char.length;
++    }
++    return true;
++  }
++
++  window.createGraphSessionPicker = function (request, select) {
++    const root = document.getElementById("graph-session-picker");
++    const trigger = document.getElementById("graph-session-filter");
++    const label = document.getElementById("graph-session-label");
++    const menu = document.getElementById("graph-session-menu");
++    const input = document.getElementById("graph-session-search");
++    const list = document.getElementById("graph-session-options");
++    const status = menu.querySelector(".scope-status");
++    const refresh = document.getElementById("graph-session-refresh");
++    const tabs = [...menu.querySelectorAll("[data-kind]")];
++    let selected = null, kind = "group", generation = 0;
++    let directory = [], counts = new Map(), candidates = [], results = [], active = -1;
++    let loading = false, offline = false;
++
++    function updateLabel() {
++      label.textContent = selected ? window.t("scope." + selected.kind) + " · " + selected.name : window.t("scope.all");
++      trigger.title = selected ? label.textContent + " · " + selected.id : label.textContent;
++    }
++
++    function close(returnFocus = false) {
++      generation++;
++      menu.hidden = true;
++      trigger.setAttribute("aria-expanded", "false");
++      directory = [];
++      candidates = [];
++      results = [];
++      list.replaceChildren();
++      input.value = "";
++      if (returnFocus) trigger.focus();
++    }
++
++    function choose(item) {
++      selected = item;
++      updateLabel();
++      close(true);
++      select(item ? item.id : null);
++    }
++
++    function appendRows() {
++      const end = Math.min(results.length, list.children.length + 60);
++      for (let index = list.children.length; index < end; index++) {
++        const item = results[index];
++        const row = document.createElement("div");
++        row.id = "scope-option-" + index;
++        row.dataset.index = String(index);
++        row.setAttribute("role", "option");
++        row.setAttribute("aria-selected", String(selected?.id === item.id));
++        row.title = item.name + " · " + item.id;
++        const text = document.createElement("span");
++        text.textContent = item.name;
++        if (item.detail) {
++          const detail = document.createElement("small");
++          detail.textContent = item.detail;
++          text.appendChild(detail);
++        }
++        const count = document.createElement("small");
++        count.className = "scope-count";
++        count.textContent = window.t("scope.count", item.count);
++        row.append(text, count);
++        list.appendChild(row);
++      }
++    }
++
++    function highlight(index) {
++      list.children[active]?.classList.remove("current");
++      active = index;
++      if (index < 0) {
++        input.removeAttribute("aria-activedescendant");
++        return;
++      }
++      if (index >= list.children.length) appendRows();
++      const row = list.children[index];
++      row.classList.add("current");
++      row.scrollIntoView({block:"nearest"});
++      input.setAttribute("aria-activedescendant", row.id);
++    }
++
++    function rebuild() {
++      if (menu.hidden) return;
++      const type = kind === "group" ? "GroupMessage" : "FriendMessage";
++      const unique = new Map();
++      for (const id of counts.keys()) {
++        const parts = id.split(":");
++        if (parts[1] === type) unique.set(id, {id, name: parts.slice(2).join(":")});
++      }
++      for (const item of directory) {
++        if (item.id?.split(":")[1] === type) unique.set(item.id, item);
++      }
++      const names = new Map();
++      for (const {name} of unique.values()) names.set(name, (names.get(name) || 0) + 1);
++      candidates = [];
++      for (const item of unique.values()) {
++        const fields = [item.name, item.nickname, item.id].map(normalize);
++        const detail = names.get(item.name) > 1 ? item.id : item.nickname;
++        candidates.push({...item, kind, detail, fields, count: counts.get(item.id) || 0});
++      }
++      candidates.sort((a, b) => b.count - a.count || collator.compare(a.name, b.name));
++      render();
++    }
++
++    function render() {
++      const query = normalize(input.value);
++      const exact = [], partial = [], fuzzy = [];
++      for (const item of candidates) {
++        if (!query || item.fields.includes(query)) exact.push(item);
++        else if (item.fields.some(value => value.includes(query))) partial.push(item);
++        else if (item.fields.some(value => matches(value, query))) fuzzy.push(item);
++      }
++      results = exact.concat(partial, fuzzy);
++      list.replaceChildren();
++      appendRows();
++      list.scrollTop = 0;
++      highlight(query && results.length ? 0 : -1);
++      const feedback = [];
++      if (loading) feedback.push(window.t("scope.loading"));
++      if (!loading && !results.length) feedback.push(window.t(query ? "scope.notFound" : "scope.empty", window.t("scope." + kind)));
++      if (offline) feedback.push(window.t("scope.offline"));
++      status.textContent = feedback.join(" · ");
++      refresh.disabled = loading;
++    }
++
++    function translate() {
++      const placeholder = window.t("scope." + kind + "Ph");
++      input.placeholder = placeholder;
++      input.setAttribute("aria-label", placeholder);
++      updateLabel();
++      rebuild();
++    }
++
++    async function load(nextKind, keepQuery = false) {
++      const ticket = ++generation;
++      kind = nextKind;
++      if (!keepQuery) input.value = "";
++      directory = [];
++      loading = true;
++      offline = false;
++      for (const tab of tabs) tab.setAttribute("aria-pressed", String(tab.dataset.kind === kind));
++      translate();
++      input.focus();
++      try {
++        const response = await request("/graph/sessions?kind=" + kind);
++        if (ticket !== generation) return;
++        directory = response.items || [];
++        offline = !response.available;
++      } catch (_) {
++        if (ticket !== generation) return;
++        offline = true;
++      }
++      loading = false;
++      rebuild();
++    }
++
++    trigger.addEventListener("click", () => {
++      if (!menu.hidden) return close(true);
++      menu.hidden = false;
++      trigger.setAttribute("aria-expanded", "true");
++      load(selected?.kind || kind);
++    });
++    for (const tab of tabs) tab.addEventListener("click", () => load(tab.dataset.kind));
++    refresh.addEventListener("click", () => load(kind, true));
++    document.getElementById("graph-session-all").addEventListener("click", () => choose(null));
++    list.addEventListener("click", event => {
++      const row = event.target.closest("[role=option]");
++      if (row) choose(results[Number(row.dataset.index)]);
++    });
++    list.addEventListener("scroll", () => {
++      if (list.scrollTop + list.clientHeight >= list.scrollHeight - 40) appendRows();
++    });
++    input.addEventListener("input", render);
++    input.addEventListener("keydown", event => {
++      if (event.isComposing || !results.length) return;
++      if (event.key === "ArrowDown") highlight(Math.min(active + 1, results.length - 1));
++      else if (event.key === "ArrowUp") highlight(Math.max(0, active - 1));
++      else if (event.key === "Enter" && active >= 0) choose(results[active]);
++      else return;
++      event.preventDefault();
++    });
++    root.addEventListener("keydown", event => {
++      if (!event.isComposing && event.key === "Escape" && !menu.hidden) {
++        event.stopPropagation();
++        event.preventDefault();
++        close(true);
++      }
++    });
++    for (const type of ["pointerdown", "focusin"]) {
++      document.addEventListener(type, event => {
++        if (!menu.hidden && !root.contains(event.target)) close();
++      });
++    }
++    window.addEventListener("languagechange", translate);
++    translate();
++    return {
++      updateCounts(sessions) {
++        counts = new Map(Object.entries(sessions));
++        rebuild();
++      },
++      updateCount(id, count) {
++        counts.set(id, count);
++        rebuild();
++      },
++    };
++  };
++})();
+diff --git a/pages/dashboard/graph-ui.js b/pages/dashboard/graph-ui.js
+index c35fd4b..1bb69c0 100644
+--- a/pages/dashboard/graph-ui.js
++++ b/pages/dashboard/graph-ui.js
+@@ -12,9 +12,10 @@
+     selectedNodeId: null,
+     selectedMemoryId: null,
+     isLoading: false,
+-    hasLoadedOverview: false,
+     isGraphReady: false,
+     overviewMode: null, /* "limited" | "full" | null */
++    sessionId: null,
++    requestId: 0,
+   };
+ 
+   const EXPANDED_GRAPH_LIMITS = {
+@@ -94,7 +95,7 @@
+   function init() {
+     initLabels();
+     dom.queryInput = document.getElementById("graph-query-input");
+-    dom.sessionInput = document.getElementById("graph-session-filter");
++    dom.picker = window.createGraphSessionPicker(requestGraph, changeSession);
+     dom.memoryInput = document.getElementById("graph-memory-id");
+     dom.searchButton = document.getElementById("graph-search-btn");
+     dom.focusButton = document.getElementById("graph-focus-btn");
+@@ -163,23 +164,42 @@
+     }
+     /* 页面默认加载受限概览（最近记忆子图，节点/边受后端上限约束），
+        避免一次性绘制全量节点与关系造成视觉毛团（#248）。 */
+-    if (!state.hasLoadedOverview && !state.isLoading) fetchOverview(false);
++    if (!state.isLoading) fetchOverview(state.overviewMode === "full");
+   };
+ 
+   /* ================================================================
+      Data Fetching
+      ================================================================ */
+-  function getFilters() {
+-    return {
+-      session_id: dom.sessionInput ? dom.sessionInput.value.trim() || null : null,
+-    };
++  function changeSession(id) {
++    state.sessionId = id;
++    clearSelection();
++    state.payload = null;
++    state.graphIndex = null;
++    dom.queryInput.value = "";
++    dom.memoryInput.value = "";
++    dom.legend.replaceChildren();
++    dom.canvas.style.visibility = "hidden";
++    window.lmShowGraphStats();
++    fetchOverview(state.overviewMode === "full");
+   }
+ 
+-  function addOptionalFilter(body, key, value) {
+-    if (value !== null && value !== undefined && String(value).trim()) {
+-      body[key] = String(value).trim();
++  async function updateStats(payload, requestId) {
++    if (state.sessionId) {
++      const summary = payload.summary || {};
++      const total = summary.session_memories;
++      window.lmShowGraphStats(total, summary.graph_node_count, summary.graph_edge_count, total ? 1 : 0);
++      if (total != null) dom.picker.updateCount(state.sessionId, total);
++      return;
++    }
++    try {
++      const data = await requestGraph("/stats");
++      if (requestId !== state.requestId) return;
++      const sessions = data.sessions || {};
++      dom.picker.updateCounts(sessions);
++      window.lmShowGraphStats(data.total_memories, data.graph_nodes, data.graph_edges, Object.keys(sessions).length);
++    } catch (e) {
++      if (requestId === state.requestId) window.lmShowToast(e.message || window.t("misc.statsFail"), true);
+     }
+-    return body;
+   }
+ 
+   function addExpandedLimits(target) {
+@@ -189,28 +209,38 @@
+     return target;
+   }
+ 
+-  async function fetchOverview(fullGraph) {
++  async function loadGraph(path, options, message, overviewMode) {
++    const requestId = ++state.requestId;
+     setLoading(true);
+-    setCanvasMessage(window.t("graph.loadingOverview"), true);
++    setCanvasMessage(message, true);
+     try {
+-      var filters = getFilters();
+-      var params = new URLSearchParams();
+-      if (fullGraph) params.set("full_graph", "true");
+-      if (filters.session_id) params.set("session_id", filters.session_id);
+-      var qs = params.toString();
+-      var payload = await requestGraph("/graph/overview" + (qs ? "?" + qs : ""));
+-      state.hasLoadedOverview = true;
+-      state.overviewMode = fullGraph ? "full" : "limited";
+-      setOverviewButtonLabel();
++      const payload = await requestGraph(path, options);
++      if (requestId !== state.requestId) return;
++      if (overviewMode) {
++        state.overviewMode = overviewMode;
++        setOverviewButtonLabel();
++      }
+       renderPayload(payload, true);
+-      // 统计卡片由 renderPayload 内部统一刷新，此处不再重复请求
++      updateStats(payload, requestId);
+     } catch (e) {
+-      setCanvasMessage(e.message || window.t("graph.errorFetch"), false);
++      if (requestId === state.requestId) setCanvasMessage(e.message || window.t("graph.errorFetch"), false);
+     } finally {
+-      setLoading(false);
++      if (requestId === state.requestId) setLoading(false);
+     }
+   }
+ 
++  function fetchOverview(fullGraph) {
++    const params = new URLSearchParams();
++    if (fullGraph) params.set("full_graph", "true");
++    if (state.sessionId) params.set("session_id", state.sessionId);
++    return loadGraph("/graph/overview?" + params, {}, window.t("graph.loadingOverview"), fullGraph ? "full" : "limited");
++  }
++
++  function queryGraph(body, message) {
++    if (state.sessionId) body.session_id = state.sessionId;
++    return loadGraph("/graph/query", {method: "POST", body: addExpandedLimits(body)}, message);
++  }
++
+   /* 按当前模式切换按钮文案（全量图谱 ↔ 受限概览），并同步 data-i18n
+      供语言切换时重渲染。 */
+   function setOverviewButtonLabel() {
+@@ -229,22 +259,7 @@
+     var query = dom.queryInput.value.trim();
+     if (!query) { fetchOverview(false); return; }
+ 
+-    setLoading(true);
+-    setCanvasMessage(window.t("graph.loadingQuery", query), true);
+-    try {
+-      var filters = getFilters();
+-      var body = addExpandedLimits({ query: query });
+-      addOptionalFilter(body, "session_id", filters.session_id);
+-      var payload = await requestGraph("/graph/query", {
+-        method: "POST",
+-        body: body,
+-      });
+-      renderPayload(payload, true);
+-    } catch (e) {
+-      setCanvasMessage(e.message || window.t("graph.queryFail"), false);
+-    } finally {
+-      setLoading(false);
+-    }
++    return queryGraph({query}, window.t("graph.loadingQuery", query));
+   }
+ 
+   async function focusMemory() {
+@@ -254,22 +269,7 @@
+     var memoryId = Number.parseInt(text, 10);
+     if (Number.isNaN(memoryId)) { setCanvasMessage(window.t("graph.focusNotInt"), false); return; }
+ 
+-    setLoading(true);
+-    setCanvasMessage(window.t("graph.loadingFocus", memoryId), true);
+-    try {
+-      var filters = getFilters();
+-      var body = addExpandedLimits({ memory_id: memoryId });
+-      addOptionalFilter(body, "session_id", filters.session_id);
+-      var payload = await requestGraph("/graph/query", {
+-        method: "POST",
+-        body: body,
+-      });
+-      renderPayload(payload, true);
+-    } catch (e) {
+-      setCanvasMessage(e.message || window.t("graph.focusFail"), false);
+-    } finally {
+-      setLoading(false);
+-    }
++    return queryGraph({memory_id: memoryId}, window.t("graph.loadingFocus", memoryId));
+   }
+ 
+   /* ================================================================
+@@ -285,6 +285,7 @@
+   function renderPayload(payload, focusSelection) {
+     state.payload = payload;
+     state.graphIndex = buildGraphIndex(payload.snapshot || {});
++    dom.canvas.style.visibility = payload.enabled && state.graphIndex.nodeMap.size ? "" : "hidden";
+ 
+     if (!payload.enabled) {
+       setCanvasMessage(window.t("graph.disabledCanvas"), false);
+@@ -313,11 +314,12 @@
+         /* 布局期间显示「正在生成图谱布局…」，完成后由回调清除（#248）。 */
+         setCanvasMessage(window.t("graph.layouting"), true);
+       } else {
+-        setCanvasMessage(window.t("graph.canvasEmpty"), false);
++        const empty = payload.mode === "overview" && payload.summary?.session_memories === 0;
++        setCanvasMessage(window.t(empty ? "scope.noGraph" : "graph.canvasEmpty"), false);
+       }
+       window.Graph2D.loadData(payload, {
+         onLayoutDone: function() {
+-          if (state.graphIndex && state.graphIndex.nodeMap.size > 0) {
++          if (payload === state.payload && state.graphIndex && state.graphIndex.nodeMap.size > 0) {
+             setCanvasMessage("", false);
+           }
+         },
+@@ -343,7 +345,6 @@
+       }
+     }
+ 
+-    if (window.lmFetchGraphStats) window.lmFetchGraphStats();
+   }
+ 
+   /* ================================================================
+diff --git a/pages/dashboard/i18n.js b/pages/dashboard/i18n.js
+index 9013fd5..fb1d4ee 100644
+--- a/pages/dashboard/i18n.js
++++ b/pages/dashboard/i18n.js
+@@ -231,11 +231,22 @@
+     "graph.queryLabel":   { zh: "图谱查询", en: "Graph Query", ru: "Запрос графа" },
+     "graph.queryPh":      { zh: "输入人物、主题、事实或整句，查看召回到的图谱子图", en: "Enter a person, topic, fact or sentence to view the recalled subgraph", ru: "Введите персону, тему, факт или фразу для просмотра подграфа" },
+     "graph.sessionLabel": { zh: "会话过滤", en: "Session Filter", ru: "Фильтр сессии" },
+-    "graph.sessionPh":    { zh: "可选：限定 session_id", en: "Optional: limit to session_id", ru: "Опц.: ограничить session_id" },
++    "scope.all":          { zh: "全部会话", en: "All chats", ru: "Все чаты" },
++    "scope.group":        { zh: "群聊", en: "Groups", ru: "Группы" },
++    "scope.private":      { zh: "私聊", en: "Private", ru: "Личные" },
++    "scope.groupPh":      { zh: "搜索群名或群 ID", en: "Search by group name or ID", ru: "Имя или ID группы" },
++    "scope.privatePh":    { zh: "搜索备注、昵称或微信 ID", en: "Search by name, nickname or ID", ru: "Имя, псевдоним или ID" },
++    "scope.refresh":      { zh: "刷新", en: "Refresh", ru: "Обновить" },
++    "scope.loading":      { zh: "正在读取微信通讯录…", en: "Loading contacts…", ru: "Загрузка контактов…" },
++    "scope.offline":      { zh: "通讯录暂不可用，仅显示本地会话", en: "Contacts unavailable. Showing local chats only.", ru: "Контакты недоступны. Только локальные чаты." },
++    "scope.empty":        { zh: "暂无{0}记录", en: "No chats yet", ru: "Чатов пока нет" },
++    "scope.notFound":     { zh: "没有匹配的{0}", en: "No matching chats", ru: "Совпадений нет" },
++    "scope.count":        { zh: "{0} 条记忆", en: "Memories · {0}", ru: "Записей · {0}" },
++    "scope.noGraph":      { zh: "此会话还没有生成记忆", en: "No memories yet for this chat", ru: "В этом чате пока нет воспоминаний" },
+     "graph.personaLabel": { zh: "人格过滤", en: "Persona Filter", ru: "Фильтр персоны" },
+     "graph.personaPh":    { zh: "可选：限定 persona_id", en: "Optional: limit to persona_id", ru: "Опц.: ограничить persona_id" },
+     "graph.memoryIdLabel":{ zh: "记忆 ID", en: "Memory ID", ru: "ID памяти" },
+-    "graph.memoryIdPh":   { zh: "输入记忆 ID 定位局部子图", en: "Enter memory ID to locate subgraph", ru: "Введите ID памяти для поиска подграфа" },
++    "graph.memoryIdPh":   { zh: "记忆 ID", en: "Memory ID", ru: "ID памяти" },
+     "graph.searchBtn":    { zh: "检索图谱", en: "Search Graph", ru: "Искать в графе" },
+     "graph.focusBtn":     { zh: "定位记忆", en: "Focus Memory", ru: "Фокус памяти" },
+     "graph.overviewBtn":  { zh: "全量图谱", en: "Full Graph", ru: "Весь граф" },
+diff --git a/pages/dashboard/index.html b/pages/dashboard/index.html
+index 629a20c..e972e88 100644
+--- a/pages/dashboard/index.html
++++ b/pages/dashboard/index.html
+@@ -7,6 +7,7 @@
+     <title data-i18n="page.title">LivingMemory</title>
+     <link rel="stylesheet" href="./styles.css" />
+     <link rel="stylesheet" href="./art-direction.css" />
++    <link rel="stylesheet" href="./graph-sessions.css" />
+     <script src="./vendor/lucide.min.js"></script>
+     <script src="./i18n.js"></script>
+   </head>
+@@ -70,7 +71,29 @@
+           <header class="page-header">
+             <div class="page-heading"><span class="page-index">01</span><span class="page-title" data-i18n="nav.graph">Knowledge Graph</span></div>
+             <div class="page-actions">
+-              <input type="text" id="graph-session-filter" class="input input-sm" data-i18n-placeholder="graph.sessionPh" placeholder="Session ID" style="width:180px" />
++              <div class="graph-picker" id="graph-session-picker">
++                <button type="button" id="graph-session-filter" aria-haspopup="dialog" aria-controls="graph-session-menu" aria-expanded="false">
++                  <i data-lucide="messages-square" aria-hidden="true"></i>
++                  <span id="graph-session-label" data-i18n="scope.all">全部会话</span>
++                  <i data-lucide="chevron-down" aria-hidden="true"></i>
++                </button>
++                <div id="graph-session-menu" hidden role="dialog" data-i18n-aria="graph.sessionLabel">
++                  <div class="scope-kinds">
++                    <button type="button" data-kind="group" aria-pressed="true"><i data-lucide="users" aria-hidden="true"></i><span data-i18n="scope.group">群聊</span></button>
++                    <button type="button" data-kind="private" aria-pressed="false"><i data-lucide="user-round" aria-hidden="true"></i><span data-i18n="scope.private">私聊</span></button>
++                  </div>
++                  <label class="scope-search">
++                    <i data-lucide="search" aria-hidden="true"></i>
++                    <input id="graph-session-search" type="search" autocomplete="off" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="graph-session-options" />
++                  </label>
++                  <div id="graph-session-options" role="listbox" data-i18n-aria="graph.sessionLabel"></div>
++                  <div class="scope-status" role="status" aria-live="polite"></div>
++                  <div class="scope-footer">
++                    <button type="button" id="graph-session-all"><i data-lucide="layers" aria-hidden="true"></i><span data-i18n="scope.all">全部会话</span></button>
++                    <button type="button" id="graph-session-refresh"><i data-lucide="refresh-cw" aria-hidden="true"></i><span data-i18n="scope.refresh">刷新</span></button>
++                  </div>
++                </div>
++              </div>
+               <button class="btn btn-secondary btn-sm" id="graph-overview-btn" data-i18n-aria="graph.overviewBtn">
+                 <i data-lucide="layout-dashboard" aria-hidden="true"></i>
+                 <span data-i18n="graph.overviewBtn">Overview</span>
+@@ -332,6 +355,7 @@
+     <script src="./graph-renderer.js"></script>
+     <script src="./graph-interaction.js"></script>
+     <script src="./graph-2d.js"></script>
++    <script src="./graph-sessions.js"></script>
+     <script src="./graph-ui.js"></script>
+     <script type="module" src="./app.js"></script>
+   </body>
+diff --git a/storage/graph_store_read.py b/storage/graph_store_read.py
+index 5a9e340..5c9c465 100644
+--- a/storage/graph_store_read.py
++++ b/storage/graph_store_read.py
+@@ -150,7 +150,7 @@ class GraphStoreReadMixin:
+         return hits
+ 
+     async def search_nodes_by_tokens(
+-        self, tokens: list[str], limit: int = 20
++        self, tokens: list[str], limit: int = 20, *, session_id: str | None = None
+     ) -> list[dict[str, Any]]:
+         """Find graph nodes whose canonical values overlap query tokens."""
+         normalized_tokens = list(dict.fromkeys(str(token).strip() for token in tokens))
+@@ -169,11 +169,19 @@ class GraphStoreReadMixin:
+                 ]
+                 clauses = ["canonical_value LIKE ?" for _ in batch]
+                 params = [f"%{token}%" for token in batch]
++                scope = ""
++                if session_id is not None:
++                    scope = """AND id IN (
++                        SELECT gen.node_id FROM graph_entry_nodes gen
++                        JOIN graph_entries ge ON ge.id = gen.entry_id
++                        WHERE ge.session_id = ?
++                    )"""
++                    params.append(session_id)
+                 cursor = await db.execute(
+                     f"""
+                     SELECT id, node_key, node_type, node_value, canonical_value, metadata
+                     FROM graph_nodes
+-                    WHERE {" OR ".join(clauses)}
++                    WHERE ({" OR ".join(clauses)}) {scope}
+                     ORDER BY LENGTH(canonical_value) ASC
+                     LIMIT ?
+                     """,
+@@ -296,9 +304,24 @@ class GraphStoreReadMixin:
+ 
+         return [int(row[0]) for row in rows]
+ 
+-    async def get_memory_entry_stats(self) -> dict[str, int]:
++    async def get_memory_entry_stats(self, session_id: str | None = None) -> dict[str, int]:
+         """Return graph storage counts for status reporting."""
+         async with self._connect() as db:
++            if session_id is not None:
++                # Use the same joins as the full graph, before any display limits.
++                cursor = await db.execute(
++                    """
++                    SELECT COUNT(DISTINCT gen.node_id), COUNT(DISTINCT ge.id),
++                           (SELECT COUNT(*) FROM graph_edges WHERE source_memory_id IN
++                               (SELECT source_memory_id FROM graph_entries WHERE session_id = ?))
++                    FROM graph_entries ge
++                    LEFT JOIN graph_entry_nodes gen ON gen.entry_id = ge.id
++                    WHERE ge.session_id = ?
++                    """,
++                    (session_id, session_id),
++                )
++                nodes, entries, edges = await cursor.fetchone()
++                return {"graph_nodes": nodes, "graph_edges": edges, "graph_entries": entries}
+             node_cursor = await db.execute("SELECT COUNT(*) FROM graph_nodes")
+             edge_cursor = await db.execute("SELECT COUNT(*) FROM graph_edges")
+             entry_cursor = await db.execute("SELECT COUNT(*) FROM graph_entries")
