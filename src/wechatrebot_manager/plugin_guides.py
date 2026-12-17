@@ -9,7 +9,7 @@ from typing import Any
 _GUIDES = {
     "jiang_instant_memo": ("记录备忘并按北京时间提醒","发送“记一下，报价单在蓝色文件夹”或“半小时后提醒我发文件”。","个人提醒需要添加机器人为微信好友。群公开提醒仅供已核实的管理员使用。", ()),
     "jiang_knowledge_base": ("用本机知识库为回复提供依据","选择向量模型并导入资料，测试检索后在机器人配置或方案模板中绑定。","远程模型可能收到资料片段与问题，请确认资料使用权限。", ()),
-    "jiang_bili": ("按会话订阅 B 站 UP 主","在链接解析选择 B 站 UP 主订阅，输入 UID，测试后选择目标。","在群聊或私聊管理单独授予推送权限。", ()),
+    "jiang_bili": ("按群聊或好友订阅 B 站 UP 主", "在已授权的会话里发送「B站订阅12345」，也可以说「帮我订阅 B 站 UP 主 12345」。管理页可按会话或 UP 主查看订阅人。", "请在群聊或私聊管理中单独授权。同群多人订阅只推一次，群里退订只移除自己的记录。", ()),
     "astrbot_plugin_office_assistant": ("读取文件并生成办公文档", "直接说“生成 Word 周报”或“整理成 Excel”；上传文件后可用 /doc list 查看，再用 /doc use 加要求继续处理。", "需要支持工具调用的聊天模型。默认仅管理员和白名单用户可用；群聊还需在群聊管理允许 Office 助手。PDF 转换可用性见 /pdf_status，复杂 Excel 本机脚本默认关闭。", ("permission_settings.allow_all_users", "permission_settings.whitelist_users", "trigger_settings.enable_features_in_group", "trigger_settings.require_at_in_group", "file_settings.max_file_size_mb", "file_settings.auto_delete_files", "feature_settings.enable_pdf_conversion", "preview_settings.enable")),
     "astrbot_plugin_angel_heart": ("协调群聊接话和多人上下文", "先到群聊&私聊管理选择群聊和回复方式；需要调整上下文长度时再打开专属配置页。", "它不会建立独立长期记忆库；会话上下文仍受回复引擎的上下文范围限制。", ()),
     "astrbot_plugin_bittorrent": ("按关键词查找资源索引", "先填写可用的资源索引站地址，再调整返回数量。", "只检索有权访问和使用的内容；索引站需要可访问。", ("magnet_search.base_url", "magnet_search.max_results", "magnet_search.enable_preview")),
@@ -44,7 +44,13 @@ _GUIDES = {
 _COMMANDS = {
     "jiang_instant_memo": ({"title": "使用方式", "items": (("记一下，明天带文件", "发送“我的备忘”查询，或用“半小时后提醒我发文件”设置提醒"),)},),
     "jiang_knowledge_base": ({"title": "使用方式", "items": (("导入文档或标准问答", "在机器人配置里按需绑定本账号的知识库"),)},),
-    "jiang_bili": ({"title": "使用方式", "items": (("输入 UP 主 UID", "测试拉取后为群或好友添加订阅"),)},),
+    "jiang_bili": ({"title": "当前会话订阅", "items": (
+        ("B站订阅12345", "默认仅视频，也可以使用个人主页链接或准确昵称"),
+        ("b站订阅 12345 全部动态", "可选仅视频、视频与专栏、全部动态"),
+        ("B站订阅列表", "查看当前群或私聊的 UP 主"),
+        ("B站我的订阅", "只看自己在当前会话添加的订阅"),
+        ("B站退订12345", "移除自己的订阅，保留其他人的记录"),
+    )},),
     "astrbot_plugin_office_assistant": (
         {"title": "办公文档", "items": (
             ("生成 Word 周报", "用自然语言描述内容，生成后发回文件"),
@@ -123,7 +129,8 @@ _COMMANDS = {
     ),
     "astrbot_plugin_twitter": (
         {"title": "订阅与推送形式（仅当前会话）", "items": (
-            ("/推特关注 OpenAI 卡片", "订阅推主；形式可选文字、卡片、截图，可追加 r18 或 媒体"),
+            ("帮我订阅推特 @OpenAI", "按本条消息订阅到当前会话"),
+            ("/推特关注 OpenAI 卡片", "订阅推主，可选文字、卡片、截图，可追加 r18 或 媒体"),
             ("/推特批量关注 OpenAI elonmusk 文字", "一次订阅多个推主"),
             ("/推特格式 OpenAI 截图", "修改该推主在当前会话中的推送形式，网页同步显示"),
             ("/推特推送 开启", "开启当前会话推送；发送 /推特推送 关闭 可暂停"),

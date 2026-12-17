@@ -28,6 +28,14 @@ class Feed:
                 CREATE TABLE IF NOT EXISTS subscriptions(
                     uid TEXT, name TEXT, avatar TEXT, target TEXT, scope TEXT, ai INTEGER,
                     cursor TEXT, paused INTEGER, PRIMARY KEY(uid,target));
+                CREATE TABLE IF NOT EXISTS requesters(
+                    uid TEXT, target TEXT, sender TEXT, display TEXT, source TEXT,
+                    PRIMARY KEY(uid,target,sender));
+                CREATE INDEX IF NOT EXISTS by_target ON subscriptions(target,uid);
+                INSERT INTO requesters(uid,target,sender,display,source)
+                    SELECT uid,target,'','','legacy' FROM subscriptions s
+                    WHERE NOT EXISTS (SELECT 1 FROM requesters r
+                                      WHERE r.uid=s.uid AND r.target=s.target);
                 CREATE TABLE IF NOT EXISTS jobs(
                     uid TEXT, target TEXT, item_id TEXT, title TEXT, url TEXT,
                     state TEXT, ready INTEGER, updated INTEGER, attempts INTEGER DEFAULT 0,
@@ -42,21 +50,59 @@ class Feed:
             db.row_factory = sqlite3.Row
             yield db
 
-    def subscribe(self, uid, name, avatar, target, scope, ai, items):
+    def subscribe(self, uid, name, avatar, target, scope, ai, items, *, sender="", display="", source="panel"):
         if scope not in ("video", "article", "all"):
             raise ValueError("请选择动态范围。")
         cursor = max((int(i["id"]) for i in items), default=0)
         with self.db() as db:
-            db.execute("""INSERT INTO subscriptions VALUES(?,?,?,?,?,?,?,0)
-                ON CONFLICT(uid,target) DO UPDATE SET name=excluded.name, avatar=excluded.avatar,
-                scope=excluded.scope, ai=excluded.ai""", (uid, name, avatar, target, scope, bool(ai), str(cursor)))
+            db.execute("BEGIN IMMEDIATE")
+            created = db.execute("""INSERT OR IGNORE INTO subscriptions
+                (uid,name,avatar,target,scope,ai,cursor,paused) VALUES(?,?,?,?,?,?,?,0)""",
+                (uid, name, avatar, target, scope, bool(ai), str(cursor))).rowcount
+            if not sender and not created:
+                # Editing preferences in the panel does not turn a member's follow into a panel follow.
+                db.execute("""UPDATE subscriptions SET name=?,avatar=?,scope=?,ai=?
+                              WHERE uid=? AND target=?""", (name, avatar, scope, bool(ai), uid, target))
+                return False
+            return self._join(db, uid, target, sender, display, source)
+
+    @staticmethod
+    def _join(db, uid, target, sender, display, source):
+        return bool(db.execute("INSERT OR IGNORE INTO requesters VALUES(?,?,?,?,?)",
+                               (uid, target, sender, display, source)).rowcount)
+
+    def join_existing(self, uid, target, sender, display, source):
+        """Share one delivery per chat. Do not reset cursors, scope or a moderator's pause."""
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM subscriptions WHERE uid=? AND target=?", (uid, target)).fetchone():
+                return None
+            return self._join(db, uid, target, sender, display, source)
+
+    @staticmethod
+    def _delete(db, uid, target):
+        db.execute("DELETE FROM requesters WHERE uid=? AND target=?", (uid, target))
+        db.execute("DELETE FROM subscriptions WHERE uid=? AND target=?", (uid, target))
+        db.execute("UPDATE jobs SET state='canceled' WHERE uid=? AND target=? AND state='retry'",
+                   (uid, target))
+
+    def leave(self, uid, target, sender):
+        """Only the last member leaving a chat-created subscription cancels its pending deliveries."""
+        if not sender:
+            raise ValueError("无法识别订阅人。")
+        with self.db() as db:
+            if not db.execute("DELETE FROM requesters WHERE uid=? AND target=? AND sender=?",
+                              (uid, target, sender)).rowcount:
+                return "missing"
+            if db.execute("SELECT 1 FROM requesters WHERE uid=? AND target=?", (uid, target)).fetchone():
+                return "shared"
+            self._delete(db, uid, target)
+            return "removed"
 
     def change(self, uid, target, action):
         with self.db() as db:
             if action == "delete":
-                db.execute("DELETE FROM subscriptions WHERE uid=? AND target=?", (uid, target))
-                db.execute("UPDATE jobs SET state='canceled' WHERE uid=? AND target=? AND state='retry'",
-                           (uid, target))
+                self._delete(db, uid, target)
             elif action in ("pause", "resume"):
                 db.execute("UPDATE subscriptions SET paused=? WHERE uid=? AND target=?",
                            (action == "pause", uid, target))
@@ -116,9 +162,27 @@ class Feed:
                 db.executemany("INSERT OR REPLACE INTO settings VALUES(?,?)", [("minutes", minutes), ("quiet", quiet)])
             return {"minutes": "10", "quiet": "delay"} | dict(db.execute("SELECT * FROM settings"))
 
-    def rows(self):
+    def chat_rows(self, target, sender):
+        """No contact IDs, member names or other chats are exposed to the chat or model."""
         with self.db() as db:
-            return [dict(r) for r in db.execute("SELECT * FROM subscriptions ORDER BY name,target")]
+            return [dict(r) for r in db.execute("""SELECT s.uid,s.name,s.scope,s.paused,
+                EXISTS(SELECT 1 FROM requesters r WHERE r.uid=s.uid AND r.target=s.target
+                       AND r.sender=?) AS mine FROM subscriptions s WHERE s.target=? ORDER BY s.name,s.uid""",
+                (sender, target))]
+
+    def rows(self, *, include_requesters=False):
+        with self.db() as db:
+            db.execute("BEGIN")
+            rows = [dict(r) for r in db.execute("SELECT * FROM subscriptions ORDER BY name,target,uid")]
+            if include_requesters:
+                mapping = {(r["uid"], r["target"]): [] for r in rows}
+                for r in db.execute("SELECT * FROM requesters ORDER BY display,sender"):
+                    people = mapping.get((r["uid"], r["target"]))
+                    if people is not None:
+                        people.append({key: r[key] for key in ("sender", "display", "source")})
+                for r in rows:
+                    r["requesters"] = mapping[r["uid"], r["target"]]
+            return rows
 
     def history(self):
         with self.db() as db:

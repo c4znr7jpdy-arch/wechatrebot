@@ -1,0 +1,41 @@
+.page-head { margin: 6px 0 12px; }
+.metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin-bottom: 14px; }
+.metrics div { border: 1px solid var(--line); background: var(--surface-2); padding: 10px 14px;
+  border-radius: 10px; color: var(--muted); font-size: 12px; }
+.metrics strong { display: block; font-size: 21px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.metrics div:last-child strong { color: var(--green-700); }
+.lookup { align-items: end; }
+.lookup button { min-height: 38px; }
+em { color: var(--blue-700); margin-left: 4px; font-size: 12px; font-style: normal; font-weight: 500; }
+#preview:empty { display: none; }
+#views { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border-radius: 9px; background: var(--surface-inset); }
+#views button { border: 0; font-size: 13px; padding: 6px 12px; }
+#views [aria-pressed="false"] { background: transparent; color: var(--muted); }
+#views [aria-pressed="false"]:hover { color: var(--ink); background: var(--surface-hover); }
+.filters input { font-size: 13px; flex-basis: 215px; }
+#rows { display: grid; gap: 12px; }
+.bucket { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.bucket header { padding: 9px 12px; background: var(--surface-inset); }
+.bucket .row { margin: 0 12px; gap: 10px; }
+.bucket .controls { gap: 6px; }
+.bucket button { font-size: 13px; padding: 5px 10px; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 6px; background: var(--blue-100); color: var(--blue-700); font-size: 12px; }
+.badge.friend, .badge.live { background: var(--green-100); color: var(--green-700); }
+.badge.paused { background: var(--amber-100); color: var(--amber-700); }
+.bucket strong { font-weight: 600; }
+.bucket .people { margin-top: 3px; color: var(--ink); font-size: 13px; }
+.bucket .row small { line-height: 1.7; }
+.usage code { background: var(--surface-inset); color: var(--blue-700); font: inherit; padding: 2px 5px; border-radius: 4px; }
+@media (max-width: 560px) {
+  .metrics { gap: 6px; }
+  .metrics div { padding: 8px; }
+  .metrics strong { font-size: 17px; }
+  .bucket .row .grow { flex-basis: 100%; }
+  .bucket .row { justify-content: flex-start; }
+  .bucket .row:has(img) .grow { flex-basis: calc(100% - 50px); }
+  .bucket .row .controls { margin-left: auto; }
+}
+@media (max-width: 390px) {
+  .metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #views button { padding: 6px 8px; }
+}
