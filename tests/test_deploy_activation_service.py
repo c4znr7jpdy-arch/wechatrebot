@@ -39,6 +39,32 @@ def plan_for(**overrides):
     return tool.build_plan(**options)
 
 
+def test_explicit_identity_is_local_and_shared_by_ssh_and_scp(tmp_path):
+    key = tmp_path / "identity file"
+    key.write_text("fixture key only", encoding="utf-8")
+    plan = plan_for(identity_file=key, host="root@deployment.example.invalid")
+    for command in (plan.ssh("true"), plan.scp("release.tar", "/tmp/release.tar")):
+        assert command[command.index("-i") + 1] == str(key.resolve())
+        assert "StrictHostKeyChecking=yes" in command and "IdentitiesOnly=yes" in command
+        assert "ForwardAgent=no" in command and "BatchMode=yes" in command
+        assert any(s.startswith(plan.host) for s in command)
+    assert "fixture key only" not in tool.describe(plan)
+    with pytest.raises(ValueError):
+        plan_for(identity_file=tmp_path / "missing")
+    with pytest.raises(ValueError):
+        plan_for(host="-V")
+
+
+def test_offline_build_requires_unchanged_recipe_and_pins():
+    assert "--no-index" not in plan_for().build_command()[-1]
+    command = plan_for(reuse_dependencies=True).build_command()[-1]
+    assert command.count("cmp ") == 2
+    assert command.index("cmp ") < command.index("docker build")
+    assert "COPY --from=installed" in command and "pip install --no-index" in command
+    assert "--network=none" in command and "pip check" in command
+    assert "docker inspect" in command and "{{.Image}}" in command
+
+
 def new_env(identity):
     return ENV_TEXT.replace("acf59eb8e6c5", identity)
 
