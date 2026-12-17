@@ -294,7 +294,7 @@ class PluginCenterService:
                 {
                     "id": _public_plugin_id(plugin.catalog_key),
                     **({"link_tab": {
-                        "astrbot_plugin_parser": "解析与 B 站总结",
+                        "astrbot_plugin_parser": "多平台解析",
                         "astrbot_plugin_twitter": "推特订阅",
                         "jiang_bili": "B 站 UP 主订阅",
                     }[plugin.catalog_key]} if plugin.catalog_key in {"astrbot_plugin_parser", "astrbot_plugin_twitter", "jiang_bili"} else {}),

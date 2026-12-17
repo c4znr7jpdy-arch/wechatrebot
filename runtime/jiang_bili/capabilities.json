@@ -2,8 +2,10 @@
   "schema_version": 1,
   "capabilities": [{
     "id": "up_subscriptions",
-    "description": "在功能中心的链接解析中按 UID 或个人主页链接订阅 B 站 UP 主。选择已授权的群或好友后，支持仅视频、视频与专栏、全部动态。测试仅拉取，不发送消息。此管理操作需由用户在专属页面完成。",
-    "effect": "read",
-    "examples": []
+    "description": "在已授权的当前群或私聊中使用 bili_subscription 工具按原话订阅 B 站 UP 主、查列表或退订本人记录。可用数字 UID、个人主页链接或唯一昵称。默认仅视频，也可选视频与专栏、全部动态。功能中心的链接解析可跨会话查看和管理，测试仅拉取。",
+    "handler": "on_bili_subscription",
+    "message_pattern": "(?i)B\\s*站(?:订阅|退订|我的订阅|列表|帮助)[^\\r\\n]{0,250}",
+    "effect": "write",
+    "examples": ["B站订阅12345", "b站订阅 12345 全部动态", "B站订阅列表", "B站我的订阅", "B站退订12345"]
   }]
 }

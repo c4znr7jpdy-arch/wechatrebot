@@ -52,7 +52,7 @@
       </section>
         <form class="interval-form" id="interval-form">
           <div class="interval-description"><strong>自动追踪更新</strong><span>轮询间隔对所有会话生效</span></div>
-          <label for="poll-interval">轮询间隔</label>
+          <label for="poll-interval">轮询间隔 <small class="required">必填</small></label>
           <div class="number-field">
             <input
               id="poll-interval"
@@ -71,31 +71,48 @@
       <div class="notice error-notice is-hidden" id="error-notice" role="alert"></div>
 
       <section class="network-panel" aria-labelledby="network-heading">
-        <h2 id="network-heading">数据源、代理与推送形式</h2>
-        <p class="field-hint">可以在这里手动配置订阅，也可以在目标群里发送下方命令。网络设置对本功能所有会话生效。</p>
+        <h2 id="network-heading">数据源与推送设置</h2>
+        <p class="field-hint">数据源对所有会话生效。默认推送形式仅用于新订阅。</p>
         <form id="network-form" class="network-grid" novalidate>
-          <label>数据源<select name="data_provider"><option value="managed">官方免代理通道（月付/年付）</option><option value="fxtwitter">FxTwitter API</option><option value="nitter">Nitter 镜像</option></select></label>
-          <label>FxTwitter API 地址<input name="fxtwitter_api_base" type="url" required value="https://api.fxtwitter.com" /></label>
-          <label>Nitter 镜像地址<input name="nitter_url" type="url" placeholder="留空使用内置镜像" /></label>
-          <div class="proxy-field"><label for="network-proxy">网络代理</label><div class="proxy-input"><input id="network-proxy" name="proxy" type="password" autocomplete="off" placeholder="http://127.0.0.1:7892；留空直连" /><button type="button" class="secondary-button" id="proxy-reveal" aria-label="显示代理地址" aria-pressed="false">显示</button></div></div>
-          <label>新订阅默认形式<select name="delivery_mode"><option value="text">文字</option><option value="card">微信卡片</option><option value="screenshot">截图图片</option></select></label>
-          <label>截图主题<select name="screenshot_theme"><option value="dark">深色</option><option value="light">浅色</option></select></label>
-          <label class="option-check"><input type="checkbox" name="pre_download_media" />预下载媒体（使用上述代理）</label>
-          <label class="option-check"><input type="checkbox" name="translate_enabled" />翻译推文（文字、卡片和截图均生效）</label>
-          <label>翻译目标语言<input name="translate_target_lang" value="简体中文" maxlength="80" /></label>
-          <label>翻译模型 ID<input name="translate_provider_id" maxlength="200" placeholder="留空跟随会话模型" /></label>
-          <label>翻译最长等待（秒）<input name="translate_timeout_seconds" type="number" min="5" max="120" step="1" value="60" /></label>
+          <label><span>数据源 <small class="required">必选</small></span>
+            <select name="data_provider" required>
+              <option value="managed">官方免代理通道（月付/年付）</option>
+              <option value="fxtwitter">FxTwitter API</option><option value="nitter">Nitter 镜像</option>
+            </select>
+          </label>
+          <label data-show="fxtwitter" hidden><span>FxTwitter API 地址 <small class="required">必填</small></span>
+            <input name="fxtwitter_api_base" type="url" required value="https://api.fxtwitter.com" />
+          </label>
+          <label data-show="nitter" hidden><span>Nitter 镜像地址 <small>选填</small></span>
+            <input name="nitter_url" type="url" placeholder="留空使用内置镜像" />
+          </label>
+          <div class="proxy-field" data-show="direct" hidden>
+            <label for="network-proxy">网络代理 <small>选填</small></label>
+            <div class="proxy-input"><input id="network-proxy" name="proxy" type="password" autocomplete="off" placeholder="留空直连，如 http://127.0.0.1:7892" /><button type="button" class="secondary-button" id="proxy-reveal" aria-label="显示代理地址" aria-pressed="false">显示</button></div>
+          </div>
+          <label><span>新订阅默认形式 <small class="required">必选</small></span>
+            <select name="delivery_mode" required><option value="text">文字</option><option value="card">微信卡片</option><option value="screenshot">截图图片</option></select>
+          </label>
+          <label data-show="screenshot" hidden><span>截图主题 <small class="required">必选</small></span>
+            <select name="screenshot_theme" required><option value="dark">深色</option><option value="light">浅色</option></select>
+          </label>
+          <p class="managed-hint" data-show="managed" hidden>使用订阅授权连接官方通道，无需填写地址或本地代理。</p>
+          <label class="option-check" data-show="direct" hidden><input type="checkbox" name="pre_download_media" />通过代理预下载媒体 <small>可选</small></label>
+          <label class="option-check"><input type="checkbox" name="translate_enabled" />翻译推文 <small>可选</small></label>
+          <label data-show="translation" hidden><span>翻译目标语言 <small class="required">必填</small></span><input name="translate_target_lang" required value="简体中文" maxlength="80" /></label>
+          <label data-show="translation" hidden><span>翻译模型 ID <small>选填</small></span><input name="translate_provider_id" maxlength="200" placeholder="留空跟随会话模型" /></label>
+          <label data-show="translation" hidden><span>翻译最长等待（秒） <small class="required">必填</small></span><input name="translate_timeout_seconds" required type="number" min="5" max="120" step="1" value="60" /></label>
           <div class="network-actions"><button type="button" class="secondary-button" id="network-reload">重新读取</button><button type="submit" class="primary-button">保存并检查</button></div>
         </form>
         <p id="network-error" class="network-error" role="alert" hidden></p>
         <p id="network-status" role="status" aria-live="polite">正在读取设置…</p>
-        <p id="network-route" class="field-hint">保存后显示检查所用代理；不会显示代理用户名和密码。</p>
-        <p class="field-hint">卡片沿用微信推文卡片样式；截图渲染失败会回退文字。修改默认形式不覆盖已有订阅的单独设置。</p>
-        <p class="field-hint">卡片页面和推主头像使用内容服务的公网地址，页面同时保留译文与原文。翻译失败或超时会保留原文；页面服务失败会回退文字。</p>
+        <p id="network-route" class="field-hint">保存后显示实际使用的通道。</p>
+        <p class="field-hint">截图或卡片生成失败时改发文字，翻译失败时保留原文。</p>
       </section>
 
       <details class="network-panel command-help">
         <summary>群内命令用法（仅影响发送命令的会话）</summary>
+        <p>也可以说「帮我订阅推特 @OpenAI 卡片」或「查看推特订阅列表」。</p>
         <p><code>/推特关注 OpenAI 卡片</code> — 新增订阅，可选文字、卡片或截图</p>
         <p><code>/推特格式 OpenAI 截图</code> — 修改当前会话的推送形式</p>
         <p><code>/推特批量关注 OpenAI elonmusk 文字</code> — 批量订阅</p>
@@ -168,7 +185,7 @@
       </header>
       <p class="batch-target" id="batch-target"></p>
       <form id="batch-form">
-        <label class="field-label" for="batch-input">推主用户名</label>
+        <label class="field-label" for="batch-input">推主用户名（必填）</label>
         <textarea id="batch-input" rows="5" spellcheck="false" placeholder="@AstrBot&#10;elonmusk, OpenAI" aria-describedby="batch-help"></textarea>
         <p class="field-hint" id="batch-help">支持换行、空格、逗号或分号分隔，每批最多 100 个不同账号。请填写用户名，不填写链接。</p>
         <div class="batch-options">

@@ -253,10 +253,10 @@ function renderDetail() {
     addSection = session.available
       ? el("section", { class: "add-section" },
         el("div", { class: "section-title" }, "添加推主",
-          el("span", { class: "muted" }, "订阅从最新推文开始")),
+          el("span", { class: "muted" }, "用户名必填，其他选项可保留默认值")),
         el("form", { class: "add-form", id: "add-form", "data-umo": session.umo },
           el("input", { name: "username", type: "text", maxlength: "16", autocomplete: "off",
-            placeholder: "推主用户名，例如 elonmusk", "aria-label": "推主用户名", required: true }),
+            placeholder: "推主用户名（必填），例如 OpenAI", "aria-label": "推主用户名", required: true }),
           modeSelect({ name: "delivery_mode", "aria-label": "新订阅推送形式" }),
           ...[["r18", "R18"], ["media_only", "仅媒体"]].map(([field, label]) =>
             el("label", { class: "option-check" },

@@ -17,11 +17,11 @@ from .provider import (
     OpenAIProviderProfile,
     PROVIDER_REQUEST_MAX_ATTEMPTS,
     PROVIDER_INHERITED_FIELDS,
-    normalize_service_kind,
     prepare_provider_save,
     with_thinking_mode,
 )
 from .retired_plugins import purge_retired_plugins
+from .version_slots import active_version_root
 
 
 _ADMIN_ID = re.compile(r"^[A-Za-z0-9_@.-]{3,128}$")
@@ -482,15 +482,12 @@ def _nested_defaults(target: dict[str, object], defaults: dict[str, object]) -> 
             target.setdefault(key, value)
 
 
-def _sync_living_memory_config(
-    astrbot_data_root: Path,
-    provider_profile: OpenAIProviderProfile | None,
-) -> None:
-    """Seed the one primary long-term-memory engine without replacing user choices."""
-    plugin_dir = astrbot_data_root / "plugins" / "astrbot_plugin_livingmemory"
+def _sync_living_memory_config(install_root: Path) -> None:
+    """Keep the embedding selection independent of the live conversation model."""
+    plugin_dir = active_version_root(install_root) / "app/astrbot/data/plugins/astrbot_plugin_livingmemory"
     if not plugin_dir.is_dir():
         return
-    path = astrbot_data_root / "config" / "astrbot_plugin_livingmemory_config.json"
+    path = install_root / "app/astrbot/data/config/astrbot_plugin_livingmemory_config.json"
     payload = _load_object(path)
     _nested_defaults(
         payload,
@@ -517,26 +514,11 @@ def _sync_living_memory_config(
             },
         },
     )
-    if provider_profile is not None and provider_profile.service_kind == "chat":
-        provider_settings = payload.get("provider_settings")
-        if not isinstance(provider_settings, dict):
-            provider_settings = {}
-            payload["provider_settings"] = provider_settings
-        current_id = provider_settings.get("llm_provider_id")
-        engine = _load_object(astrbot_data_root / "cmd_config.json")
-        models = engine.get("provider")
-        current = next(
-            (item for item in models if isinstance(item, dict) and item.get("id") == current_id),
-            None,
-        ) if isinstance(models, list) else None
-        try:
-            current_kind = normalize_service_kind(
-                current.get("service_kind") or current.get("provider_type") or current.get("type")
-            ) if current is not None else "chat"
-        except ValueError:
-            current_kind = "chat"  # Preserve a customer binding to an unknown adapter.
-        if not current_id or current_kind != "chat":
-            provider_settings["llm_provider_id"] = provider_profile.normalized().model_id
+    # Earlier builds copied the first saved chat model here, even for a
+    # non-default profile. The engine now resolves the chat provider per request.
+    providers = payload.get("provider_settings")
+    if isinstance(providers, dict):
+        providers.pop("llm_provider_id", None)
     write_json_atomic(path, payload)
 
 
@@ -753,7 +735,7 @@ def _write_runtime_configs_locked(
     _sync_angel_heart_model(
         astrbot_data_root, provider_profile if provider_make_default else None, robot_name
     )
-    _sync_living_memory_config(astrbot_data_root, provider_profile)
+    _sync_living_memory_config(root)
     _sync_emotion_config(astrbot_data_root)
     manager_payload.update(
         {
