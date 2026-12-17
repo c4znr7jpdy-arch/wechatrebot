@@ -121,7 +121,7 @@ class LocalKnowledge(Star):
                 row = catalog.get(key)
                 catalog.delete(key)
                 if row["generation"]:
-                    await asyncio.to_thread(shutil.rmtree, catalog.folder(key, row["generation"]).parent, ignore_errors=True)
+                    await asyncio.to_thread(shutil.rmtree, catalog.folder(key, row["generation"]), ignore_errors=True)
         elif action in ("text", "faq", "rebuild", "remove", "edit_chunk"):
             self.queue(who, data)
         else:
