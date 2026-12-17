@@ -836,7 +836,7 @@ window.createScheduledTasks = function (helpers) {
     root.dataset.agentAccount = item.action === "agent" ? item.account_id : "";
     $("#scheduleListView").hidden = true; $("#scheduledTaskEditor").hidden = true; root.hidden = false;
     $("#scheduleHeading").textContent = item.action === "agent" ? "任务说明 / 最近执行" : "执行记录";
-    root.innerHTML = `<div class="schedule-runs-heading"><button class="button ghost small" id="scheduledRunsBack">返回任务列表</button><h2>${escapeHtml(item.name)} · ${item.action === "agent" ? "说明 / 最近执行" : "执行记录"}</h2><p>${item.action === "agent" ? "这里只保留最近一次执行状态。所有时间为北京时间。" : "已提交微信表示发送请求已接受，不代表对方已读。所有时间为北京时间。"}</p></div><div id="scheduledRunsBody" class="loading-row">正在读取…</div>`;
+    root.innerHTML = `<div class="schedule-runs-heading"><button class="button secondary small" id="scheduledRunsBack" type="button" aria-label="返回定时任务列表">← 返回任务列表</button><h2>${escapeHtml(item.name)} · ${item.action === "agent" ? "说明 / 最近执行" : "执行记录"}</h2><p>${item.action === "agent" ? "这里只保留最近一次执行状态。所有时间为北京时间。" : "已提交微信表示发送请求已接受，不代表对方已读。所有时间为北京时间。"}</p></div><div id="scheduledRunsBody" class="loading-row">正在读取…</div>`;
     $("#scheduledRunsBack").addEventListener("click", showScheduledList);
     const body = $("#scheduledRunsBody");
     if (item.action === "agent") {
