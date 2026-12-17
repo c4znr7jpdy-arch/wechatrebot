@@ -13,10 +13,10 @@ _GUIDES = {
     "astrbot_plugin_office_assistant": ("读取文件并生成办公文档", "直接说“生成 Word 周报”或“整理成 Excel”；上传文件后可用 /doc list 查看，再用 /doc use 加要求继续处理。", "需要支持工具调用的聊天模型。默认仅管理员和白名单用户可用；群聊还需在群聊管理允许 Office 助手。PDF 转换可用性见 /pdf_status，复杂 Excel 本机脚本默认关闭。", ("permission_settings.allow_all_users", "permission_settings.whitelist_users", "trigger_settings.enable_features_in_group", "trigger_settings.require_at_in_group", "file_settings.max_file_size_mb", "file_settings.auto_delete_files", "feature_settings.enable_pdf_conversion", "preview_settings.enable")),
     "astrbot_plugin_angel_heart": ("协调群聊接话和多人上下文", "先到群聊&私聊管理选择群聊和回复方式；需要调整上下文长度时再打开专属配置页。", "它不会建立独立长期记忆库；会话上下文仍受回复引擎的上下文范围限制。", ()),
     "astrbot_plugin_bittorrent": ("按关键词查找资源索引", "先填写可用的资源索引站地址，再调整返回数量。", "只检索有权访问和使用的内容；索引站需要可访问。", ("magnet_search.base_url", "magnet_search.max_results", "magnet_search.enable_preview")),
-    "astrbot_plugin_livingmemory": ("记住重要对话并在需要时回忆", "先在模型设置中选择 Embedding 文本向量模型和聊天模型，再保持智能召回。", "需要单独配置 Embedding 模型；Grok 等聊天模型不能替代。明确回忆会检索，普通问候默认跳过。", ("provider_settings.embedding_provider_id", "provider_settings.llm_provider_id", "recall_engine.auto_recall_mode", "recall_engine.top_k", "reflection_engine.summary_trigger_rounds")),
+    "astrbot_plugin_livingmemory": ("记住重要对话并在需要时回忆", "对话总结跟随当前会话的聊天模型。切换聊天模型后，下次总结自动使用新模型。", "向量模型单独设置，用于保存和检索记忆。切换聊天模型不会更换向量模型。", ("provider_settings.embedding_provider_id", "recall_engine.auto_recall_mode", "recall_engine.top_k", "reflection_engine.summary_trigger_rounds")),
     "astrbot_plugin_mimo_tts_clone": ("把文字读成指定声音", "打开专属配置页填写语音服务密钥，管理授权音色、使用范围和语音参数；需要概率发送语音时，在页面中开启自动语音并调整触发概率。", "需要 MiMo 语音服务和已授权的参考音频；自动语音会产生服务用量。", ()),
     "astrbot_plugin_music": ("在聊天中点歌", "群聊直接发送“点歌 七里香”，无需点名机器人。", "点歌属于对当前消息的回复，不受主动推送开关影响。音乐能否播放取决于平台和歌曲授权。", ()),
-    "astrbot_plugin_parser": ("解析分享链接并总结 B 站视频", "发送“总结 + 视频链接”或“省流 + 视频链接”。管理员私聊发送 /登录B站 可扫码。", "订阅推送需在群聊或私聊管理中独立授权。", ()),
+    "astrbot_plugin_parser": ("解析抖音、B 站等平台的分享链接", "直接发送分享链接即可解析。需要 B 站视频总结时，发送“总结 + B 站视频链接”或“省流 + B 站视频链接”。", "如需登录 B 站，管理员可私聊发送 /登录B站 扫码。", ()),
     "astrbot_plugin_patch_at_wxid": ("识别微信群里的点名", "保持启用即可，无需填写参数。", "这是微信兼容功能；关闭后可能影响群聊点名识别。", ()),
     "astrbot_plugin_proactive_chat": ("按指定范围主动聊天", "微信群在群聊&私聊管理中允许主动聊天，无需另填群聊名单；私聊仍需填写对象列表，再打开对应开关。", "群聊总开关控制所有已允许的群；频率、免打扰和随机插话在本功能设置中调整。旧版运行环境需同步更新插件后才能省去群聊名单。", ("friend_settings.enable", "friend_settings.session_list", "group_settings.enable", "group_settings.group_idle_trigger_minutes")),
     "astrbot_plugin_qq_group_daily_analysis": ("整理近 1 天或 7 天的群聊报告", "从管理器的群聊列表选择自动日报群，不需要在群里发送命令。", "使用当前机器人账号成功接收后保存在本机的群消息；安装前或连接离线期间的消息无法补拉。生成报告还会调用回复模型。", ()),
@@ -73,7 +73,10 @@ _COMMANDS = {
         )},
     ),
     "astrbot_plugin_parser": (
-        {"title": "使用方式", "items": (("发送分享链接", "自动解析支持的平台链接"),)},
+        {"title": "使用方式", "items": (
+            ("发送分享链接", "自动解析抖音、B 站等平台的分享链接"),
+            ("总结 + B 站视频链接", "获取视频摘要，也可以发送“省流 + B 站视频链接”"),
+        )},
     ),
     "astrbot_plugin_proactive_chat": (
         {"title": "使用方式", "items": (("设置群聊范围", "在群聊&私聊管理允许主动聊天，再打开群聊总开关"), ("设置私聊范围", "添加私聊对象，再开启私聊主动消息"))},

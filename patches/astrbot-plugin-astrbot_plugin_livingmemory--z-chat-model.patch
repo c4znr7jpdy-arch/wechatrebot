@@ -1,0 +1,266 @@
+diff --git a/_conf_schema.json b/_conf_schema.json
+index db56cd8..bf286a5 100644
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -37,21 +37,14 @@
+     },
+     "provider_settings": {
+         "description": "模型提供商",
+-        "hint": "配置记忆系统使用的 AI 模型",
++        "hint": "对话总结跟随当前会话的聊天模型，向量模型单独设置。",
+         "type": "object",
+         "items": {
+             "embedding_provider_id": {
+-                "description": "Embedding 模型 ID",
+-                "hint": "用于生成记忆向量的 Embedding 模型 ID。留空使用 AstrBot 默认。可在 AstrBot 后台「LLM 配置」中查看已有的 Embedding Provider ID（如 openai_embedding）。",
++                "description": "向量模型（Embedding）",
++                "hint": "用于保存和检索记忆。对话总结跟随聊天模型，切换聊天模型不会改变这里的选择。",
+                 "type": "string",
+                 "default": ""
+-            },
+-            "llm_provider_id": {
+-                "description": "LLM 模型 ID",
+-                "hint": "用于总结对话、评估记忆重要性的大语言模型 ID。留空使用 AstrBot 默认。推荐使用推理能力较强的模型。",
+-                "type": "string",
+-                "_special": "select_provider",
+-                "default": ""
+             }
+         }
+     },
+diff --git a/core/command_handler.py b/core/command_handler.py
+index dd94eff..72aa8c7 100644
+--- a/core/command_handler.py
++++ b/core/command_handler.py
+@@ -444,6 +444,7 @@ class CommandHandler:
+                 messages=history_messages,
+                 is_group_chat=is_group_chat,
+                 persona_id=persona_id,
++                umo=session_id,
+             )
+ 
+             atoms = self._memory_processor.classify_atoms_from_metadata(
+diff --git a/core/event_handler_modules/memory_reflection.py b/core/event_handler_modules/memory_reflection.py
+index 918132a..d8e26cd 100644
+--- a/core/event_handler_modules/memory_reflection.py
++++ b/core/event_handler_modules/memory_reflection.py
+@@ -236,24 +236,28 @@ class MemoryReflection:
+ 
+                 # 计算总结范围（考虑待处理的失败总结）
+                 start_index = last_summarized_index
+-                end_index = total_messages
++                # 与触发阈值上限 100 轮对应。积压从已提交的位置逐批推进，不在启动时重放。
++                batch_limit = 200
++                end_index = min(total_messages, start_index + batch_limit)
+                 retry_count = 0
+ 
+                 # 如果有待处理的失败总结，合并范围
+                 if pending_summary:
+-                    pending_start = pending_summary.get("start_index", start_index)
+                     retry_count = pending_summary.get("retry_count", 0)
++                    try:
++                        failed_end = int(pending_summary.get("end_index", last_summarized_index))
++                    except (TypeError, ValueError, OverflowError):
++                        failed_end = last_summarized_index
++                    # 旧版本可能把数千条未总结消息合成一次失败请求，拆分后给首批独立重试机会。
++                    if failed_end - start_index > batch_limit:
++                        retry_count = 0
+ 
+                     # 检查是否已达到最大重试次数
+                     if retry_count >= 3:
+-                        try:
+-                            failed_end = int(pending_summary.get("end_index", last_summarized_index))
+-                        except (TypeError, ValueError, OverflowError):
+-                            failed_end = last_summarized_index
+                         abandoned_end = max(last_summarized_index, min(end_index, failed_end))
+                         logger.warning(
+                             f"[{session_id}] 待处理总结已连续失败 {retry_count} 次，放弃该范围 "
+-                            f"[{pending_start}:{abandoned_end}]"
++                            f"[{start_index}:{abandoned_end}]"
+                         )
+                         # 只跳过已失败的历史范围，保留之后新到的消息供下次总结。
+                         await self.conversation_manager._summary_update_metadata(
+@@ -262,8 +266,6 @@ class MemoryReflection:
+                         )
+                         return
+ 
+-                    # 合并范围：使用待处理的起始位置
+-                    start_index = pending_start
+                     logger.info(
+                         f"[{session_id}] 合并待处理失败总结，新范围 [{start_index}:{end_index}], "
+                         f"重试次数: {retry_count + 1}/3"
+@@ -409,6 +411,7 @@ class MemoryReflection:
+                         messages=history_messages,
+                         is_group_chat=is_group_chat,
+                         persona_id=persona_id,
++                        umo=session_id,
+                     )
+ 
+                     atoms = self.memory_processor.classify_atoms_from_metadata(
+diff --git a/core/plugin_initializer.py b/core/plugin_initializer.py
+index 962329f..670a1c7 100644
+--- a/core/plugin_initializer.py
++++ b/core/plugin_initializer.py
+@@ -291,40 +291,19 @@ class PluginInitializer(InitializerFaissMixin, InitializerFinalizeMixin):
+                 if not silent:
+                     logger.debug("没有可用的 Embedding Provider")
+ 
+-        # 初始化 LLM Provider
++        # 启动时只检查聊天模型是否就绪。每次总结时按会话重新解析。
+         self.llm_provider = None
+-        llm_id = self.config_manager.get("provider_settings.llm_provider_id")
+-        if llm_id:
+-            provider = self._get_provider_by_id(llm_id, silent=silent)
+-            if provider and isinstance(provider, Provider):
++        try:
++            if silent and not self.context.get_all_providers():
++                return
++            provider = self.context.get_using_provider()
++            if isinstance(provider, Provider):
+                 self.llm_provider = provider
+-                if not silent:
+-                    logger.info(f"成功从配置加载 LLM Provider: {llm_id}")
+             elif provider and not silent:
+-                logger.warning(
+-                    f"Provider {llm_id} 不是聊天 Provider 类型，已忽略该配置。"
+-                )
+-
+-        if not self.llm_provider:
+-            try:
+-                if silent and not self.context.get_all_providers():
+-                    self.llm_provider = None
+-                    return
+-                default_provider = self.context.get_using_provider()
+-                if default_provider and not isinstance(default_provider, Provider):
+-                    if not silent:
+-                        logger.warning(
+-                            "AstrBot 默认 Provider 类型不正确，期望聊天 Provider。"
+-                        )
+-                    self.llm_provider = None
+-                else:
+-                    self.llm_provider = default_provider
+-                if not silent and self.llm_provider:
+-                    logger.info("使用 AstrBot 当前默认的 LLM Provider。")
+-            except (ValueError, Exception) as e:
+-                if not silent:
+-                    logger.debug(f"获取默认 LLM Provider 失败: {e}")
+-                self.llm_provider = None
++                logger.warning("当前默认模型不是聊天模型。")
++        except Exception as e:
++            if not silent:
++                logger.debug(f"获取默认聊天模型失败: {e}")
+ 
+     def _get_provider_by_id(self, provider_id: str, *, silent: bool):
+         """静默检查阶段绕过会打印 warning 的 AstrBot 查询接口。"""
+diff --git a/core/plugin_initializer_finalize.py b/core/plugin_initializer_finalize.py
+index a5268da..b062374 100644
+--- a/core/plugin_initializer_finalize.py
++++ b/core/plugin_initializer_finalize.py
+@@ -305,10 +305,8 @@ class InitializerFinalizeMixin:
+             # 而是在每次调用时通过 AstrBot 上下文动态解析 Provider，
+             # 以避免 AstrBot 重新创建 Provider 后旧实例的 httpx client 被关闭
+             # 导致的 "Cannot send a request, as the client has been closed" 错误。
+-            llm_id = self.config_manager.get("provider_settings.llm_provider_id")
+             self.memory_processor = MemoryProcessor(
+                 self.context,
+-                llm_provider=llm_id if llm_id else None,
+                 config={
+                     "atom_enabled": memory_engine_config["atom_enabled"],
+                     "include_source_time_tags": self.config_manager.get(
+diff --git a/core/processors/memory_processor.py b/core/processors/memory_processor.py
+index d73afda..b4cefd7 100644
+--- a/core/processors/memory_processor.py
++++ b/core/processors/memory_processor.py
+@@ -34,7 +34,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+ 
+         Args:
+             context: AstrBot上下文,用于获取人格管理器
+-            llm_provider: LLM Provider 实例或 Provider ID 字符串。
++            llm_provider: 无引擎上下文时使用的离线提供商实例。
+                           传入实例时直接使用（测试用）；传入字符串时动态解析。
+                           留空则使用AstrBot默认Provider。
+             config: 记忆处理器配置。
+@@ -46,44 +46,11 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+         # 加载提示词模板
+         self._load_prompts()
+ 
+-    def _get_current_llm_provider(self):
+-        """动态解析LLM Provider以避免持有过期引用
+-
+-        AstrBot可能在运行期间重新创建Provider实例（例如配置变更后），
+-        旧的Provider实例内部的httpx client会被关闭，导致
+-        RuntimeError: Cannot send a request, as the client has been closed.
+-        因此每次调用前都从AstrBot上下文重新获取当前有效的Provider。
+-        """
+-        if not self.context:
+-            # 无 context 时直接返回传入的 provider 实例（测试路径）
+-            if self._llm_provider is not None and not isinstance(
+-                self._llm_provider, str
+-            ):
+-                return self._llm_provider
+-            return None
+-
+-        # 如果传入的是 provider 实例（非字符串），直接使用（测试路径）
+-        if self._llm_provider is not None and not isinstance(self._llm_provider, str):
+-            return self._llm_provider
+-
+-        # 优先使用配置中指定的Provider ID（字符串）
+-        if isinstance(self._llm_provider, str) and self._llm_provider:
+-            try:
+-                provider = self.context.get_provider_by_id(self._llm_provider)
+-                if provider:
+-                    return provider
+-            except Exception:
+-                pass
+-
+-        # 回退到AstrBot当前默认Provider
+-        try:
+-            provider = self.context.get_using_provider()
+-            if provider:
+-                return provider
+-        except Exception:
+-            pass
+-
+-        return None
++    def _get_current_llm_provider(self, umo: str | None = None):
++        """Follow the chat service on every attempt, including session-specific switches."""
++        if self.context is not None:
++            return self.context.get_using_provider(umo) if umo else self.context.get_using_provider()
++        return self._llm_provider if not isinstance(self._llm_provider, str) else None
+ 
+     def _load_prompts(self) -> None:
+         """从 PromptManager 加载提示词模板（支持用户自定义覆盖）"""
+@@ -278,7 +245,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+         )
+ 
+     async def _call_llm_with_retry(
+-        self, prompt: str, system_prompt: str, max_retries: int = 3
++        self, prompt: str, system_prompt: str, max_retries: int = 3, *, umo: str | None = None
+     ) -> str:
+         """
+         带指数退避的 LLM 调用
+@@ -294,7 +261,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+         last_error = None
+         for attempt in range(max_retries):
+             try:
+-                provider = self._get_current_llm_provider()
++                provider = self._get_current_llm_provider(umo)
+                 if not provider:
+                     raise RuntimeError("LLM Provider 不可用")
+                 response = await provider.text_chat(
+@@ -364,6 +331,8 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+         messages: list[Message],
+         is_group_chat: bool = False,
+         persona_id: str | None = None,
++        *,
++        umo: str | None = None,
+     ) -> tuple[str, dict[str, Any], float]:
+         """
+         处理对话历史,生成结构化记忆
+@@ -413,6 +382,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+             llm_response_text = await self._call_llm_with_retry(
+                 prompt=prompt,
+                 system_prompt=system_prompt,
++                umo=umo,
+             )
+ 
+             logger.info(
