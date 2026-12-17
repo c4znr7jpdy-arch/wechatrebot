@@ -69,6 +69,56 @@ def _finish_old_read(page, outcome):
     page.wait_for_timeout(80)
 
 
+@pytest.mark.parametrize("width", [1380, 430])
+def test_back_to_filtered_list_stays_reachable_after_scrolling(browser, manager_url, width):
+    page = _open_runs_page(browser, manager_url + "&style=soft", width=width)
+    try:
+        page.locator("#scheduledActionFilter").select_option("text")
+        page.evaluate("""() => {
+          const data = window.currentRunResponse.data;
+          data.items = Array(24).fill(data.items[0]);
+        }""")
+        trigger = page.locator('[data-task-action="runs"][data-id="b"]')
+        trigger.click()
+        expect(page.locator("#scheduledRunsBody .schedule-run")).to_have_count(24)
+        back = page.get_by_role("button", name="返回任务列表", exact=True)
+        expect(back).to_be_in_viewport(ratio=1)
+        scroll = page.locator(".content-scroll")
+        scroll.evaluate("el => el.scrollTop = el.scrollHeight")
+        assert scroll.evaluate("el => el.scrollTop > el.clientHeight")
+        # click() alone would automatically scroll an off-screen button into view.
+        expect(back).to_be_in_viewport(ratio=1)
+        back.click()
+        expect(page.locator("#scheduleListView")).to_be_visible()
+        expect(page.locator("#scheduledTaskRuns")).to_be_hidden()
+        expect(page.locator("#scheduledRunsBack")).to_be_hidden()
+        expect(page.locator("#scheduledActionFilter")).to_have_value("text")
+        expect(trigger).to_be_focused()
+    finally:
+        page.close()
+
+
+def test_reselecting_schedules_exits_pending_runs_but_keeps_editor(browser, manager_url):
+    page = _open_runs_page(browser, manager_url)
+    try:
+        schedules = page.locator('.nav-item[data-page="schedules"]')
+        page.locator('[data-task-action="runs"][data-id="a"]').click()
+        page.wait_for_function("window.runReads.length === 1")
+        schedules.click()
+        expect(page.locator("#scheduleListView")).to_be_visible()
+        _finish_old_read(page, "success")
+        expect(page.locator("#scheduledTaskRuns")).to_be_hidden()
+        expect(page.locator("#scheduledRunsBack")).to_be_hidden()
+        page.locator("#newScheduledTask").click()
+        page.locator("#scheduledName").fill("未保存的任务")
+        schedules.click()
+        expect(page.locator("#scheduledName")).to_have_value("未保存的任务")
+        expect(page.locator("#scheduledTaskEditor")).to_be_visible()
+        expect(page.locator("#scheduledRunsBack")).to_be_hidden()
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("old_outcome", ["success", "failure"])
 def test_old_run_response_does_not_replace_new_task(browser, manager_url, tmp_path, old_outcome):
     page = _open_runs_page(browser, manager_url)
