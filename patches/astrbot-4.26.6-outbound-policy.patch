@@ -178,7 +178,7 @@ diff --git a/official/astrbot/core/pipeline/waking_check/stage.py b/expected/ast
  
  from astrbot import logger
  from astrbot.core.message.components import At, AtAll, Reply
-@@ -160,10 +163,37 @@
+@@ -160,10 +163,43 @@
              event.plugins_name = enabled_plugins_name
          logger.debug(f"enabled_plugins_name: {enabled_plugins_name}")
  
@@ -191,10 +191,20 @@ diff --git a/official/astrbot/core/pipeline/waking_check/stage.py b/expected/ast
 +            event.stop_event()
 +            return
 +
-+        allowed = await event_plugins(
-+            event, enabled_plugins_name, star_map.values(), dispatch=True,
-+            policy_path=Path.cwd().parent.parent / "data/manager/group-policies.json",
-+        )
++        command_grants: set[str] = set()
++        from contextlib import nullcontext
++
++        check = nullcontext()
++        if getattr(event, "get_platform_id", lambda: None)() == "aiocqhttp_hook41827":
++            from astrbot.core.wechat_reply_trace import trace_stage
++
++            check = trace_stage(event, "policy")
++        with check:
++            allowed = await event_plugins(
++                event, enabled_plugins_name, star_map.values(), dispatch=True,
++                command_grants=command_grants,
++                policy_path=Path.cwd().parent.parent / "data/manager/group-policies.json",
++            )
 +        if allowed is None:
 +            event.stop_event()
 +            return
@@ -206,12 +216,8 @@ diff --git a/official/astrbot/core/pipeline/waking_check/stage.py b/expected/ast
          ):
 +            if (event.get_platform_name() == "aiocqhttp"
 +                    and getattr(star_map.get(handler.handler_module_path), "root_dir_name", "") == "jiang_commands"):
-+                handler_plugins = await event_plugins(
-+                    event, enabled_plugins_name, star_map.values(),
-+                    policy_path=Path.cwd().parent.parent / "data/manager/group-policies.json",
-+                    command_handler=handler.handler_name,
-+                )
-+                if "jiang_commands" not in (handler_plugins or []):
++                feature = "jiang_commands.setu" if handler.handler_name == "random_image" else "jiang_commands"
++                if "jiang_commands" not in allowed or feature not in command_grants:
 +                    continue
              if (
                  self.disable_builtin_commands
@@ -220,7 +226,7 @@ diff --git a/official/astrbot/core/platform/wechat_group_policy.py b/expected/as
 new file mode 100644
 --- /dev/null
 +++ b/expected/astrbot/core/platform/wechat_group_policy.py
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,312 @@
 +"""Pure runtime group-feature policy, copied into the pinned engine patch."""
 +from __future__ import annotations
 +
@@ -296,11 +302,12 @@ new file mode 100644
 +    stars: Iterable[Any],
 +    *,
 +    command_handler: str | None = None,
++    command_grants: set[str] | None = None,
 +) -> list[str] | None:
 +    """Return feature grants for either a WeChat group or private chat."""
 +    if not account_id or not target_id or target_id.endswith("@chatroom"):
 +        return group_plugins(policy_path, account_id, target_id, globally_enabled, stars,
-+                             command_handler=command_handler)
++                             command_handler=command_handler, command_grants=command_grants)
 +    private_path = policy_path.with_name("private-chat-policies.json")
 +    try:
 +        payload = json.loads(private_path.read_text(encoding="utf-8-sig"))
@@ -325,16 +332,21 @@ new file mode 100644
 +        return None
 +    # Private contacts expose the command plugin as one feature; only the group
 +    # policy UI has an independent random-image grant.
++    if command_grants is not None and "jiang_commands" in allowed:
++        command_grants.update(("jiang_commands", "jiang_commands.setu"))
 +    return _granted_plugins(allowed, globally_enabled, stars, None)
 +
 +
 +async def event_plugins(event, globally_enabled: list[str] | None, stars: Iterable[Any],
 +                        *, policy_path: Path | None = None,
++                        command_grants: set[str] | None = None,
 +                        command_handler: str | None = None, dispatch: bool = False) -> list[str] | None:
 +    """Apply conversation policy and session grants to a live event."""
 +    try:
 +        from astrbot.core.star.session_plugin_manager import SessionPluginManager
 +
++        if command_grants is not None:
++            command_grants.clear()
 +        stars = list(stars)
 +        if globally_enabled is not None and (not isinstance(globally_enabled, list)
 +                or any(not isinstance(item, str) for item in globally_enabled)):
@@ -347,11 +359,15 @@ new file mode 100644
 +                target = str(event.get_sender_id() or "").strip()
 +            policy_path = policy_path or Path.cwd().parent.parent / "data/manager/group-policies.json"
 +            allowed = conversation_plugins(policy_path, account, target, globally_enabled, stars,
-+                                           command_handler=command_handler)
++                                           command_handler=command_handler, command_grants=command_grants)
 +            if allowed is None:
 +                return None
 +        previous = getattr(event, "plugins_name", None)
 +        result: set[str] = set()
++        # One immutable snapshot for this dispatch only. Delayed work and
++        # side-effect checks below always consult the current permissions.
++        read_disabled = getattr(SessionPluginManager, "disabled_for_session", None)
++        disabled = await read_disabled(event.unified_msg_origin) if dispatch and read_disabled else None
 +        for star in stars:
 +            root = str(getattr(star, "root_dir_name", "") or "")
 +            name = str(getattr(star, "name", "") or "")
@@ -365,7 +381,9 @@ new file mode 100644
 +                continue
 +            if previous is not None and previous != ["*"] and not names.intersection(previous):
 +                continue
-+            if await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, name):
++            enabled = (name not in disabled if disabled is not None else
++                       await SessionPluginManager.is_plugin_enabled_for_session(event.unified_msg_origin, name))
++            if enabled:
 +                result.update(names)
 +        for module, dependencies in _DEPENDENCIES.items():
 +            if not dependencies.issubset(result):
@@ -467,6 +485,7 @@ new file mode 100644
 +    stars: Iterable[Any],
 +    *,
 +    command_handler: str | None = None,
++    command_grants: set[str] | None = None,
 +) -> list[str] | None:
 +    """Return engine names intersected with group grants; None denies the event.
 +
@@ -495,6 +514,8 @@ new file mode 100644
 +    allowed = raw.get("allowed_features", list(DEFAULT_GROUP_FEATURES))
 +    if not isinstance(allowed, list) or any(not isinstance(item, str) for item in allowed):
 +        return None
++    if command_grants is not None:
++        command_grants.update({"jiang_commands", "jiang_commands.setu"}.intersection(allowed))
 +    return _granted_plugins(allowed, globally_enabled, stars, command_handler)
 +
 +
@@ -518,3 +539,23 @@ new file mode 100644
 +            continue
 +        result.update(value for value in (root, name) if value)
 +    return sorted(result)
+diff --git a/official/astrbot/core/star/session_plugin_manager.py b/expected/astrbot/core/star/session_plugin_manager.py
+--- a/official/astrbot/core/star/session_plugin_manager.py
++++ b/expected/astrbot/core/star/session_plugin_manager.py
+@@ -6,6 +6,16 @@
+ 
+ class SessionPluginManager:
+     """管理会话级别的插件启停状态"""
++
++    @staticmethod
++    async def disabled_for_session(session_id: str) -> frozenset[str]:
++        settings = await sp.get_async(
++            scope="umo", scope_id=session_id, key="session_plugin_config", default={},
++        )
++        disabled = settings.get(session_id, {}).get("disabled_plugins", [])
++        if not isinstance(disabled, list) or not all(isinstance(name, str) for name in disabled):
++            raise ValueError("Invalid session plugin configuration")
++        return frozenset(disabled)
+ 
+     @staticmethod
+     async def is_plugin_enabled_for_session(

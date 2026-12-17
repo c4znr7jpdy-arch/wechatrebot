@@ -1,0 +1,29 @@
+diff --git a/core/event_handler_modules/memory_recall.py b/core/event_handler_modules/memory_recall.py
+--- a/core/event_handler_modules/memory_recall.py
++++ b/core/event_handler_modules/memory_recall.py
+@@ -295,16 +295,15 @@
+                         logger.warning(f"[{session_id}] 获取上下文扩展失败: {e}")
+ 
+                 # 执行记忆召回
+-                logger.info(
+-                    f"[{session_id}] 开始记忆召回，查询='{query_for_search[:80]}...'"
+-                )
+-
+-                recalled_memories = await self.memory_engine.search_memories(
+-                    query=query_for_search,
+-                    k=self.config_manager.get("recall_engine.top_k", 5),
+-                    session_id=recall_session_id,
+-                    persona_id=recall_persona_id,
+-                )
++                from astrbot.core.wechat_reply_trace import trace_stage
++
++                with trace_stage(event, "memory"):
++                    recalled_memories = await self.memory_engine.search_memories(
++                        query=query_for_search,
++                        k=self.config_manager.get("recall_engine.top_k", 5),
++                        session_id=recall_session_id,
++                        persona_id=recall_persona_id,
++                    )
+ 
+                 if recalled_memories:
+                     logger.info(

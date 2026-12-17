@@ -373,8 +373,22 @@ def _sync_delivery_plugins(
         ]
 
 
+def _migrate_angel_timing(payload: dict[str, object]) -> bool:
+    """Migrate the legacy defaults once, including on an in-place upgrade."""
+    timing = payload.get("timing")
+    if not isinstance(timing, dict) or timing.get("mention_timing_v2") is True:
+        return False
+    keys = ("assistant_debounce_time", "accelerate_debounce_time")
+    if not all(type(timing.get(k)) in (float, int) and timing[k] == 1 for k in keys):
+        return False
+    timing.update(dict.fromkeys(keys, 0.25))
+    # Persist alongside the values so restoring 1 s later is respected.
+    timing["mention_timing_v2"] = True
+    return True
+
+
 def sync_startup_plugins(install_root: str | Path) -> None:
-    """Reconcile only the delivery allowlist, even if no settings were edited."""
+    """Reconcile delivery and legacy defaults even if no settings were edited."""
     root = Path(install_root).resolve()
     path = root / "app/astrbot/data/cmd_config.json"
     with CONFIG_FILE_LOCK:
@@ -385,6 +399,16 @@ def sync_startup_plugins(install_root: str | Path) -> None:
         _sync_delivery_plugins(root, desired)
         if desired != current:
             write_json_atomic(path, desired)
+        # The A/B slot contains plugin code, but this config stays in shared data.
+        angel_path = path.parent / "config" / "astrbot_plugin_angel_heart_config.json"
+        if angel_path.is_file():
+            try:
+                angel = _load_object(angel_path)
+            except ValueError:
+                # Leave unreadable plugin settings to the plugin's own loader.
+                return
+            if _migrate_angel_timing(angel):
+                write_json_atomic(angel_path, angel)
 
 
 def bind_missing_analysis_model(
@@ -428,6 +452,7 @@ def _sync_angel_heart_model(
         payload["wake_interaction"] = wake
     wake.setdefault("enter_on_mention_only", False)
     wake.setdefault("direct_wake_fast_path", True)
+    _migrate_angel_timing(payload)
     if new_config:
         wake["alias"] = robot_name
         payload["personality"] = {

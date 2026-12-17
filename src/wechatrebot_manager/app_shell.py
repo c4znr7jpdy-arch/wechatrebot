@@ -155,6 +155,7 @@ PUBLIC_API_METHODS = (
     "set_runtime_alert_preference",
     "record_ui_error",
     "export_activity_diagnostics",
+    "get_response_traces",
     "get_onboarding_readiness",
     "preview_experience",
     "save_memory_settings",
@@ -846,7 +847,7 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
             service = getattr(self, "_response_traces", None)
             if service is None:
                 service = ResponseTraceService(self._install_root)
-            return self._ok(service.recent())
+            return self._ok(service.recent(replies_only=True))
         except (OSError, ValueError) as exc:
             return self._failed(exc)
 

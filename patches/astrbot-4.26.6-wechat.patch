@@ -278,12 +278,19 @@ diff --git a/official/astrbot/core/agent/runners/tool_loop_agent_runner.py b/exp
      async def step_until_done(
          self, max_step: int
      ) -> T.AsyncGenerator[AgentResponse, None]:
-@@ -1014,6 +1043,25 @@
-                     tool_call_id=tool_call_id,
-                     content=self._merge_follow_up_notice(content),
+@@ -1016,15 +1045,27 @@
                  ),
-+            )
-+
+             )
+ 
+-        # 执行函数调用
+-        for func_tool_name, func_tool_args, func_tool_id in zip(
+-            llm_response.tools_call_name,
+-            llm_response.tools_call_args,
+-            llm_response.tools_call_ids,
+-        ):
+-            tool_result_blocks_start = len(tool_call_result_blocks)
+-            tool_call_streak = self._track_tool_call_streak(func_tool_name)
+-            yield _HandleFunctionToolsResult.from_message_chain(
 +        # Mark the selected batch before its first tool. A voice tool can precede
 +        # search in the same model response; subagents share this incoming event.
 +        from astrbot.core.tools.web_search_tools import WEB_SEARCH_TOOL_NAMES
@@ -301,10 +308,111 @@ diff --git a/official/astrbot/core/agent/runners/tool_loop_agent_runner.py b/exp
 +                    if batch_tool_set.get_tool(name) is not None
 +                ),
 +                WEB_SEARCH_TOOL_NAMES,
++            )
++
++        def tool_call_notice(func_tool_name, func_tool_args, func_tool_id):
++            return _HandleFunctionToolsResult.from_message_chain(
+                 MessageChain(
+                     type="tool_call",
+                     chain=[
+@@ -1039,6 +1080,40 @@
+                     ],
+                 )
              )
++
++        async def start_tool(tool, args):
++            try:
++                await self.agent_hooks.on_tool_start(self.run_context, tool, args)
++            except Exception as e:
++                logger.error(f"Error in on_tool_start hook: {e}", exc_info=True)
++
++        calls = list(zip(llm_response.tools_call_name, llm_response.tools_call_args,
++                         llm_response.tools_call_ids))
++        event = getattr(self.run_context.context, "event", None)
++        wechat_search = (getattr(event, "get_platform_id", lambda: None)() == "aiocqhttp_hook41827"
++                         and any(name in WEB_SEARCH_TOOL_NAMES for name, _, _ in calls))
++        prepared = None
++        if wechat_search:
++            from astrbot.core.wechat_search_batch import is_builtin_search, replay_search, run_searches
++
++            # Keep mixed batches strictly ordered. A plugin or a tool with side
++            # effects must never be speculatively executed, even under an alias.
++            if len(calls) > 1 and req.func_tool and batch_tool_set and all(
++                name in WEB_SEARCH_TOOL_NAMES and isinstance(args, dict)
++                and is_builtin_search(batch_tool_set.get_tool(name), WEB_SEARCH_TOOL_NAMES)
++                for name, args, _ in calls
++            ):
++                searches = [(batch_tool_set.get_tool(name), args) for name, args, _ in calls]
++                for call, (tool, args) in zip(calls, searches):
++                    yield tool_call_notice(*call)
++                    await start_tool(tool, args)
++                prepared = await run_searches(self, searches)
++
++        for index_in_batch, (func_tool_name, func_tool_args, func_tool_id) in enumerate(calls):
++            tool_result_blocks_start = len(tool_call_result_blocks)
++            tool_call_streak = self._track_tool_call_streak(func_tool_name)
++            if prepared is None:
++                yield tool_call_notice(func_tool_name, func_tool_args, func_tool_id)
+             try:
+                 if not req.func_tool:
+                     return
+@@ -1058,7 +1133,8 @@
+                 #  Some API may return None for tools with no parameters
+                 if func_tool_args is None:
+                     func_tool_args = {}
+-                logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
++                if func_tool_name not in WEB_SEARCH_TOOL_NAMES:
++                    logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
  
-         # 执行函数调用
-@@ -1323,16 +1371,21 @@
+                 if not func_tool:
+                     logger.warning(f"未找到指定的工具: {func_tool_name}，将跳过。")
+@@ -1096,23 +1172,21 @@
+                     # 如果没有 handler（如 MCP 工具），使用所有参数
+                     valid_params = func_tool_args
+ 
+-                try:
+-                    await self.agent_hooks.on_tool_start(
+-                        self.run_context,
+-                        func_tool,
+-                        valid_params,
++                if prepared is None:
++                    await start_tool(func_tool, valid_params)
++                if prepared is not None:
++                    responses = replay_search(prepared[index_in_batch])
++                elif wechat_search and is_builtin_search(func_tool, WEB_SEARCH_TOOL_NAMES):
++                    single = await run_searches(self, [(func_tool, valid_params)])
++                    responses = replay_search(single[0])
++                else:
++                    executor = self.tool_executor.execute(
++                        tool=func_tool, run_context=self.run_context, **valid_params,
+                     )
+-                except Exception as e:
+-                    logger.error(f"Error in on_tool_start hook: {e}", exc_info=True)
+-
+-                executor = self.tool_executor.execute(
+-                    tool=func_tool,
+-                    run_context=self.run_context,
+-                    **valid_params,  # 只传递有效的参数
+-                )
++                    responses = self._iter_tool_executor_results(executor)
+ 
+                 _final_resp: CallToolResult | None = None
+-                async for resp in self._iter_tool_executor_results(executor):  # type: ignore
++                async for resp in responses:
+                     if isinstance(resp, CallToolResult):
+                         res = resp
+                         _final_resp = resp
+@@ -1255,7 +1329,8 @@
+                         ],
+                     )
+                 )
+-                logger.info(f"Tool `{func_tool_name}` Result: {tool_result_content}")
++                if func_tool_name not in WEB_SEARCH_TOOL_NAMES:
++                    logger.info(f"Tool `{func_tool_name}` Result: {tool_result_content}")
+ 
+         # 处理函数调用响应
+         if tool_call_result_blocks:
+@@ -1323,16 +1398,21 @@
              )
              if param_subset.tools and tool_names:
                  contexts = self._build_tool_requery_context(tool_names)
@@ -336,7 +444,7 @@ diff --git a/official/astrbot/core/agent/runners/tool_loop_agent_runner.py b/exp
                  if requery_resp:
                      llm_resp = requery_resp
                      self._sanitize_malformed_tool_calls(llm_resp)
-@@ -1351,16 +1404,21 @@
+@@ -1351,16 +1431,21 @@
                          tool_names,
                          extra_instruction=self.SKILLS_LIKE_REQUERY_REPAIR_INSTRUCTION,
                      )
@@ -368,6 +476,17 @@ diff --git a/official/astrbot/core/agent/runners/tool_loop_agent_runner.py b/exp
                      if repair_resp:
                          llm_resp = repair_resp
                          self._sanitize_malformed_tool_calls(llm_resp)
+@@ -1470,7 +1555,8 @@
+                 except StopAsyncIteration:
+                     return
+             finally:
++                if not next_result_task.done():
++                    next_result_task.cancel()
+                 if not abort_task.done():
+                     abort_task.cancel()
+-                    with suppress(asyncio.CancelledError):
+-                        await abort_task
++                await asyncio.gather(next_result_task, abort_task, return_exceptions=True)
 diff --git a/official/astrbot/core/config/default.py b/expected/astrbot/core/config/default.py
 index 6156601..d101d8d 100644
 --- a/official/astrbot/core/config/default.py
@@ -1642,7 +1761,7 @@ diff --git a/official/astrbot/core/wechat_reply_trace.py b/expected/astrbot/core
 new file mode 100644
 --- /dev/null
 +++ b/expected/astrbot/core/wechat_reply_trace.py
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,217 @@
 +"""Privacy-safe reply events; copied verbatim into the pinned engine patch.
 +
 +Only random correlation IDs, fixed stage names and measured times leave the
@@ -1651,7 +1770,7 @@ new file mode 100644
 +"""
 +from __future__ import annotations
 +
-+from contextlib import contextmanager
++from contextlib import asynccontextmanager, contextmanager
 +from contextvars import ContextVar
 +from datetime import datetime, timezone
 +import logging
@@ -1661,8 +1780,12 @@ new file mode 100644
 +
 +_EXTRA = "_wechatrebot_reply_trace"
 +_CURRENT = ContextVar("wechatrebot_reply_trace_event", default=None)
-+_LOGGER = logging.getLogger("wechatrebot.reply_trace")
-+_STAGES = frozenset({"received", "decision", "model", "send", "pipeline"})
++_PROGRESS = ContextVar("wechatrebot_search_progress", default=False)
++# The adapter removes the root handlers at startup. The core logger owns a
++# dedicated handler and preserves this module's source name in the log.
++_LOGGER = logging.getLogger("astrbot" if __name__.startswith("astrbot.") else "wechatrebot.reply_trace")
++_STAGES = frozenset({"received", "policy", "debounce", "decision", "session", "prepare",
++                     "memory", "model", "search", "progress", "send", "pipeline"})
 +_STATUSES = frozenset({"pending", "success", "failed", "cancelled", "skipped"})
 +_MAX_EVENTS = 512
 +
@@ -1705,6 +1828,8 @@ new file mode 100644
 +    }
 +    if duration is not None or started is not None:
 +        payload["duration_ms"] = round(max(0.0, duration if duration is not None else now - started) * 1000, 3)
++    if stage == "received" and state.get("mentioned"):
++        payload["mentioned"] = True
 +    if cleanup_status in {"failed", "cancelled"}:
 +        payload["cleanup_status"] = cleanup_status
 +    try:
@@ -1718,6 +1843,15 @@ new file mode 100644
 +def trace_received(event):
 +    state = _state(event)
 +    if state is not None and state["sequence"] == 0:
++        if state["kind"] == "group":
++            try:
++                bot = str(event.get_self_id() or "")
++                state["mentioned"] = bool(bot) and any(
++                    type(item).__name__ == "At" and str(item.qq) == bot
++                    for item in event.get_messages() or ()
++                )
++            except (AttributeError, TypeError, ValueError):
++                pass
 +        _emit(state, "received", "point", "success")
 +
 +
@@ -1801,10 +1935,33 @@ new file mode 100644
 +
 +
 +@contextmanager
++def trace_search_progress():
++    """Distinguish the notice's send action from delivery of the answer."""
++    token = _PROGRESS.set(True)
++    try:
++        yield
++    finally:
++        _PROGRESS.reset(token)
++
++
++@asynccontextmanager
++async def trace_session_lock(event, lock):
++    """Time acquisition alone while retaining the lock's normal exit path."""
++    from contextlib import AsyncExitStack
++
++    async with AsyncExitStack() as stack:
++        with trace_stage(event, "session"):
++            await stack.enter_async_context(lock)
++        yield
++
++
++@contextmanager
 +def trace_stage(event, stage):
 +    """Measure one real operation, including failures and task cancellation."""
 +    if stage not in _STAGES:
 +        raise ValueError("unsupported reply trace stage")
++    if stage == "send" and _PROGRESS.get():
++        stage = "progress"
 +    state = _state(event)
 +    started = time.monotonic()
 +    operation = state["sequence"] + 1 if state is not None else 0
@@ -1899,3 +2056,149 @@ diff --git a/official/astrbot/core/db/vec_db/faiss_impl/embedding_storage.py b/e
 +                self._faiss.write_index(self.index, self._faiss.PyCallbackIOWriter(stream.write))
 +        else:
 +            self._faiss.write_index(self.index, self.path)
+diff --git a/official/astrbot/core/wechat_search_batch.py b/expected/astrbot/core/wechat_search_batch.py
+new file mode 100644
+--- /dev/null
++++ b/expected/astrbot/core/wechat_search_batch.py
+@@ -0,0 +1,107 @@
++"""Bounded, turn-local scheduling for the engine's read-only web tools."""
++
++from __future__ import annotations
++
++import asyncio
++import json
++
++_MAX_PARALLEL = 3
++_NOTICE_AFTER = 2.0
++_NOTICE_KEY = "_wechatrebot_search_notice"
++
++
++def is_builtin_search(tool, names):
++    # Tool names alone are not a safe way to identify a plugin's side effects.
++    from astrbot.core.tools.registry import get_builtin_tool_class
++
++    return (
++        type(tool).__module__ == "astrbot.core.tools.web_search_tools"
++        and tool.name in names
++        and type(tool) is get_builtin_tool_class(tool.name)
++        and tool.active
++        and not tool.handler
++        and not tool.handler_module_path
++        and not tool.is_background_task
++    )
++
++
++async def _notice(runner, event):
++    from astrbot.core.message.message_event_result import MessageChain
++    from astrbot.core.wechat_reply_trace import trace_search_progress
++
++    # AngelHeart promotes ambient replies to "awake" before invoking the LLM.
++    # Its original queue kind preserves whether someone actually summoned us.
++    if (not event.get_group_id() or not event.is_at_or_wake_command
++            or event.get_extra("angelheart_debounce_kind") == "secretary"
++            or event.is_stopped() or event.get_extra(_NOTICE_KEY)
++            or getattr(event, "_has_send_oper", False) or runner._is_stop_requested()):
++        return
++    event.set_extra(_NOTICE_KEY, True)
++    # Use the same authorized send path as the final answer. Never include a
++    # query, URL or result. Failure of this optional notice must not retry it.
++    with trace_search_progress():
++        await event.send(MessageChain(type="tool_call").message("正在联网查询，请稍等一下。"))
++
++
++async def run_searches(runner, calls):
++    """Receive validated (tool, arguments) pairs, return results in call order.
++
++    Only executor reads are concurrent. Hooks and conversation writes are
++    performed by the runner in model order. No cache survives this batch.
++    """
++    from astrbot.core.wechat_reply_trace import trace_stage
++
++    event = runner.run_context.context.event
++    slots = asyncio.Semaphore(_MAX_PARALLEL)
++
++    async def fetch(tool, args):
++        async with slots:
++            with trace_stage(event, "search") as outcome:
++                executor = runner.tool_executor.execute(
++                    tool=tool, run_context=runner.run_context, **args,
++                )
++                results = [item async for item in runner._iter_tool_executor_results(executor)]
++                if not results or any(
++                    getattr(item, "isError", False) or not getattr(item, "content", None)
++                    or any(str(getattr(part, "text", "")).lower().startswith("error:")
++                           for part in item.content)
++                    for item in results
++                ):
++                    outcome["status"] = "failed"
++                return results
++
++    groups = {}
++    indices = []
++    for tool, args in calls:
++        try:
++            key = (tool.name, json.dumps(args, sort_keys=True, ensure_ascii=False, allow_nan=False))
++        except (TypeError, ValueError, RecursionError):
++            key = object()
++        indices.append(groups.setdefault(key, (len(groups), tool, args))[0])
++
++    # Never leave a network request or delayed notice running after the turn.
++    tasks = [asyncio.create_task(fetch(tool, args)) for _, tool, args in groups.values()]
++    try:
++        if tasks and not event.get_extra(_NOTICE_KEY):
++            _, pending = await asyncio.wait(tasks, timeout=_NOTICE_AFTER)
++            if pending:
++                try:
++                    async with asyncio.timeout(1.5):
++                        await _notice(runner, event)
++                except Exception:
++                    pass
++        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
++        return [outcomes[index] for index in indices]
++    finally:
++        for task in tasks:
++            if not task.done():
++                task.cancel()
++        await asyncio.gather(*tasks, return_exceptions=True)
++
++
++async def replay_search(outcome):
++    """Keep the normal per-call result, error and interruption handling."""
++    if isinstance(outcome, BaseException):
++        raise outcome
++    for result in outcome:
++        yield result
+diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
+--- a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
++++ b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
+@@ -213,7 +213,9 @@
+             if await call_event_hook(event, EventType.OnWaitingLLMRequestEvent):
+                 return
+ 
+-            async with session_lock_manager.acquire_lock(event.unified_msg_origin):
++            from astrbot.core.wechat_reply_trace import trace_session_lock, trace_stage
++
++            async with trace_session_lock(event, session_lock_manager.acquire_lock(event.unified_msg_origin)):
+                 logger.debug("acquired session lock for llm request")
+                 agent_runner: AgentRunner | None = None
+                 runner_registered = False
+@@ -224,12 +226,13 @@
+                         streaming_response=streaming_response,
+                     )
+ 
+-                    build_result: MainAgentBuildResult | None = await build_main_agent(
+-                        event=event,
+-                        plugin_context=self.ctx.plugin_manager.context,
+-                        config=build_cfg,
+-                        apply_reset=False,
+-                    )
++                    with trace_stage(event, "prepare"):
++                        build_result: MainAgentBuildResult | None = await build_main_agent(
++                            event=event,
++                            plugin_context=self.ctx.plugin_manager.context,
++                            config=build_cfg,
++                            apply_reset=False,
++                        )
+ 
+                     if build_result is None:
+                         if llm_error_message := event.get_extra(
