@@ -142,3 +142,26 @@ def test_pre_member_database_keeps_cursor_and_panel_ownership(tmp_path):
     db.change("12", "friend", "delete")
     assert db.join_existing("12", "friend", "someone", "新朋友", "chat") is None
     assert Feed(tmp_path).rows(include_requesters=True) == [legacy]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("b站订阅 123", ("add","123","video")),
+    ("B站订阅123", ("add","123","video")),
+    ("请帮我订阅B站UP主123的动态", ("add","123","all")),
+    ("请在本群订阅 B 站 UP 主 123 的视频与专栏", ("add","123","article")),
+    ("我想订阅 UP 主 123", ("add","123","video")),
+    ("帮我看看本群订阅了哪些B站UP主", ("list","","")),
+    ("取消订阅 UP主123", ("remove","123","video")),
+    ("订阅B站 https://space.bilibili.com/123?from=app", ("add","123","video")),
+])
+def test_bili_subscription_natural_language(text, expected):
+    from runtime.jiang_shared.subscription_intent import bili_request, Request
+    assert bili_request(text) == Request(*expected)
+
+
+def test_specific_twitter_requests_only():
+    from runtime.jiang_shared.subscription_intent import twitter_request, Request
+    for text in ("关注Xcode", "订阅Xbox", "如何订阅推特", "不要订阅推特 @hello", "订阅推特 @news 到其他群"):
+        assert twitter_request(text) is None
+    assert twitter_request("请帮我订阅推特账号OpenAI的推文") == Request("add", "OpenAI")
+    assert twitter_request("我想关注 X 账号 @News") == Request("add", "News")
