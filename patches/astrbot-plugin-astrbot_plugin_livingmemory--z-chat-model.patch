@@ -167,19 +167,22 @@ index a5268da..b062374 100644
                      "atom_enabled": memory_engine_config["atom_enabled"],
                      "include_source_time_tags": self.config_manager.get(
 diff --git a/core/processors/memory_processor.py b/core/processors/memory_processor.py
-index d73afda..b4cefd7 100644
+index d73afda..1f19489 100644
 --- a/core/processors/memory_processor.py
 +++ b/core/processors/memory_processor.py
-@@ -34,7 +34,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+@@ -34,9 +34,8 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
  
          Args:
              context: AstrBot上下文,用于获取人格管理器
 -            llm_provider: LLM Provider 实例或 Provider ID 字符串。
+-                          传入实例时直接使用（测试用）；传入字符串时动态解析。
+-                          留空则使用AstrBot默认Provider。
 +            llm_provider: 无引擎上下文时使用的离线提供商实例。
-                           传入实例时直接使用（测试用）；传入字符串时动态解析。
-                           留空则使用AstrBot默认Provider。
++                          有上下文时始终跟随当前会话的聊天模型。
              config: 记忆处理器配置。
-@@ -46,44 +46,11 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+         """
+         self.context = context
+@@ -46,44 +45,11 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
          # 加载提示词模板
          self._load_prompts()
  
@@ -229,7 +232,7 @@ index d73afda..b4cefd7 100644
  
      def _load_prompts(self) -> None:
          """从 PromptManager 加载提示词模板（支持用户自定义覆盖）"""
-@@ -278,7 +245,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+@@ -278,7 +244,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
          )
  
      async def _call_llm_with_retry(
@@ -238,7 +241,7 @@ index d73afda..b4cefd7 100644
      ) -> str:
          """
          带指数退避的 LLM 调用
-@@ -294,7 +261,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+@@ -294,7 +260,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
          last_error = None
          for attempt in range(max_retries):
              try:
@@ -247,7 +250,7 @@ index d73afda..b4cefd7 100644
                  if not provider:
                      raise RuntimeError("LLM Provider 不可用")
                  response = await provider.text_chat(
-@@ -364,6 +331,8 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+@@ -364,6 +330,8 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
          messages: list[Message],
          is_group_chat: bool = False,
          persona_id: str | None = None,
@@ -256,7 +259,7 @@ index d73afda..b4cefd7 100644
      ) -> tuple[str, dict[str, Any], float]:
          """
          处理对话历史,生成结构化记忆
-@@ -413,6 +382,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
+@@ -413,6 +381,7 @@ class MemoryProcessor(MemoryProcessorParseMixin, MemoryProcessorBuildMixin):
              llm_response_text = await self._call_llm_with_retry(
                  prompt=prompt,
                  system_prompt=system_prompt,
@@ -264,3 +267,19 @@ index d73afda..b4cefd7 100644
              )
  
              logger.info(
+diff --git a/pages/dashboard/graph-ui.js b/pages/dashboard/graph-ui.js
+index e6176c9..c35fd4b 100644
+--- a/pages/dashboard/graph-ui.js
++++ b/pages/dashboard/graph-ui.js
+@@ -156,6 +156,11 @@
+ 
+   /* Expose for app.js lazy-load */
+   window.ensureGraphScene = function() {
++    /* Bridge 可能在 DOMContentLoaded 前就绪。先让 init 绑定画布，再取首屏数据。 */
++    if (!dom.canvas) {
++      document.addEventListener("DOMContentLoaded", window.ensureGraphScene, { once: true });
++      return;
++    }
+     /* 页面默认加载受限概览（最近记忆子图，节点/边受后端上限约束），
+        避免一次性绘制全量节点与关系造成视觉毛团（#248）。 */
+     if (!state.hasLoadedOverview && !state.isLoading) fetchOverview(false);

@@ -459,9 +459,9 @@ def _nested_defaults(target: dict[str, object], defaults: dict[str, object]) -> 
 def _sync_living_memory_config(install_root: Path) -> None:
     """Keep the embedding selection independent of the live conversation model."""
     plugin_dir = active_version_root(install_root) / "app/astrbot/data/plugins/astrbot_plugin_livingmemory"
-    path = install_root / "app/astrbot/data/config/astrbot_plugin_livingmemory_config.json"
-    if not plugin_dir.is_dir() and not path.is_file():
+    if not plugin_dir.is_dir():
         return
+    path = install_root / "app/astrbot/data/config/astrbot_plugin_livingmemory_config.json"
     payload = _load_object(path)
     _nested_defaults(
         payload,
