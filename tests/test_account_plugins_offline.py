@@ -151,3 +151,25 @@ def test_paginated_poll_requires_complete_range_even_with_pinned_item(plugins, m
     fetch.side_effect = [{"items":[item(23)], "has_more":True, "offset":"same"}]*2
     with pytest.raises(ValueError):
         asyncio.run(p.bili.read_feed("12345", p.who, since=10))
+
+
+def test_deleting_compact_library_keeps_other_indexes_and_account_catalog(plugins):
+    p = plugins
+    p.ctx.get_all_embedding_providers = lambda: []
+    kb = p.kb.LocalKnowledge(p.ctx)
+    catalog = p.kb.Library(p.who.data(p.kb.MODULE))
+    paths = []
+    keys = []
+    for name in ("一", "二"):
+        key = catalog.create(name, "embedding", "sig")["id"]
+        keys.append(key)
+        gen = "7"*32
+        folder = catalog.folder(key, gen, new=True)
+        folder.mkdir()
+        paths.append(folder)
+        (folder / "index.json").write_text("{}", encoding="utf8")
+        catalog.publish(key, "", gen, [], "embedding", "sig")
+    asyncio.run(kb.manage(p.who, {"action": "delete", "library": keys[0]}))
+    assert not paths[0].exists()
+    assert (paths[1] / "index.json").is_file()
+    assert [row["id"] for row in catalog.all()] == [keys[1]]

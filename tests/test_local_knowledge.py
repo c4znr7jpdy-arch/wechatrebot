@@ -142,3 +142,64 @@ def test_removed_core_template_no_longer_selects_private_library(tmp_path, monke
     path.write_text("broken")
     with pytest.raises(ValueError):
         account_mode("account", origin)
+
+
+@pytest.mark.parametrize("bad", ["..", "z"*32, "a"*31, "x/../../etc", "a"*32 + "/.."])
+def test_index_rejects_invalid_path_identifiers(tmp_path, bad):
+    catalog = Library(tmp_path)
+    for key, generation in [(bad, "a"*32), ("a"*32, bad)]:
+        with pytest.raises(ValueError):
+            catalog.folder(key, generation, new=True)
+
+
+def test_index_paths_are_compact_unique_and_keep_existing_layout(tmp_path):
+    catalog = Library(tmp_path / "微信 账号")
+    key, gen = "a"*32, "1"*32
+    old = catalog.root / "libraries" / key / gen
+    old.mkdir(parents=True)
+    assert catalog.folder(key, gen) == old
+    current = catalog.folder(key, "2"*32, new=True)
+    assert current.parent == catalog.root
+    assert len(current.name) <= 36
+    assert current != catalog.folder("b"*32, "2"*32, new=True)
+    assert current != catalog.folder(key, "3"*32, new=True)
+    current.mkdir()
+    assert Library(catalog.root).folder(key, "2"*32) == current
+    assert catalog.folder(key, gen) == old
+
+
+def test_rebuild_does_not_discard_existing_generation_on_failure(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+    from runtime.jiang_knowledge_base import native
+
+    catalog = Library(tmp_path)
+    model = SimpleNamespace(provider_config={"id": "fixture"}, get_dim=lambda: 2)
+    context = SimpleNamespace(get_all_embedding_providers=lambda: [model])
+    sig = native.signature(context, "fixture")
+    key = catalog.create("资料", "fixture", sig)["id"]
+    gen = "1"*32
+    old = catalog.root / "libraries" / key / gen
+    old.mkdir(parents=True)
+    (old / "marker").write_text("intact", encoding="utf8")
+    docs = [{"id":"doc", "name":"FAQ", "chunks":["原有资料"]}]
+    catalog.publish(key, "", gen, docs, "fixture", sig)
+    row = catalog.get(key)
+
+    async def refuse():
+        raise PermissionError("login expired")
+
+    async def allow():
+        pass
+
+    with pytest.raises(PermissionError):
+        asyncio.run(native.build(context, catalog, row, [], "fixture", lambda _: None, refuse))
+    assert catalog.get(key) == row and catalog.documents(key) == docs
+    assert (old / "marker").read_text("utf8") == "intact"
+    assert not list(catalog.root.glob("i-*"))
+    asyncio.run(native.build(context, catalog, row, [], "fixture", lambda _: None, allow))
+    latest = catalog.get(key)
+    assert latest["id"] == key and latest["generation"] != gen
+    assert len(latest["generation"]) == 32
+    assert catalog.folder(key, latest["generation"]).is_dir()
+    assert not old.exists()
