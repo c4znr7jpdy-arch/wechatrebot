@@ -1097,3 +1097,33 @@ def test_publisher_smoke_cache_seed_and_title_dedup(tmp_path: Path, monkeypatch)
         target="commit",
     )
     assert created_titles == ["1.0.34 极速分层 A/B 更新架构过渡版"]
+
+
+def test_smoke_runs_verified_interpreter_in_final_layout(tmp_path: Path):
+    module = _module()
+    stage = tmp_path / "updates/.ab-rt-abc/deployment-123"
+    exe = stage / "runtime/python/python.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"fixture")
+    installed = module._smoke_interpreter(tmp_path, stage)
+    assert installed == tmp_path / "runtime/python/python.exe"
+    assert installed.read_bytes() == b"fixture"
+    assert module._smoke_interpreter(tmp_path, None) == installed
+    assert not exe.exists()
+
+
+def test_smoke_rejects_unrelated_source_or_existing_runtime(tmp_path: Path):
+    module = _module()
+    root = tmp_path / "smoke"
+    stage = root / "updates/.ab-rt-abc/deployment-123"
+    outside = tmp_path / "updates/.ab-rt-abc/deployment-456"
+    for item in (stage, outside):
+        (item / "runtime").mkdir(parents=True)
+    with pytest.raises(ValueError):
+        module._smoke_interpreter(root, outside)
+    (root / "runtime").mkdir()
+    with pytest.raises(ValueError):
+        module._smoke_interpreter(root, stage)
+    assert all((item / "runtime").is_dir() for item in (stage, outside))
+    with pytest.raises(ValueError):
+        module._smoke_interpreter(root, None)
