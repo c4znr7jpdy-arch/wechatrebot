@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from runtime.jiang_shared import account, bili as shared_bili, service
+from runtime.jiang_shared import account, bili as shared_bili, service, subscription_intent
 
 
 @pytest.fixture
@@ -33,6 +33,7 @@ def plugins(tmp_path, monkeypatch):
                               error_response=lambda message, **kw: {"error": message, **kw}),
         "astrbot.core.jiang.account": account, "astrbot.core.jiang.service": service,
         "astrbot.core.jiang.bili": shared_bili,
+        "astrbot.core.jiang.subscription_intent": subscription_intent,
         "astrbot.core.jiang.web": NS(register=lambda *args: None),
         "astrbot.core.utils.astrbot_path": NS(get_astrbot_plugin_data_path=lambda: str(tmp_path)),
         "astrbot.core.platform.wechat_group_policy": NS(plugin_allowed=AsyncMock(return_value=True),
@@ -53,6 +54,7 @@ def plugins(tmp_path, monkeypatch):
                   get_group_id=lambda: group, get_sender_id=lambda: sender, get_self_id=lambda: "owner",
                   unified_msg_origin=who.origin(group or sender), stop_event=Mock(), send=AsyncMock(),
                   plain_result=lambda text: text, is_at_or_wake_command=True)
+    monkeypatch.delitem(sys.modules, "runtime.jiang_bili.chat", raising=False)
     names = ["runtime.jiang_" + m + ".main" for m in ("bili", "instant_memo", "knowledge_base")]
     for name in names:
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -61,6 +63,7 @@ def plugins(tmp_path, monkeypatch):
         yield NS(bili=modules[0], memo=modules[1], kb=modules[2], who=who, event=event,
                  ctx=ctx, login=login, bot=bot)
     finally:
+        sys.modules.pop("runtime.jiang_bili.chat", None)
         for name in names:
             sys.modules.pop(name, None)
 
@@ -173,3 +176,108 @@ def test_deleting_compact_library_keeps_other_indexes_and_account_catalog(plugin
     assert not paths[0].exists()
     assert (paths[1] / "index.json").is_file()
     assert [row["id"] for row in catalog.all()] == [keys[1]]
+
+
+def test_bili_member_isolation_chat_and_tool(plugins, monkeypatch):
+    p = plugins
+    plugin = p.bili.BiliSubscriptions(p.ctx)
+    db = p.bili.Feed(p.who.data(p.bili.MODULE))
+    first, second = "room@chatroom", "another@chatroom"
+    p.bot.get_group_list.return_value = [{"group_id": g} for g in (first, second)]
+    feed = AsyncMock(return_value=("星空", "", [{"id": "80"}]))
+    monkeypatch.setattr(p.bili, "read_feed", feed)
+
+    async def verify():
+        event = p.event(text="b站订阅 123 全部动态")
+        event.get_sender_name = lambda: "小林"
+        await plugin.on_bili_subscription(event)
+        event.stop_event.assert_called_once()
+        assert "全部动态" in event.send.await_args.args[0]
+        assert "已订阅过" in await plugin.bili_subscription(p.event(text="B站订阅123"))
+        assert "已订阅" in await plugin.bili_subscription(p.event("bob", "请帮我订阅 B 站 UP 主 123"))
+        assert feed.await_count == 1
+        assert "已订阅" in await plugin.bili_subscription(p.event("bob", "B站订阅123", second))
+        assert "已订阅" in await plugin.bili_subscription(p.event("alice", "B站订阅123", ""))
+        assert "已订阅" in await plugin.bili_subscription(p.event("bob", "B站订阅456", second))
+        rows = (await plugin.manage(p.who, {"action":"overview"}))["rows"]
+        assert len(rows) == 4 and not db.pending()
+        primary = next(r for r in rows if r["target"] == first)
+        assert primary["scope"] == "all"
+        assert {(r["sender"], r["display"], r["source"]) for r in primary["requesters"]} == {
+            ("alice", "小林", "chat"), ("bob", "bob", "ai")}
+        result = await plugin.bili_subscription(p.event("eve", "B站订阅列表"))
+        assert "123" in result and not any(s in result for s in ("456", "bob", "小林", second))
+        assert "还没有" in await plugin.bili_subscription(p.event("eve", "B站我的订阅"))
+        assert "没有订阅" in await plugin.bili_subscription(p.event("eve", "B站退订123"))
+        db.ingest("123", [{"id":"81", "kind":"video", "title":"一条视频", "url":"url"}])
+        assert sorted(job["target"] for job in db.pending()) == sorted([first, second, "alice"])
+        assert "其他订阅" in await plugin.bili_subscription(p.event(text="帮我取消订阅B站123"))
+        assert len(db.pending()) == 3
+        assert "已退订" in await plugin.bili_subscription(p.event("bob", "B站退订123"))
+        assert {job["target"] for job in db.pending()} == {second, "alice"}
+        assert not db.chat_rows(first, "alice")
+        db.change("123", second, "pause")
+        assert [r["target"] for r in db.pending()] == ["alice"]
+        assert "已暂停" in await plugin.bili_subscription(p.event("alice", "B站订阅123", second))
+        assert [r["target"] for r in db.pending()] == ["alice"]
+    asyncio.run(verify())
+
+
+def test_bili_ambiguity_permissions_and_stale_login(plugins, monkeypatch):
+    p = plugins
+    plugin = p.bili.BiliSubscriptions(p.ctx)
+    chat = sys.modules["runtime.jiang_bili.chat"]
+    db = p.bili.Feed(p.who.data(p.bili.MODULE))
+    search = AsyncMock(return_value={"71":"同名", "72":"同名"})
+    monkeypatch.setattr(chat, "find_users", search)
+    feed = AsyncMock(return_value=("同名", "", []))
+    monkeypatch.setattr(p.bili, "read_feed", feed)
+    async def verify():
+        for text in ("如何订阅B站123", "不要订阅B站123", "帮我订阅B站123到另一个群",
+                     "帮我订阅上面那个人", "B站订阅123吗", "B站订阅123\nB站退订456"):
+            event = p.event(text=text)
+            await plugin.on_bili_subscription(event)
+            event.send.assert_not_awaited()
+            assert "未修改" in await plugin.bili_subscription(event)
+        response = await plugin.bili_subscription(p.event(text="B站订阅同名"))
+        assert "71" in response and "72" in response
+        feed.assert_not_awaited()
+        chat.plugin_allowed.return_value = False
+        assert "登录" in await plugin.bili_subscription(p.event(text="B站订阅123"))
+        feed.assert_not_awaited()
+        chat.plugin_allowed.return_value = True
+        foreign = p.event(text="B站订阅123")
+        foreign.unified_msg_origin = p.who.origin("victim@chatroom")
+        assert "登录" in await plugin.bili_subscription(foreign)
+        feed.assert_not_awaited()
+        async def switch(*args, **kwargs):
+            p.login.update(account_session="session-new")
+            return "同名", "", []
+        feed.side_effect = switch
+        assert "登录" in await plugin.bili_subscription(p.event(text="B站订阅 https://space.bilibili.com/123?from=app"))
+        feed.assert_awaited_once()
+        assert not db.rows()
+    asyncio.run(verify())
+
+
+def test_bili_name_command_and_permission_during_fetch(plugins, monkeypatch):
+    p = plugins
+    plugin = p.bili.BiliSubscriptions(p.ctx)
+    chat = sys.modules["runtime.jiang_bili.chat"]
+    db = p.bili.Feed(p.who.data(p.bili.MODULE))
+    monkeypatch.setattr(chat, "find_users", AsyncMock(return_value={"71": "旅行日记", "72":"旅行日记选集"}))
+    feed = AsyncMock(return_value=("旅行日记", "", [{"id":"80"}]))
+    monkeypatch.setattr(p.bili, "read_feed", feed)
+    async def verify():
+        resp = await plugin.bili_subscription(p.event(text="b站订阅 旅行日记"))
+        assert "已订阅" in resp and "71" in resp
+        feed.assert_awaited_once_with("71", p.who, profile=True)
+        assert "已退订" in await plugin.bili_subscription(p.event(text="B站退订旅行日记"))
+        assert not db.rows()
+        async def revoke(*args, **kwargs):
+            chat.plugin_allowed.return_value = False
+            return "旅行日记", "", []
+        feed.side_effect = revoke
+        resp = await plugin.bili_subscription(p.event(text="请帮我订阅B站UP主71"))
+        assert "允许" in resp and not db.rows()
+    asyncio.run(verify())
