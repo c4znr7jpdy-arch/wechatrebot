@@ -163,7 +163,9 @@ def test_plugin_impersonating_builtin_search_is_never_parallelised(agent):
     assert records(agent.log) == []
 
 
-@pytest.mark.parametrize("condition", ["private", "other_platform", "ambient", "already_sent", "stopped"])
+@pytest.mark.parametrize("condition", [
+    "private", "other_platform", "ambient", "ambient_promoted", "already_sent", "stopped",
+])
 def test_never_push_unrequested_progress(agent, monkeypatch, condition):
     monkeypatch.setattr(search, "_NOTICE_AFTER", 0)
     if condition == "private":
@@ -172,6 +174,9 @@ def test_never_push_unrequested_progress(agent, monkeypatch, condition):
         agent.item.get_platform_id = lambda: "other"
     elif condition == "ambient":
         agent.item.is_at_or_wake_command = False
+    elif condition == "ambient_promoted":
+        agent.item.set_extra("angelheart_debounce_kind", "secretary")
+        agent.item.is_at_or_wake_command = True
     elif condition == "stopped":
         agent.item.is_stopped = lambda: True
     else:
@@ -198,6 +203,29 @@ def test_slow_notice_once_per_event_failure_does_not_suppress_answer(agent, monk
     if not failed:
         assert [r["stage"] for r in records(agent.log) if r["phase"] == "end"] == [
             "progress", "search", "search"]
+
+
+def test_stalled_progress_notice_has_a_deadline_and_is_not_retried(agent, monkeypatch):
+    monkeypatch.setattr(search, "_NOTICE_AFTER", 0)
+    agent.item.set_extra("angelheart_debounce_kind", "assistant")
+    cancelled = []
+
+    async def blocked_send(_):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    agent.item.send.side_effect = blocked_send
+
+    async def run():
+        for _ in range(2):
+            outputs = await asyncio.wait_for(agent.run(["slow"]), 4)
+            assert outputs[-1].blocks[0].content == "slow"
+
+    asyncio.run(run())
+    agent.item.send.assert_awaited_once()
+    assert cancelled == [True]
 
 
 def test_failed_search_still_returns_its_sibling(agent):
