@@ -341,7 +341,7 @@ class TwitterPlugin(Star):
             self.website_list.extend(WEBSITE_LIST)
 
         self.twitter_api = TwitterAPI(
-            proxy=self.proxy,
+            proxy=None if self.data_provider == DATA_PROVIDER_MANAGED else self.proxy,
             nitter_url="",
             image_quality=self.image_quality,
             provider=self.data_provider,
@@ -383,7 +383,7 @@ class TwitterPlugin(Star):
                 ),
                 translate_custom_prompt=self.translate_custom_prompt,
                 pre_download_media=self.pre_download_media,
-                proxy=self.proxy,
+                proxy=None if self.data_provider == DATA_PROVIDER_MANAGED else self.proxy,
             ),
             avatar_cache=AvatarCacheService(
                 self.twitter_api,
@@ -692,6 +692,70 @@ class TwitterPlugin(Star):
                 if self.data_provider == DATA_PROVIDER_FXTWITTER:
                     self._provider_ready = bool(self.twitter_api.is_ready)
             await self._wait_for_next_poll()
+
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=2_210_000)
+    async def on_twitter_subscription(self, event: AstrMessageEvent):
+        """Handle clear natural requests without competing with registered slash commands."""
+        if not self.account_store or event.get_platform_name() != "aiocqhttp":
+            return
+        from astrbot.core.jiang.subscription_intent import message, twitter_request
+        text = message(event)
+        if re.match(r"^推特(?:关注|取关|列表)(?:\s|$)", text):
+            return
+        task = twitter_request(text)
+        if task:
+            event.stop_event()
+            event.is_at_or_wake_command = True
+            await event.send(event.plain_result(await self._subscription_request(event, task)))
+
+    @filter.llm_tool(name="twitter_subscription")
+    async def twitter_subscription(self, event: AstrMessageEvent) -> str:
+        """按本轮用户原话订阅、取关推特（X）账号或查看本会话订阅。无需传参，不从历史消息补全账号或目标。"""
+        from astrbot.core.jiang.subscription_intent import message, twitter_request
+        task = twitter_request(message(event))
+        if not task:
+            return "未识别到明确的本会话操作，未修改订阅。可说「帮我订阅推特 @OpenAI」或「查看推特订阅列表」。"
+        return await self._subscription_request(event, task)
+
+    async def _subscription_request(self, event, task):
+        from astrbot.core.platform.wechat_group_policy import plugin_allowed
+        from .account_store import MODULE
+        try:
+            if (not self.account_store or event.get_platform_name() != "aiocqhttp"
+                    or not await plugin_allowed(self.context, event, MODULE)):
+                raise PermissionError
+            who = await self.account_store.bind(event)
+            target = str(event.get_group_id() or event.get_sender_id())
+            umo = who.origin(target)
+            await self.account_store.api.allowed(self.context, who, target, MODULE,
+                                                 verify_contact=task.action == "add")
+            if task.action == "list":
+                snapshot = await self._get_subscriptions_snapshot()
+                names = []
+                for name, author in snapshot.items():
+                    sub = author.get("subscribers", {}).get(umo)
+                    if sub is not None:
+                        names.append(f"@{name}" + ("" if sub.get("status", True) else "（已暂停）"))
+                return "当前会话的推特订阅\n" + "\n".join(names) if names else "当前会话还没有推特订阅。"
+            if task.action == "remove":
+                result = await self._remove_subscription(umo, task.value)
+                return f"当前会话已取关 @{task.value}。" if result["ok"] else f"当前会话未订阅 @{task.value}。"
+            if not await self._ensure_provider_ready():
+                return self._provider_unavailable_message()
+            result = await self._add_subscription(umo, task.value, delivery_mode=task.option or None,
+                                                  reject_duplicate=True)
+            if result["ok"]:
+                return f"当前会话已订阅 @{result['username']}。"
+            if result.get("reason") == "duplicate":
+                return f"当前会话已经订阅 @{task.value}，原有设置不变。"
+            if result.get("reason") == "not_found":
+                return f"未找到推特账号 @{task.value}。"
+            return self._provider_unavailable_message()
+        except PermissionError:
+            return "请确认微信登录状态及本会话的推特订阅权限。"
+        except Exception as exc:
+            logger.warning(f"推特订阅操作未完成（{type(exc).__name__}）")
+            return "推特订阅操作未完成，请检查数据源并用「/推特列表」确认。"
 
     @filter.command("推特关注", alias={"twitter_follow"})
     async def follow_twitter(

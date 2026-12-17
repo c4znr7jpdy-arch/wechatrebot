@@ -31,11 +31,26 @@ export async function initNetworkSettings(bridge, onSettings) {
   if (!bridge) return;
   let pending = false, dirty = false, loaded = false;
   const controls = [...form.elements];
+  const reveal = document.getElementById("proxy-reveal");
   const lock = (value) => {
     pending = value;
     form.setAttribute("aria-busy", String(value));
+    const provider = form.elements.data_provider.value;
+    const visible = new Set([provider]);
+    if (provider !== "managed") visible.add("direct");
+    if (form.elements.delivery_mode.value === "screenshot") visible.add("screenshot");
+    if (form.elements.translate_enabled.checked) visible.add("translation");
+    form.querySelectorAll("[data-show]").forEach(field => {
+      field.hidden = !visible.has(field.dataset.show);
+    });
+    if (provider === "managed") {
+      form.elements.proxy.type = "password";
+      reveal.setAttribute("aria-pressed", "false");
+      reveal.setAttribute("aria-label", "显示代理地址");
+      reveal.textContent = "显示";
+    }
     controls.forEach((control) => {
-      control.disabled = value || (!loaded && control.id !== "network-reload");
+      control.disabled = value || (!loaded && control.id !== "network-reload") || !!control.closest("[hidden]");
     });
   };
   const showError = (message, field) => {
@@ -51,18 +66,29 @@ export async function initNetworkSettings(bridge, onSettings) {
       field.focus();
     }
   };
+  const names = { managed: "官方免代理通道", fxtwitter: "FxTwitter", nitter: "Nitter" };
+  let lastStatus;
   const render = (data) => {
+    lastStatus = data;
     if (data.error) { status.textContent = data.error; status.dataset.state = "error"; return; }
     const p = data.provider;
-    const name = p.name === "managed" ? "官方免代理通道" : p.name === "fxtwitter" ? "FxTwitter" : "Nitter";
+    const name = names[p.name] || "未知数据源";
+    const selected = form.elements.data_provider.value;
+    const switching = loaded && selected !== p.name;
+    const runtime = document.getElementById("runtime-status");
+    runtime.classList.toggle("is-ready", p.ready);
+    runtime.classList.toggle("is-error", !p.ready && !p.checking);
+    runtime.lastElementChild.textContent = `${switching ? "当前 " : ""}${name} · ${p.checking ? "检查中" : p.ready ? "已连接" : "不可用"}`;
+    if (switching) {
+      status.dataset.state = "unsaved";
+      status.textContent = `已选择${names[selected]}，点击「保存并检查」后生效。`;
+      route.textContent = `当前仍使用 ${name}，${p.route || "线路未读取"}。`;
+      return;
+    }
     status.dataset.state = p.checking ? "checking" : p.ready ? "ready" : "error";
     status.textContent = p.checking ? `正在检查 ${name}（最长 20 秒）`
       : p.ready ? `${name} 已连接` : p.error || `${name} 不可用`;
     route.textContent = `本次检查使用：${p.route || "未读取"}`;
-    const runtime = document.getElementById("runtime-status");
-    runtime.classList.toggle("is-ready", p.ready);
-    runtime.classList.toggle("is-error", !p.ready && !p.checking);
-    runtime.lastElementChild.textContent = `${name} · ${p.checking ? "检查中" : p.ready ? "已连接" : "不可用"}`;
   };
   const watch = createStatusWatcher(() => bridge.apiGet("settings/network/status"), render);
   const read = async () => {
@@ -90,7 +116,13 @@ export async function initNetworkSettings(bridge, onSettings) {
     }
   };
   form.addEventListener("input", () => { dirty = true; });
-  const reveal = document.getElementById("proxy-reveal");
+  form.addEventListener("change", event => {
+    if (["data_provider", "delivery_mode", "translate_enabled"].includes(event.target.name)) {
+      showError("");
+      lock(pending);
+      if (event.target.name === "data_provider" && lastStatus) render(lastStatus);
+    }
+  });
   reveal.addEventListener("click", () => {
     const shown = form.elements.proxy.type === "password";
     form.elements.proxy.type = shown ? "text" : "password";
@@ -102,16 +134,20 @@ export async function initNetworkSettings(bridge, onSettings) {
     event.preventDefault();
     if (pending || !loaded) return;
     const payload = Object.fromEntries(new FormData(form));
-    payload.pre_download_media = form.elements.pre_download_media.checked;
+    if (!form.elements.pre_download_media.disabled) payload.pre_download_media = form.elements.pre_download_media.checked;
     payload.translate_enabled = form.elements.translate_enabled.checked;
-    payload.translate_timeout_seconds = Number(form.elements.translate_timeout_seconds.value);
-    if (!String(payload.translate_target_lang || "").trim() ||
-        !Number.isInteger(payload.translate_timeout_seconds) ||
-        payload.translate_timeout_seconds < 5 || payload.translate_timeout_seconds > 120) {
-      showError("请填写翻译目标语言，最长等待应为 5–120 秒。");
-      return;
+    if (payload.translate_enabled) {
+      payload.translate_timeout_seconds = Number(form.elements.translate_timeout_seconds.value);
+      if (!String(payload.translate_target_lang || "").trim()) {
+        return showError("请填写翻译目标语言。", form.elements.translate_target_lang);
+      }
+      if (!Number.isInteger(payload.translate_timeout_seconds) ||
+          payload.translate_timeout_seconds < 5 || payload.translate_timeout_seconds > 120) {
+        return showError("翻译最长等待应为 5–120 秒。", form.elements.translate_timeout_seconds);
+      }
     }
     for (const key of ["fxtwitter_api_base", "nitter_url", "proxy"]) {
+      if (form.elements[key].disabled) continue;
       const value = String(payload[key] || "").trim();
       if (!value && key !== "fxtwitter_api_base") continue;
       try {
@@ -119,7 +155,8 @@ export async function initNetworkSettings(bridge, onSettings) {
         const protocols = key === "proxy" ? ["http:", "https:", "socks5:"] : ["http:", "https:"];
         if (!protocols.includes(url.protocol) || !url.hostname || url.search || url.hash || /\s/.test(value)) throw new Error();
       } catch {
-        showError(key === "proxy" ? "请填写有效的代理地址，例如 http://127.0.0.1:7892；留空为直连。" : "请填写有效的 HTTP(S) 数据源地址。", form.elements[key]);
+        showError(key === "proxy" ? "请填写有效的代理地址，例如 http://127.0.0.1:7892；留空为直连。"
+          : key === "fxtwitter_api_base" ? "请填写有效的 FxTwitter API 地址。" : "请填写有效的 Nitter 镜像地址或留空。", form.elements[key]);
         return;
       }
     }

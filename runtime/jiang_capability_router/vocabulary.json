@@ -51,6 +51,18 @@
       ]
     },
     {
+      "kind": "tool",
+      "plugin": "jiang_bili",
+      "names": ["bili_subscription"],
+      "phrases": ["B站订阅", "订阅B站UP主", "关注UP主", "B站我的订阅", "查看B站订阅列表", "退订B站", "取消订阅UP主"]
+    },
+    {
+      "kind": "tool",
+      "plugin": "astrbot_plugin_twitter",
+      "names": ["twitter_subscription"],
+      "phrases": ["订阅推特账号", "关注推特", "推特订阅列表", "取关推特", "订阅X账号", "订阅推主"]
+    },
+    {
       "kind": "declaration",
       "plugin": "jiang_bili",
       "names": [

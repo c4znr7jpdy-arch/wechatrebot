@@ -6,15 +6,15 @@ import random
 from urllib.parse import urlsplit
 
 from astrbot.api import logger
-from astrbot.api.event import MessageChain
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.star import Star
 from astrbot.core.jiang.account import CST, allowed, contacts, current, deliver, delivery_window, policy
 from astrbot.core.jiang.bili import chat, clean, credential, credential_file, parse_uid
+from astrbot.core.jiang.subscription_intent import bili_request, message
 from astrbot.core.jiang.web import register
 
+from .chat import HELP, MODULE, execute
 from .store import Feed, normalize_item
-
-MODULE = "jiang_bili"
 
 
 async def read_feed(uid, who, *, profile=False, since=None):
@@ -68,6 +68,36 @@ class BiliSubscriptions(Star):
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
 
+    @filter.event_message_type(filter.EventMessageType.ALL, priority=2_210_000)
+    async def on_bili_subscription(self, event: AstrMessageEvent):
+        """B站订阅12345、B站订阅列表、B站我的订阅、B站退订12345。"""
+        if event.get_platform_name() != "aiocqhttp":
+            return
+        task = bili_request(message(event))
+        if not task:
+            return
+        event.stop_event()
+        event.is_at_or_wake_command = True
+        result = await self._handle(event, task, "chat")
+        await event.send(event.plain_result(result))
+
+    @filter.llm_tool(name="bili_subscription")
+    async def bili_subscription(self, event: AstrMessageEvent) -> str:
+        """按用户本轮原话订阅、退订 B 站 UP 主或查询当前会话的订阅。无需传参。不得代填目标、身份或 UID。"""
+        task = bili_request(message(event))
+        if not task:
+            return "未识别到明确的本会话操作，未修改订阅。\n" + HELP
+        return await self._handle(event, task, "ai")
+
+    async def _handle(self, event, task, source):
+        try:
+            return await execute(self.context, event, task, read_feed, source=source)
+        except PermissionError:
+            return "请确认微信登录状态，并在群聊或私聊管理中允许本会话使用 B 站 UP 主订阅。"
+        except Exception as exc:
+            logger.warning(f"B 站订阅操作未完成（{type(exc).__name__}）")
+            return "未能完成 B 站订阅操作，请核对 UID、B 站登录和网络，再用「B站我的订阅」确认。"
+
     async def manage(self, who, data):
         db = Feed(who.data(MODULE))
         action = data["action"]
@@ -99,7 +129,7 @@ class BiliSubscriptions(Star):
             name, face, items = await asyncio.wait_for(read_feed(uid, who, profile=True), 18)
             if action == "test":
                 return {"name": name, "preview": [i["title"] for i in items[:3]]}
-            await current(self.context, who)
+            await allowed(self.context, who, target, MODULE, verify_contact=True)
             db.subscribe(uid, name, face, target, data["scope"], data.get("ai") is True, items)
         elif action in ("delete", "pause", "resume"):
             if action == "resume":
@@ -107,7 +137,7 @@ class BiliSubscriptions(Star):
             db.change(parse_uid(data["uid"]), data["target"], action)
         elif action != "overview":
             raise ValueError("未知操作。")
-        return {"rows": db.rows(), "history": db.history(), "options": db.options(),
+        return {"rows": db.rows(include_requesters=True), "history": db.history(), "options": db.options(),
                 "has_login": credential_file(who).exists(), "errors": self.errors.get(who.token, [])}
 
     async def poll(self):
