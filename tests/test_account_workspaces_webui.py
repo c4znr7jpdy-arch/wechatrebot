@@ -68,6 +68,12 @@ def workspace_page(browser, manager_url):
                                                 fxtwitter_api_base="https://fx.example.org",
                                                 proxy="http://127.0.0.1:7892",
                                                 nitter_url="https://mirror.example.org"), other_sessions=[target])
+                    if modes.get("old_nitter"):
+                        if body.get("data_provider") == "managed":
+                            modes["old_nitter"] = False
+                        else:
+                            result["settings"]["data_provider"] = "nitter"
+                            result["provider"] = dict(name="nitter", ready=False, route="直连", error="Nitter 不可用")
                 return route.fulfill(json={"status": "ok", "data": result})
             else:
                 data = detail(module)
@@ -298,3 +304,27 @@ def test_managed_omits_inactive_network_fields(workspace_page, tmp_path, theme, 
     assert [a for a in modes["actions"] if "data_provider" in a] == [
         dict(login_token="login-A", data_provider="managed", delivery_mode="card", translate_enabled=False)]
     assert not modes["errors"]
+
+
+def test_switching_from_failed_nitter_distinguishes_selected_and_active_provider(workspace_page):
+    page, frame, modes = workspace_page("default", "light", 960)
+    modes["old_nitter"] = True
+    choose(page, "astrbot_plugin_parser")
+    page.locator(f'[data-link-id="{IDS["astrbot_plugin_twitter"]}"]').click()
+    source = frame.locator('[name="data_provider"]')
+    status, route = frame.locator("#network-status"), frame.locator("#network-route")
+    expect(source).to_have_value("nitter")
+    expect(status).to_contain_text("Nitter 不可用")
+    source.select_option("managed")
+    expect(status).to_contain_text("已选择官方免代理通道")
+    expect(status).to_contain_text("保存并检查")
+    expect(route).to_contain_text("当前仍使用 Nitter")
+    expect(frame.locator("#runtime-status")).to_contain_text("当前 Nitter")
+    source.select_option("nitter")
+    expect(status).to_contain_text("Nitter 不可用")
+    source.select_option("managed")
+    frame.locator("#network-form").get_by_text("保存并检查").click()
+    expect(status).to_contain_text("官方免代理通道 已连接")
+    expect(route).not_to_contain_text("Nitter")
+    expect(frame.locator("#runtime-status")).not_to_contain_text("Nitter")
+    assert not modes["old_nitter"] and not modes["errors"]

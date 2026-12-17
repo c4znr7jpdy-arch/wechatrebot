@@ -297,6 +297,18 @@ def test_delivery_source_is_vendored_and_old_patches_are_removed():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+async def test_managed_check_does_not_suggest_editing_hidden_proxy_settings(plugin, failure):
+    await plugin.network_settings.save(dict(data_provider="managed"))
+    plugin.twitter_api.check_managed_available = AsyncMock(side_effect=failure("secret-proxy"))
+    assert not await plugin.network_settings.check()
+    message = plugin._provider_unavailable_message()
+    assert "官方免代理通道" in message and "重试" in message
+    assert "检查代理" not in message and "secret-proxy" not in message
+    assert not plugin.network_settings.checking
+
+
+@pytest.mark.asyncio
 async def test_switch_to_managed_keeps_saved_endpoints_and_never_uses_old_proxy(plugin):
     saved = dict(proxy="http://localhost:3128", fxtwitter_api_base="https://fx.example",
                  nitter_url="https://nitter.example", pre_download_media=True,
