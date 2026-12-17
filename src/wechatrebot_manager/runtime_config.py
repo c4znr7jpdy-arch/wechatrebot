@@ -375,14 +375,13 @@ def _sync_delivery_plugins(
 
 def _migrate_angel_timing(payload: dict[str, object]) -> bool:
     """Migrate the legacy defaults once, including on an in-place upgrade."""
-    timing = payload.setdefault("timing", {})
+    timing = payload.get("timing")
     if not isinstance(timing, dict) or timing.get("mention_timing_v2") is True:
         return False
     keys = ("assistant_debounce_time", "accelerate_debounce_time")
-    if all(type(timing.get(k)) in (float, int) and timing[k] == 1 for k in keys):
-        timing.update(dict.fromkeys(keys, 0.25))
-    for key in keys:
-        timing.setdefault(key, 0.25)
+    if not all(type(timing.get(k)) in (float, int) and timing[k] == 1 for k in keys):
+        return False
+    timing.update(dict.fromkeys(keys, 0.25))
     # Persist alongside the values so restoring 1 s later is respected.
     timing["mention_timing_v2"] = True
     return True
