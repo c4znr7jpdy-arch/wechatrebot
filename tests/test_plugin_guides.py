@@ -181,7 +181,7 @@ def test_image_generation_uses_unified_model_services_and_keeps_proxy_settings()
     assert clean_config["primary_api_key"] == ""
 
 
-def test_livingmemory_exposes_required_model_bindings():
+def test_livingmemory_only_exposes_the_independent_embedding_model():
     schema = {
         "provider_settings": {
             "type": "object",
@@ -206,5 +206,13 @@ def test_livingmemory_exposes_required_model_bindings():
 
     assert list(projected["provider_settings"]["items"]) == [
         "embedding_provider_id",
-        "llm_provider_id",
     ]
+    assert "跟随" in get_plugin_guide("astrbot_plugin_livingmemory")["setup_steps"][0]
+
+
+def test_link_parser_copy_separates_supported_links_from_bili_summaries():
+    guide = get_plugin_guide("astrbot_plugin_parser")
+    items = guide["commands"][0]["items"]
+    assert "抖音" in guide["summary"] and "B 站" in guide["summary"]
+    assert "抖音" in items[0][1] and "B 站" in items[0][1]
+    assert "B 站" in items[1][0] and "总结" in items[1][0]

@@ -112,7 +112,7 @@ def test_invalid_saved_ports_fail_before_writing_config(tmp_path: Path, invalid)
 
 
 @pytest.mark.parametrize("service_kind", ["embedding", "image", "voice"])
-def test_memory_only_seeds_chat_model_and_repairs_non_chat_binding(tmp_path: Path, service_kind: str) -> None:
+def test_memory_never_binds_a_saved_profile_and_migrates_non_chat_binding(tmp_path: Path, service_kind: str) -> None:
     data = tmp_path / "app/astrbot/data"
     (data / "plugins/astrbot_plugin_livingmemory").mkdir(parents=True)
     non_chat = OpenAIProviderProfile(
@@ -123,21 +123,21 @@ def test_memory_only_seeds_chat_model_and_repairs_non_chat_binding(tmp_path: Pat
     path = data / "config/astrbot_plugin_livingmemory_config.json"
     living = json.loads(path.read_text("utf-8"))
     assert not living.get("provider_settings", {}).get("llm_provider_id")
-    living["provider_settings"] = {"llm_provider_id": non_chat.model_id}
+    living["provider_settings"] = {"llm_provider_id": non_chat.model_id, "embedding_provider_id": "my-vector"}
     path.write_text(json.dumps(living), encoding="utf-8")
     chat = OpenAIProviderProfile(
         api_key="test-secret", api_base="https://example.com/v1", model="chat-model",
     )
     write_runtime_configs(tmp_path, provider_profile=chat)
-    assert json.loads(path.read_text("utf-8"))["provider_settings"]["llm_provider_id"] == chat.model_id
+    assert json.loads(path.read_text("utf-8"))["provider_settings"] == {"embedding_provider_id": "my-vector"}
     living["provider_settings"]["llm_provider_id"] = "customer-chat-model"
     path.write_text(json.dumps(living), encoding="utf-8")
     write_runtime_configs(tmp_path, provider_profile=chat)
-    assert json.loads(path.read_text("utf-8"))["provider_settings"]["llm_provider_id"] == "customer-chat-model"
+    assert json.loads(path.read_text("utf-8"))["provider_settings"] == {"embedding_provider_id": "my-vector"}
 
 
 @pytest.mark.parametrize("current_id", ["", None, "custom/unknown"])
-def test_memory_repairs_empty_binding_but_preserves_custom_adapter(tmp_path: Path, current_id) -> None:
+def test_memory_removes_old_binding_even_when_saving_non_default_chat(tmp_path: Path, current_id) -> None:
     data = tmp_path / "app/astrbot/data"
     (data / "plugins/astrbot_plugin_livingmemory").mkdir(parents=True)
     write_runtime_configs(tmp_path)
@@ -150,8 +150,29 @@ def test_memory_repairs_empty_binding_but_preserves_custom_adapter(tmp_path: Pat
     chat = OpenAIProviderProfile(
         api_key="test-secret", api_base="https://example.com/v1", model="chat-model",
     )
-    write_runtime_configs(tmp_path, provider_profile=chat)
-    assert json.loads(path.read_text("utf-8"))["provider_settings"]["llm_provider_id"] == (current_id or chat.model_id)
+    write_runtime_configs(tmp_path, provider_profile=chat, provider_make_default=False)
+    assert "llm_provider_id" not in json.loads(path.read_text("utf-8"))["provider_settings"]
+    assert any(p["id"] == "custom/unknown" for p in json.loads(engine_path.read_text("utf-8"))["provider"])
+
+
+def test_migrate_memory_model_without_a_new_profile_or_writable_plugin_copy(tmp_path: Path) -> None:
+    data = tmp_path / "app/astrbot/data"
+    path = data / "config/astrbot_plugin_livingmemory_config.json"
+    path.parent.mkdir(parents=True)
+    providers = {"embedding_provider_id": "keep", "other": {"v": 1}}
+    old = {"provider_settings": {**providers, "llm_provider_id": "old-chat"},
+           "graph_memory": {"enabled": False}, "reflection_engine": {"summary_trigger_rounds": 24}}
+    path.write_text(json.dumps(old), encoding="utf-8")
+    index = data / "plugin_data/astrbot_plugin_livingmemory/livingmemory.embedding-test.index"
+    index.parent.mkdir(parents=True)
+    index.write_bytes(b"existing index")
+    for _ in range(2):
+        write_runtime_configs(tmp_path)
+        result = json.loads(path.read_text("utf-8"))
+        assert result["provider_settings"] == providers
+        assert result["graph_memory"]["enabled"] is False
+        assert result["reflection_engine"]["summary_trigger_rounds"] == 24
+        assert index.read_bytes() == b"existing index"
 
 
 def test_runtime_reconfiguration_preserves_customer_provider_and_dashboard_hash(
@@ -485,7 +506,7 @@ def test_delivery_retires_legacy_plugins_and_loads_private_emotion_defaults(
     assert not retired_config.exists()
     assert not retired_data.exists()
     assert not retired_source.exists()
-    assert living["provider_settings"]["llm_provider_id"] == provider.model_id
+    assert not living.get("provider_settings", {}).get("llm_provider_id")
     assert living["recall_engine"]["auto_recall_mode"] == "smart"
     assert living["recall_engine"]["vector_search_timeout_seconds"] == 0.8
     assert living["graph_memory"]["enabled"] is True
