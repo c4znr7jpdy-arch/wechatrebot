@@ -14,7 +14,7 @@ import time
 from typing import Callable, IO, Mapping, Protocol
 
 from .json_io import write_json_atomic
-from .runtime_config import RuntimePorts, load_runtime_ports
+from .runtime_config import RuntimePorts, load_runtime_ports, sync_startup_plugins
 from .payload import PayloadError, _checked_target, sha256_file
 from .version_slots import active_version_root
 
@@ -791,6 +791,12 @@ class ProcessSupervisor:
         # immediately instead of making a first-time user wait through the full
         # plugin startup sequence before a login window can appear.
         names = tuple(spec.name for spec in specs)
+        for spec in specs:
+            if spec.name == "astrbot" and (root := spec.environment.get("WECHATREBOT_INSTALL_ROOT")):
+                try:
+                    sync_startup_plugins(root)
+                except (OSError, ValueError) as exc:
+                    raise ServiceLaunchError("无法同步已安装版本的功能清单，请检查引擎配置。") from exc
         for spec in specs:
             self._check_start_cancelled()
             if self._progress_callback is not None:
