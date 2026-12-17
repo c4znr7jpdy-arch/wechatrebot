@@ -294,3 +294,68 @@ def test_delivery_source_is_vendored_and_old_patches_are_removed():
     assert entry["source"] == "runtime/astrbot_plugin_twitter"
     assert "tests" in entry["exclude"]
     assert not list((root / "patches").glob("astrbot-plugin-astrbot_plugin_twitter*.patch"))
+
+
+@pytest.mark.asyncio
+async def test_switch_to_managed_keeps_saved_endpoints_and_never_uses_old_proxy(plugin):
+    saved = dict(proxy="http://localhost:3128", fxtwitter_api_base="https://fx.example",
+                 nitter_url="https://nitter.example", pre_download_media=True,
+                 delivery_mode="screenshot", screenshot_theme="light")
+    await plugin.network_settings.save({**saved, "data_provider":"fxtwitter"})
+    await plugin.network_settings.save({**saved, "data_provider":"nitter"})
+    await plugin.network_settings.save(dict(data_provider="managed", delivery_mode="text",
+                                            proxy="invalid", nitter_url="", fxtwitter_api_base=""))
+    assert plugin.twitter_api.proxy is None
+    assert plugin.message_service.settings.proxy is None
+    basic = plugin.config.saved["basic"]
+    assert basic["twitter_data_provider"] == "managed"
+    assert basic["twitter_proxy"] == saved["proxy"]
+    assert basic["twitter_nitter_url"] == saved["nitter_url"]
+    assert basic["twitter_fxtwitter_api_base"] == saved["fxtwitter_api_base"]
+    assert basic["twitter_pre_download_media"]
+    assert plugin.screenshot_theme == "light"
+    assert "localhost" not in plugin.network_settings.status()["provider"]["route"]
+    await plugin.network_settings.save({"data_provider":"fxtwitter"})
+    assert plugin.twitter_api.proxy == plugin.message_service.settings.proxy == saved["proxy"]
+
+
+@pytest.mark.asyncio
+async def test_native_subscription_tool_uses_only_verified_message_and_session(plugin, monkeypatch, tmp_path):
+    from runtime.jiang_shared import subscription_intent, account
+    from runtime.astrbot_plugin_twitter.account_store import AccountStore
+    store = AccountStore(plugin.context, AsyncMock(return_value={}), account)
+    identity = account.Identity("wx-self", "wechat", "session")
+    policy = AsyncMock(return_value=True)
+    monkeypatch.setitem(sys.modules, "astrbot.core.jiang.subscription_intent", subscription_intent)
+    monkeypatch.setitem(sys.modules, "astrbot.core.platform.wechat_group_policy", SimpleNamespace(plugin_allowed=policy))
+    monkeypatch.setattr(account.Identity, "data", lambda who, module: who.folder(tmp_path))
+    monkeypatch.setattr(account, "current", AsyncMock(return_value=identity))
+    monkeypatch.setattr(account, "allowed", AsyncMock())
+    plugin.account_store = store
+    plugin.twitter_api.get_user_info = AsyncMock(return_value={"status":True, "screen_name":"新闻"})
+    plugin.twitter_api.get_user_newtimeline = AsyncMock(return_value=["400"])
+    plugin._provider_ready = True
+    def request(text, group="one@chatroom"):
+        return SimpleNamespace(message_str=text, get_platform_name=lambda:"aiocqhttp",
+                               unified_msg_origin=identity.origin(group), get_group_id=lambda:group,
+                               get_sender_id=lambda:"alice", get_self_id=lambda:"wx-self",
+                               plain_result=lambda s:s, send=AsyncMock(), stop_event=lambda:None)
+    invoke = plugin.twitter_subscription
+    for text in ("怎么订阅推特 @News", "别关注推特 @News", "订阅推特 @News 给别的群", "关注推特 @News 吗"):
+        assert "未修改" in await invoke(request(text))
+    assert "已订阅" in await invoke(request("帮我订阅推特 @News 卡片"))
+    assert "原有设置不变" in await invoke(request("请关注推特 @news"))
+    assert "@News" in await invoke(request("查看推特订阅列表"))
+    assert "@News" not in await invoke(request("查看推特订阅列表", "two@chatroom"))
+    second = request("请帮我订阅推特 @News 截图", "two@chatroom")
+    await plugin.on_twitter_subscription(second)
+    second.send.assert_awaited_once()
+    rows = (await plugin._get_subscriptions_snapshot())["News"]["subscribers"]
+    assert rows[identity.origin("one@chatroom")]["delivery_mode"] == "card"
+    assert rows[identity.origin("two@chatroom")]["delivery_mode"] == "screenshot"
+    assert "已取关" in await invoke(request("帮我取消关注推特 @News"))
+    assert "@News" in await invoke(request("查看推特订阅列表", "two@chatroom"))
+    policy.return_value = False
+    assert "权限" in await invoke(request("帮我取消关注推特 @News", "two@chatroom"))
+    policy.return_value = True
+    assert "@News" in await invoke(request("查看推特订阅列表", "two@chatroom"))

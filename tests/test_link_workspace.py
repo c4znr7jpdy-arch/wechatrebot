@@ -118,3 +118,27 @@ def test_normalize_dynamic():
     row = normalize_item(raw)
     assert row["kind"] == "video" and "BV1xx411c7mD" in row["url"]
     assert normalize_item({}) is None
+
+
+def test_pre_member_database_keeps_cursor_and_panel_ownership(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(tmp_path / "subscriptions.db")) as conn, conn:
+        conn.execute("""CREATE TABLE subscriptions(
+            uid TEXT, name TEXT, avatar TEXT, target TEXT, scope TEXT, ai INTEGER,
+            cursor TEXT, paused INTEGER, PRIMARY KEY(uid,target))""")
+        conn.execute("INSERT INTO subscriptions VALUES('12','星空','','old@chatroom','all',1,'100',1)")
+    db = Feed(tmp_path)
+    legacy = db.rows(include_requesters=True)[0]
+    assert legacy["paused"] and legacy["cursor"] == "100"
+    assert legacy["requesters"] == [dict(display="", sender="", source="legacy")]
+    assert db.join_existing("12", "old@chatroom", "user", "昵称", "chat")
+    assert db.leave("12", "old@chatroom", "user") == "shared"
+    assert Feed(tmp_path).rows(include_requesters=True) == [legacy]
+    db.subscribe("12", "星空", "", "friend", "video", False, [{"id":"900"}])
+    assert db.join_existing("12", "friend", "friend", "朋友", "chat")
+    assert db.leave("12", "friend", "friend") == "shared"
+    assert db.leave("12", "friend", "friend") == "missing"
+    db.change("12", "friend", "delete")
+    assert db.join_existing("12", "friend", "someone", "新朋友", "chat") is None
+    assert Feed(tmp_path).rows(include_requesters=True) == [legacy]

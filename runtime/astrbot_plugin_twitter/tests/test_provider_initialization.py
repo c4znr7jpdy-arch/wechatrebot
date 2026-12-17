@@ -124,6 +124,7 @@ def _load_main_module():
     event.filter = types.SimpleNamespace(
         command=_decorator,
         event_message_type=_decorator,
+        llm_tool=_decorator,
         permission_type=_decorator,
         EventMessageType=types.SimpleNamespace(ALL="all"),
         PermissionType=types.SimpleNamespace(ADMIN="admin"),

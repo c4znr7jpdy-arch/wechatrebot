@@ -209,6 +209,10 @@ SCENARIOS = [
     ("tools", "这个视频讲了什么，简单说说", "summarize_bilibili_video"),
     ("tools", "明天早上九点提醒我带文件", "instant_memo"),
     ("tools", "查备忘，看看上周的会议安排", "instant_memo"),
+    ("tools", "请帮我订阅B站UP主12345", "bili_subscription"),
+    ("tools", "查看B站订阅列表", "bili_subscription"),
+    ("tools", "帮我订阅推特账号 @OpenAI", "twitter_subscription"),
+    ("tools", "帮我取关推特 @OpenAI", "twitter_subscription"),
     ("declarations", "想要收到B站投稿通知，在哪里设置", "jiang_bili:up_subscriptions"),
     ("declarations", "怎么为客服模式绑定客服资料", "jiang_knowledge_base:customer_knowledge"),
 ]

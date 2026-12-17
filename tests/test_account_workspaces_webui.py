@@ -55,12 +55,19 @@ def workspace_page(browser, manager_url):
                 result = dict(token=modes["token"], rows=[], options={"minutes": 10, "quiet": "delay"},
                               history=[], errors=[], name="样例", preview=["一条动态"], contacts={"group": "工作群"},
                               jobs=[], models=[], rules={"enabled": True}, tasks=[], notes=[])
+                if module == "jiang_bili" and modes.get("demo"):
+                    result.update(rows=modes["demo"], contacts=(
+                        {"a@chatroom": "天文兴趣群", "b@chatroom": "城市摄影群"}
+                        if body.get("groups") else {"alice": "小林"}))
                 if module == "astrbot_plugin_twitter":
                     target = dict(umo="wechat:FriendMessage:alice", platform_id="wechat", session_type="FriendMessage",
                                   session_id="alice", session_name="收件人", available=True, subscriptions=[])
-                    result = dict(login_token=modes["token"], legacy_pending=True, provider=dict(name="managed", ready=True),
+                    result = dict(login_token=modes["token"], legacy_pending=True, provider=dict(name="managed", ready=True, route="官方免代理通道（仅月付/年付）"),
                                   polling=dict(interval_minutes=10), totals={}, groups=[], group_sources=[],
-                                  settings=dict(delivery_mode="card"), other_sessions=[target])
+                                  settings=dict(data_provider="managed", delivery_mode="card",
+                                                fxtwitter_api_base="https://fx.example.org",
+                                                proxy="http://127.0.0.1:7892",
+                                                nitter_url="https://mirror.example.org"), other_sessions=[target])
                 return route.fulfill(json={"status": "ok", "data": result})
             else:
                 data = detail(module)
@@ -202,4 +209,92 @@ def test_twitter_friend_add_pins_login_and_protects_drafts(workspace_page):
     posts = [item for item in modes["actions"] if item.get("username")]
     assert len(posts) == 1 and posts[0]["umo"] == "wechat:FriendMessage:alice"
     assert posts[0]["login_token"] == "login-A" and posts[0]["confirm_legacy"] is True
+    assert not modes["errors"]
+
+
+@pytest.mark.parametrize("theme,width", [("light", 1260), ("dark", 900)])
+def test_bili_sessions_people_and_authors(workspace_page, tmp_path, theme, width):
+    page, frame, modes = workspace_page("default", theme, width)
+    row = dict(uid="12345", name="星空观察室", scope="video", paused=False, ai=True)
+    members = [dict(sender="u1", display="小雨", source="chat"), dict(sender="u2", display="大白", source="ai")]
+    modes["demo"] = [
+        dict(row, target="a@chatroom", requesters=members),
+        dict(row, target="b@chatroom", paused=True, requesters=[dict(source="legacy")]),
+        dict(row, target="alice", uid="87654", name="小城漫步", requesters=[dict(source="panel")]),
+    ]
+    bili(page)
+    rows = frame.locator("#rows")
+    expect(rows).to_contain_text("天文兴趣群")
+    expect(rows).to_contain_text("小雨、大白")
+    expect(rows).to_contain_text("历史订阅")
+    expect(rows).to_contain_text("小林")
+    expect(frame.locator("#groups-count")).to_have_text("2")
+    expect(frame.locator("#friends-count")).to_have_text("1")
+    expect(frame.locator("#authors-count")).to_have_text("2")
+    expect(frame.locator("#active-count")).to_have_text("2 / 3")
+    assert frame.locator("html").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.set_viewport_size({"width": max(1550, width), "height": 1800})
+    frame.locator("main").screenshot(path=str(tmp_path / f"bili-{theme}.png"))
+    page.set_viewport_size({"width": width, "height": 680})
+    frame.locator('[data-view="friend"]').click()
+    expect(rows.locator(".row")).to_have_count(1)
+    expect(rows).not_to_contain_text("小雨")
+    frame.locator('[data-view="author"]').click()
+    expect(rows.locator(".bucket")).to_have_count(2)
+    expect(rows.locator(".bucket").first).to_contain_text("2 个会话")
+    frame.locator('[data-view="group"]').click()
+    frame.locator("#search").fill("大白")
+    expect(rows.locator(".row")).to_have_count(1)
+    expect(rows).not_to_contain_text("城市摄影群")
+    rows.get_by_role("button", name="暂停").click()
+    expect(frame.locator("#status")).to_be_hidden()
+    assert modes["actions"][-1] == dict(action="pause", token="login-A", uid="12345", target="a@chatroom")
+    assert not modes["errors"]
+
+
+@pytest.mark.parametrize("theme,width", [("dark", 1260), ("light", 900)])
+def test_managed_omits_inactive_network_fields(workspace_page, tmp_path, theme, width):
+    page, frame, modes = workspace_page("default", theme, width)
+    choose(page, "astrbot_plugin_parser")
+    page.locator(f'[data-link-id="{IDS["astrbot_plugin_twitter"]}"]').click()
+    form = frame.locator("#network-form")
+    source = form.locator('[name="data_provider"]')
+    expect(source).to_be_enabled()
+    expect(frame.locator("#metric-groups")).not_to_have_text("-")
+    expect(source).to_have_value("managed")
+    expect(form).to_contain_text("无需填写地址")
+    expect(form.locator("small.required").first).to_be_visible()
+    for field in ["proxy", "nitter_url", "fxtwitter_api_base", "pre_download_media",
+                  "translate_target_lang", "translate_provider_id", "translate_timeout_seconds", "screenshot_theme"]:
+        expect(form.locator(f'[name="{field}"]')).to_be_hidden()
+        expect(form.locator(f'[name="{field}"]')).to_be_disabled()
+    assert frame.locator("html").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.set_viewport_size({"width": max(1480, width), "height": 1180})
+    frame.locator("section.network-panel").screenshot(path=str(tmp_path / f"twitter-{theme}.png"))
+    page.set_viewport_size({"width": width, "height": 680})
+    source.select_option("nitter")
+    expect(form.locator('[name="nitter_url"]')).to_have_value("https://mirror.example.org")
+    expect(form.locator('[name="fxtwitter_api_base"]')).to_be_hidden()
+    form.locator('[name="nitter_url"]').fill("invalid")
+    source.select_option("fxtwitter")
+    expect(form.locator('[name="nitter_url"]')).to_be_hidden()
+    expect(form.locator('[name="fxtwitter_api_base"]')).to_have_value("https://fx.example.org")
+    form.locator('[name="fxtwitter_api_base"]').fill("")
+    form.get_by_text("保存并检查").click()
+    expect(frame.locator("#network-error")).to_contain_text("FxTwitter")
+    form.locator("#proxy-reveal").click()
+    source.select_option("managed")
+    expect(form.locator('[name="proxy"]')).to_have_attribute("type", "password")
+    form.locator('[name="translate_enabled"]').check()
+    form.locator('[name="translate_target_lang"]').fill("")
+    form.get_by_text("保存并检查").click()
+    expect(frame.locator("#network-error")).to_contain_text("目标语言")
+    form.locator('[name="translate_enabled"]').uncheck()
+    form.locator('[name="delivery_mode"]').select_option("screenshot")
+    expect(form.locator('[name="screenshot_theme"]')).to_be_visible()
+    form.locator('[name="delivery_mode"]').select_option("card")
+    form.get_by_text("保存并检查").click()
+    expect(source).to_be_enabled()
+    assert [a for a in modes["actions"] if "data_provider" in a] == [
+        dict(login_token="login-A", data_provider="managed", delivery_mode="card", translate_enabled=False)]
     assert not modes["errors"]
