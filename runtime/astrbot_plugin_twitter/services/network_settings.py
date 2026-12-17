@@ -94,14 +94,18 @@ class NetworkSettings:
             p._provider_ready = ready
             return ready
         except TimeoutError:
-            self.error = f"数据源检查超时（{self.timeout:g} 秒），请检查代理出口或数据源地址"
+            self.error = (f"官方免代理通道检查超时（{self.timeout:g} 秒），请稍后重试。"
+                          if p.data_provider == "managed" else
+                          f"数据源检查超时（{self.timeout:g} 秒），请检查代理出口或数据源地址")
             p._provider_ready = False
             return False
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             # 不把可能包含代理凭据的异常文本传到页面。
-            self.error = f"数据源连接失败（{type(exc).__name__}），请检查代理和地址"
+            self.error = ("官方免代理通道连接失败，请检查网络后重试。"
+                          if p.data_provider == "managed" else
+                          f"数据源连接失败（{type(exc).__name__}），请检查代理和地址")
             p._provider_ready = False
             return False
         finally:

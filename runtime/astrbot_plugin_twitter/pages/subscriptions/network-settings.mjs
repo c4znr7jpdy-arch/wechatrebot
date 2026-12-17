@@ -66,18 +66,29 @@ export async function initNetworkSettings(bridge, onSettings) {
       field.focus();
     }
   };
+  const names = { managed: "官方免代理通道", fxtwitter: "FxTwitter", nitter: "Nitter" };
+  let lastStatus;
   const render = (data) => {
+    lastStatus = data;
     if (data.error) { status.textContent = data.error; status.dataset.state = "error"; return; }
     const p = data.provider;
-    const name = p.name === "managed" ? "官方免代理通道" : p.name === "fxtwitter" ? "FxTwitter" : "Nitter";
+    const name = names[p.name] || "未知数据源";
+    const selected = form.elements.data_provider.value;
+    const switching = loaded && selected !== p.name;
+    const runtime = document.getElementById("runtime-status");
+    runtime.classList.toggle("is-ready", p.ready);
+    runtime.classList.toggle("is-error", !p.ready && !p.checking);
+    runtime.lastElementChild.textContent = `${switching ? "当前 " : ""}${name} · ${p.checking ? "检查中" : p.ready ? "已连接" : "不可用"}`;
+    if (switching) {
+      status.dataset.state = "unsaved";
+      status.textContent = `已选择${names[selected]}，点击「保存并检查」后生效。`;
+      route.textContent = `当前仍使用 ${name}，${p.route || "线路未读取"}。`;
+      return;
+    }
     status.dataset.state = p.checking ? "checking" : p.ready ? "ready" : "error";
     status.textContent = p.checking ? `正在检查 ${name}（最长 20 秒）`
       : p.ready ? `${name} 已连接` : p.error || `${name} 不可用`;
     route.textContent = `本次检查使用：${p.route || "未读取"}`;
-    const runtime = document.getElementById("runtime-status");
-    runtime.classList.toggle("is-ready", p.ready);
-    runtime.classList.toggle("is-error", !p.ready && !p.checking);
-    runtime.lastElementChild.textContent = `${name} · ${p.checking ? "检查中" : p.ready ? "已连接" : "不可用"}`;
   };
   const watch = createStatusWatcher(() => bridge.apiGet("settings/network/status"), render);
   const read = async () => {
@@ -109,6 +120,7 @@ export async function initNetworkSettings(bridge, onSettings) {
     if (["data_provider", "delivery_mode", "translate_enabled"].includes(event.target.name)) {
       showError("");
       lock(pending);
+      if (event.target.name === "data_provider" && lastStatus) render(lastStatus);
     }
   });
   reveal.addEventListener("click", () => {
