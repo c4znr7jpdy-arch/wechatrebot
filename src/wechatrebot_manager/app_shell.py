@@ -155,6 +155,7 @@ PUBLIC_API_METHODS = (
     "set_runtime_alert_preference",
     "record_ui_error",
     "export_activity_diagnostics",
+    "get_response_traces",
     "get_onboarding_readiness",
     "preview_experience",
     "save_memory_settings",
