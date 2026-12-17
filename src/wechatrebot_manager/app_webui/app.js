@@ -1159,7 +1159,13 @@
       if (!input || input.disabled || typeof input.showPicker !== "function") return;
       try { input.showPicker(); } catch (_error) { /* browser may already have opened it */ }
     });
-    $$(".nav-item").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
+    $$(".nav-item").forEach((item) => item.addEventListener("click", () => {
+      if (item.dataset.page === "schedules" && state.activePage === "schedules" && !$("#scheduledTaskRuns").hidden) {
+        returnFromScheduledRuns();
+        return;
+      }
+      navigate(item.dataset.page);
+    }));
     $$('[data-home-page]').forEach((item) => item.addEventListener("click", () => item.dataset.homePage === "settings"
       ? openModelSettings() : navigate(item.dataset.homePage)));
     $("#themeToggle").addEventListener("click", async (event) => {
@@ -1266,6 +1272,7 @@
       }
     });
     $("#refreshSchedules").addEventListener("click", loadSchedules);
+    $("#scheduledRunsBack").addEventListener("click", returnFromScheduledRuns);
     $("#newScheduledTask").addEventListener("click", () => openScheduledEditor());
     ["#scheduledActionFilter", "#scheduledTargetFilter", "#scheduledStatusFilter"].forEach((selector) => $(selector).addEventListener("change", renderScheduledTasks));
     $("#clearScheduledChatFilter").addEventListener("click", () => { state.scheduledChatFilter = null; renderScheduledTasks(); });
@@ -1587,7 +1594,7 @@
     toast: (...args) => toast(...args),
   });
 
-  const { SCHEDULED_ACTIONS, guardScheduledDraft, invalidateScheduledContext, invalidateAgentSchedules, loadSchedules, openScheduledEditor, openScheduledForChat, openScheduledFromFeature, renderScheduledEditor, renderScheduledTasks, scheduledTimeText } = createPageController("createScheduledTasks", {
+  const { SCHEDULED_ACTIONS, guardScheduledDraft, invalidateScheduledContext, invalidateAgentSchedules, loadSchedules, openScheduledEditor, openScheduledForChat, openScheduledFromFeature, renderScheduledEditor, renderScheduledTasks, returnFromScheduledRuns, scheduledTimeText } = createPageController("createScheduledTasks", {
     $,
     $$,
     api: (...args) => api(...args),

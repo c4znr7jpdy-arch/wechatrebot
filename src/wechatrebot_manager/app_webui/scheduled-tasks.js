@@ -20,6 +20,7 @@ window.createScheduledTasks = function (helpers) {
 
   let scheduledTestResult = null;
   let pendingTaskReadback = "";
+  let runsOrigin = null;
 
   async function loadSchedules(options = {}) {
     const background = options?.background === true;
@@ -220,7 +221,7 @@ window.createScheduledTasks = function (helpers) {
   function invalidateAgentSchedules() {
     state.agentSchedules = [];
     const runs = $("#scheduledTaskRuns");
-    if (runs?.dataset?.agentAccount) { showScheduledList(); runs.innerHTML = ""; delete runs.dataset.agentAccount; }
+    if (runs?.dataset?.agentAccount) { showScheduledList(); runs.innerHTML = ""; }
     renderScheduledTasks();
   }
 
@@ -444,10 +445,18 @@ window.createScheduledTasks = function (helpers) {
   function showScheduledList() {
     $("#scheduleListView").hidden = false;
     $("#scheduledTaskEditor").hidden = true;
-    $("#scheduledTaskRuns").hidden = true;
+    hideScheduledRuns();
     $("#newScheduledTask").hidden = false;
     $("#scheduleHeading").textContent = "定时任务";
     state.scheduledTimeLoad += 1;
+  }
+
+  function hideScheduledRuns() {
+    const runs = $("#scheduledTaskRuns");
+    runs.hidden = true;
+    runs.removeAttribute("data-agent-account");
+    $("#scheduledRunsBack").hidden = true;
+    runsOrigin = null;
   }
 
   async function openScheduledEditor(item = null, copy = false, action = "weather") {
@@ -492,7 +501,7 @@ window.createScheduledTasks = function (helpers) {
     const editor = state.scheduledEditor;
     if (!editor) return;
     $("#scheduleListView").hidden = true;
-    $("#scheduledTaskRuns").hidden = true;
+    hideScheduledRuns();
     $("#newScheduledTask").hidden = true;
     const root = $("#scheduledTaskEditor");
     root.hidden = false;
@@ -831,13 +840,28 @@ window.createScheduledTasks = function (helpers) {
     }});
   }
 
+  function returnFromScheduledRuns() {
+    if (!runsOrigin) return;
+    const origin = runsOrigin;
+    showScheduledList();
+    $(".content-scroll").scrollTop = origin.scrollTop;
+    if (origin.button?.isConnected) origin.button.focus({preventScroll: true});
+  }
+
   async function showScheduledRuns(item) {
     const root = $("#scheduledTaskRuns");
+    const content = $(".content-scroll");
+    runsOrigin = {scrollTop: content.scrollTop, button: document.activeElement};
     root.dataset.agentAccount = item.action === "agent" ? item.account_id : "";
     $("#scheduleListView").hidden = true; $("#scheduledTaskEditor").hidden = true; root.hidden = false;
+    $("#scheduledRunsBack").hidden = false;
     $("#scheduleHeading").textContent = item.action === "agent" ? "任务说明 / 最近执行" : "执行记录";
-    root.innerHTML = `<div class="schedule-runs-heading"><button class="button secondary small" id="scheduledRunsBack" type="button" aria-label="返回定时任务列表">← 返回任务列表</button><h2>${escapeHtml(item.name)} · ${item.action === "agent" ? "说明 / 最近执行" : "执行记录"}</h2><p>${item.action === "agent" ? "这里只保留最近一次执行状态。所有时间为北京时间。" : "已提交微信表示发送请求已接受，不代表对方已读。所有时间为北京时间。"}</p></div><div id="scheduledRunsBody" class="loading-row">正在读取…</div>`;
-    $("#scheduledRunsBack").addEventListener("click", showScheduledList);
+    root.innerHTML = `<div class="schedule-runs-heading">
+      <h2>${escapeHtml(item.name)} · ${item.action === "agent" ? "说明 / 最近执行" : "执行记录"}</h2>
+      <p>${item.action === "agent" ? "这里只保留最近一次执行状态。所有时间为北京时间。" : "已提交微信表示发送请求已接受，不代表对方已读。所有时间为北京时间。"}</p>
+    </div><div id="scheduledRunsBody" class="loading-row">正在读取…</div>`;
+    content.scrollTop = 0;
+    $("#scheduledRunsBack").focus({preventScroll: true});
     const body = $("#scheduledRunsBody");
     if (item.action === "agent") {
       body.className = "schedule-runs-body";
@@ -946,6 +970,7 @@ window.createScheduledTasks = function (helpers) {
     openScheduledFromFeature,
     renderScheduledEditor,
     renderScheduledTasks,
+    returnFromScheduledRuns,
     scheduledTimeText,
   };
 };
