@@ -155,8 +155,15 @@ def test_memory_removes_old_binding_even_when_saving_non_default_chat(tmp_path: 
     assert any(p["id"] == "custom/unknown" for p in json.loads(engine_path.read_text("utf-8"))["provider"])
 
 
-def test_migrate_memory_model_without_a_new_profile_or_writable_plugin_copy(tmp_path: Path) -> None:
+def test_migrate_memory_model_only_in_active_slot_without_a_new_profile(tmp_path: Path) -> None:
     data = tmp_path / "app/astrbot/data"
+    (tmp_path / "current.json").write_text(
+        json.dumps({"schema_version": 1, "active": "live", "previous": "old"}), encoding="utf-8"
+    )
+    active_slot = tmp_path / "versions/live"
+    active_slot.mkdir(parents=True)
+    plugin_path = "app/astrbot/data/plugins/astrbot_plugin_livingmemory"
+    (tmp_path / "versions/old" / plugin_path).mkdir(parents=True)
     path = data / "config/astrbot_plugin_livingmemory_config.json"
     path.parent.mkdir(parents=True)
     providers = {"embedding_provider_id": "keep", "other": {"v": 1}}
@@ -166,6 +173,9 @@ def test_migrate_memory_model_without_a_new_profile_or_writable_plugin_copy(tmp_
     index = data / "plugin_data/astrbot_plugin_livingmemory/livingmemory.embedding-test.index"
     index.parent.mkdir(parents=True)
     index.write_bytes(b"existing index")
+    write_runtime_configs(tmp_path)
+    assert json.loads(path.read_text("utf-8")) == old
+    (active_slot / plugin_path).mkdir(parents=True)
     for _ in range(2):
         write_runtime_configs(tmp_path)
         result = json.loads(path.read_text("utf-8"))
