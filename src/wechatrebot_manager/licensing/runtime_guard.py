@@ -106,6 +106,8 @@ def probe_account(install_root: str | Path | None = None) -> str:
                 if response.length is not None and response.length > 16_384:
                     raise ValueError()
                 raw = response.read(16_385)
+                if response.length:
+                    raise ValueError()  # Incomplete Content-Length, even if the prefix parses.
         if len(raw) > 16_384:
             raise ValueError()
         value = parse_json(raw)
