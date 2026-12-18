@@ -130,6 +130,9 @@ def test_fast_provider_is_opt_in_and_does_not_replace_explicit_selection(patched
 
     assert select(NoSelection(), Context()) is fast
 
+    fast.provider_config = {"modalities": ["text"]}
+    assert select(NoSelection(), Context()) is normal
+
 
 def test_concurrent_events_reuse_random_ids_without_chat_or_body(traced):
     async def run():
