@@ -1,0 +1,61 @@
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -347,6 +347,20 @@
+         self, event: AstrMessageEvent, resp: LLMResponse
+     ):
+         """[Event Hook] Check if reflection and memory storage is needed after LLM response"""
++        # Reflection writes assistant history and may inspect several database
++        # tables. For a direct WeChat @ reply, defer it until the send hook so
++        # model-to-send latency is not blocked. Tool-loop responses are kept on
++        # the original path and are never deferred.
++        if (
++            event.get_platform_id() == "aiocqhttp_hook41827"
++            and bool(event.get_group_id())
++            and event.is_at_or_wake_command
++            and getattr(resp, "role", None) == "assistant"
++            and not getattr(resp, "tools_call_name", None)
++            and not getattr(resp, "tools_call_extra_content", None)
++        ):
++            event.set_extra("_livingmemory_deferred_reflection", resp)
++            return
+         ready, _ = await self._ensure_plugin_ready(wait_for_initialization=False)
+         if not ready:
+             logger.debug("插件未完成初始化，跳过记忆反思")
+@@ -356,10 +370,35 @@
+             return
+ 
+         await self.event_handler.handle_memory_reflection(event, resp)
++
++    @filter.after_message_sent()
++    async def handle_deferred_memory_reflection(
++        self, event: AstrMessageEvent, *_args
++    ):
++        """[Event Hook] Schedule memory reflection after the reply is delivered."""
++        deferred = event.get_extra("_livingmemory_deferred_reflection")
++        if deferred is not None:
++            event.set_extra("_livingmemory_deferred_reflection", None)
++            self._create_tracked_task(
++                self._run_deferred_memory_reflection(event, deferred)
++            )
++
++    async def _run_deferred_memory_reflection(
++        self, event: AstrMessageEvent, resp: LLMResponse
++    ) -> None:
++        """Run deferred reflection outside the send critical path."""
++        try:
++            ready, _ = await self._ensure_plugin_ready(wait_for_initialization=False)
++            if ready and self.event_handler:
++                await self.event_handler.handle_memory_reflection(event, resp)
++        except asyncio.CancelledError:
++            raise
++        except Exception:
++            logger.exception("发送后长期记忆反思失败")
+ 
+     @filter.after_message_sent()
+     async def handle_session_reset(self, event: AstrMessageEvent, *_args):
+-        """[Event Hook] After message sent, check if plugin session context needs clearing (/reset or /new)"""
++        """[Event Hook] After message sent, check if session context needs clearing."""
+         if not (
+             event.get_extra("_clean_group_context_session", False)
+             or event.get_extra("_clean_ltm_session", False)

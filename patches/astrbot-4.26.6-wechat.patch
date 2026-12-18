@@ -488,10 +488,20 @@ diff --git a/official/astrbot/core/agent/runners/tool_loop_agent_runner.py b/exp
 -                        await abort_task
 +                await asyncio.gather(next_result_task, abort_task, return_exceptions=True)
 diff --git a/official/astrbot/core/config/default.py b/expected/astrbot/core/config/default.py
-index 6156601..d101d8d 100644
 --- a/official/astrbot/core/config/default.py
 +++ b/expected/astrbot/core/config/default.py
-@@ -358,7 +358,7 @@ CONFIG_METADATA_2 = {
+@@ -139,6 +139,10 @@
+         "max_context_length": -1,  # 默认不限制
+         "dequeue_context_length": 1,
+         "streaming_response": False,
++        # Direct WeChat @ replies use segmented first-token delivery by default.
++        "mention_fast_streaming": True,
++        # Optional provider override for direct @ replies. Empty keeps the current provider.
++        "mention_fast_provider_id": "",
+         "show_tool_use_status": False,
+         "show_tool_call_result": False,
+         "buffer_intermediate_messages": False,
+@@ -358,7 +362,7 @@
                          "type": "aiocqhttp",
                          "enable": True,
                          "ws_reverse_host": "0.0.0.0",
@@ -500,6 +510,23 @@ index 6156601..d101d8d 100644
                          "ws_reverse_token": "",
                      },
                      "微信公众平台": {
+@@ -3660,6 +3664,16 @@
+                         "description": "流式输出",
+                         "type": "bool",
+                     },
++                    "provider_settings.mention_fast_streaming": {
++                        "description": "直接 @ 快速首段回复",
++                        "type": "bool",
++                        "hint": "仅对微信群聊中直接 @ 机器人的消息启用分段首段回复，工具调用链保持不变。",
++                    },
++                    "provider_settings.mention_fast_provider_id": {
++                        "description": "直接 @ 快速模型（可选）",
++                        "type": "string",
++                        "hint": "填写聊天模型 Provider ID 后仅直接 @ 使用该模型，留空沿用当前模型。",
++                    },
+                     "provider_settings.unsupported_streaming_strategy": {
+                         "description": "不支持流式回复的平台",
+                         "type": "string",
 diff --git a/official/astrbot/core/platform/sources/aiocqhttp/aiocqhttp_platform_adapter.py b/expected/astrbot/core/platform/sources/aiocqhttp/aiocqhttp_platform_adapter.py
 index a69cb91..f60f2b7 100644
 --- a/official/astrbot/core/platform/sources/aiocqhttp/aiocqhttp_platform_adapter.py
@@ -1081,7 +1108,43 @@ diff --git a/official/astrbot/core/star/star_handler.py b/expected/astrbot/core/
 diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/astr_main_agent.py
 --- a/official/astrbot/core/astr_main_agent.py
 +++ b/expected/astrbot/core/astr_main_agent.py
-@@ -476,6 +476,9 @@ def _filter_skills_for_current_config(
+@@ -243,6 +243,35 @@
+             )
+             return None
+         return provider
++    # An explicit fast model is opt-in. It receives the same request and tool
++    # set, so plugin tool selection and execution remain unchanged.
++    if (
++        event.get_platform_id() == "aiocqhttp_hook41827"
++        and bool(event.get_group_id())
++        and event.is_at_or_wake_command
++    ):
++        try:
++            settings = plugin_context.get_config(
++                umo=event.unified_msg_origin
++            ).get("provider_settings", {})
++            fast_id = settings.get("mention_fast_provider_id", "")
++            if isinstance(fast_id, str) and fast_id:
++                fast_provider = plugin_context.get_provider_by_id(fast_id)
++                if isinstance(fast_provider, Provider):
++                    modalities = getattr(fast_provider, "provider_config", {}).get(
++                        "modalities"
++                    )
++                    if not (
++                        isinstance(modalities, list)
++                        and modalities
++                        and "tool_use" not in modalities
++                    ):
++                        return fast_provider
++                    logger.debug(
++                        "Configured mention fast provider does not advertise tool_use"
++                    )
++        except (AttributeError, TypeError, ValueError):
++            logger.debug("Unable to select the configured mention fast provider")
+     try:
+         return plugin_context.get_using_provider(umo=event.unified_msg_origin)
+     except ValueError as exc:
+@@ -476,7 +505,10 @@
          if plugin.reserved or allowed_plugins is None:
              filtered.append(skill)
              continue
@@ -1092,7 +1155,8 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
 +        ):
              filtered.append(skill)
      return filtered
-@@ -1042,6 +1045,10 @@ def _plugin_tool_fix(event: AstrMessageEvent, req: ProviderRequest) -> None:
+ 
+@@ -1042,7 +1074,11 @@
                  # 无法解析插件归属时，保守保留工具，避免误过滤。
                  new_tool_set.add_tool(tool)
                  continue
@@ -1104,6 +1168,7 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
 +            ):
                  new_tool_set.add_tool(tool)
          req.func_tool = new_tool_set
+ 
 diff --git a/official/astrbot/core/pipeline/result_decorate/stage.py b/expected/astrbot/core/pipeline/result_decorate/stage.py
 --- a/official/astrbot/core/pipeline/result_decorate/stage.py
 +++ b/expected/astrbot/core/pipeline/result_decorate/stage.py
@@ -2237,7 +2302,33 @@ new file mode 100644
 diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
 --- a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
 +++ b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
-@@ -213,7 +213,9 @@
+@@ -56,6 +56,11 @@
+         conf = ctx.astrbot_config
+         settings = conf["provider_settings"]
+         self.streaming_response: bool = settings["streaming_response"]
++        # Optional first-token mode for direct @ messages. It keeps the full
++        # agent/tool loop intact and is enabled by the default configuration.
++        self.mention_fast_streaming: bool = bool(
++            settings.get("mention_fast_streaming", True)
++        )
+         self.unsupported_streaming_strategy: str = settings[
+             "unsupported_streaming_strategy"
+         ]
+@@ -168,6 +173,13 @@
+         typing_requested = False
+         try:
+             streaming_response = self.streaming_response
++            if (
++                self.mention_fast_streaming
++                and event.get_platform_id() == "aiocqhttp_hook41827"
++                and bool(event.get_group_id())
++                and event.is_at_or_wake_command
++            ):
++                streaming_response = True
+             if (enable_streaming := event.get_extra("enable_streaming")) is not None:
+                 streaming_response = bool(enable_streaming)
+ 
+@@ -213,7 +225,9 @@
              if await call_event_hook(event, EventType.OnWaitingLLMRequestEvent):
                  return
  
@@ -2248,7 +2339,7 @@ diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stage
                  logger.debug("acquired session lock for llm request")
                  agent_runner: AgentRunner | None = None
                  runner_registered = False
-@@ -224,12 +226,13 @@
+@@ -224,12 +238,13 @@
                          streaming_response=streaming_response,
                      )
  
