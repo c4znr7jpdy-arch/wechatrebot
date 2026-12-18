@@ -568,7 +568,8 @@ tbody tr:hover { background: #fbfdff; }
 .toast.error { background: #8d2330; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(5px); } }
 /* Unified schedules share the desktop form, table and status tokens. */
-.schedule-top-actions { flex-wrap: nowrap; }
+.schedule-top-actions { flex-grow: 1; justify-content: flex-end; flex-wrap: nowrap; }
+#scheduledRunsBack { margin-right: auto; white-space: nowrap; }
 .schedule-timezone-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border-radius: 99px; color: #55708e; background: #eef4fb; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .schedule-timezone-chip svg { width: 14px; height: 14px; }
 .schedule-editor-heading { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -678,7 +679,7 @@ tbody tr:hover { background: #fbfdff; }
 .scheduled-link-card p { margin-top: 5px; color: #536a84; }
 .scheduled-link-card span { color: #2563eb; font-weight: 600; }
 .schedule-runs-heading { padding: 20px; border-bottom: 1px solid var(--line); }
-.schedule-runs-heading h2 { font-size: 18px; margin: 16px 0 8px; }
+.schedule-runs-heading h2 { font-size: 18px; margin: 0 0 8px; }
 .schedule-runs-heading p { color: #607289; margin: 0; font-size: 12px; }
 .schedule-runs-body { padding: 20px; }
 .schedule-run { border: 1px solid var(--line); border-radius: 9px; padding: 16px; margin-bottom: 14px; }
@@ -1278,9 +1279,16 @@ tbody tr:hover { background: #fbfdff; }
   .provider-empty-state { min-height: 330px; padding: 30px 20px; }
 }
 
+@media (max-width: 800px) {
+  #scheduledRunsBack:not([hidden]) + .schedule-timezone-chip { display: none; }
+}
 @media (max-width: 680px) {
+  .main-area:has(#scheduleTopActions:not([hidden])) { grid-template-rows: auto minmax(0,1fr); }
+  .topbar:has(#scheduleTopActions:not([hidden])) { flex-wrap: wrap; gap: 8px; padding: 12px 14px; }
   .schedule-top-actions { width: 100%; display: grid; grid-template-columns: auto minmax(68px, .7fr) minmax(96px, 1fr); gap: 8px; }
   .schedule-top-actions .button { padding-inline: 10px; }
+  .schedule-top-actions:has(#scheduledRunsBack:not([hidden])) { display: flex; flex-wrap: wrap; gap: 6px; }
+  .schedule-top-actions:has(#scheduledRunsBack:not([hidden])) .button { padding-inline: 9px; }
   .page-heading.compact { align-items: flex-start; flex-direction: column; }
   .directory-actions { width: 100%; }
   .directory-actions .button { flex: 1; }
