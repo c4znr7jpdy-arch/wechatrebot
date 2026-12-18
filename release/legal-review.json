@@ -37,7 +37,7 @@
   "artifacts": {
     "sbom": {
       "path": "release/sbom.cdx.json",
-      "sha256": "0A29DA43DF28263EB75DF9688D9CA39D415ACAF96EDE26A5126E550AA6C4588E"
+      "sha256": "8E3D57445CF2198799BC533388F90493618AD72C067ABF0A90FDD8739EF989DD"
     },
     "notices": {
       "path": "legal/THIRD-PARTY-NOTICES.md",

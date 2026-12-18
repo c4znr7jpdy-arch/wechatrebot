@@ -36,6 +36,17 @@
 .activity-tools { margin-top: 16px; }
 .activity-tools > summary { padding: 12px 2px; }
 #page-activity .trace-panel { resize: none; }
+#replyTimingChoice { width: 100%; margin-top: 12px; }
+#replyTimingList .trace-summary, #replyTimingList .trace-summary dl { flex-wrap: wrap; }
+#replyTimingList .gantt-row, #replyTimingList .gantt-axis { grid-template-columns: minmax(138px, 190px) minmax(0, 1fr) 70px; }
+#replyTimingList .gantt-label small { white-space: normal; }
+#replyTimingList .gantt-label strong { white-space: normal; }
+#replyTimingList .gantt-track[hidden] { display: none; }
+#replyTimingList .gantt-row .gantt-duration { grid-column: 3; }
+@media (max-width: 610px) {
+  #replyTimingList .gantt-axis > div span:nth-child(even) { display: none; }
+  #replyTimingList .gantt-row, #replyTimingList .gantt-axis { gap: 6px; grid-template-columns: minmax(115px, 1fr) minmax(0, 1fr) 56px; }
+}
 @media (max-width: 800px) {
   #page-activity .activity-panel { padding: 12px; }
   .activity-filters label { flex: 1 1 140px; min-width: 0; }

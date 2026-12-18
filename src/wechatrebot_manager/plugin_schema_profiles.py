@@ -306,7 +306,7 @@ _ANGEL_HEART_PROFILE = CustomerSchemaProfile(
                     "assistant_debounce_time",
                     {
                         "description": "点名后等待补充（秒）",
-                        "hint": "短暂等待同一位群友补充完整问题，建议保持 1 秒。",
+                        "hint": "默认等待 0.25 秒，合并同一位群友的补充消息。其他人插话不会延长等待。",
                     },
                 ),
                 (

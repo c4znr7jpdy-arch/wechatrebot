@@ -393,6 +393,17 @@
             <div class="activity-list" id="activityList"><div class="loading-row">正在读取运行记录…</div></div>
             <nav class="activity-pagination" aria-label="运行记录分页"><button id="activityPrev" class="button secondary small" type="button" disabled>上一页</button><span id="activityPage" aria-live="polite"></span><button id="activityNext" class="button secondary small" type="button" disabled>下一页</button></nav>
           </section>
+          <details class="activity-tools" id="replyTimingPanel">
+            <summary>最近回复耗时</summary>
+            <section class="trace-panel panel">
+              <div class="panel-heading">
+                <div><h2>聊天回复</h2><p>从引擎收到消息开始计时。只读取本机日志，不发送消息。</p></div>
+                <button class="button secondary small" id="refreshReplyTimings" type="button">刷新耗时</button>
+              </div>
+              <select id="replyTimingChoice" aria-label="选择最近的聊天回复" hidden></select>
+              <div class="trace-list" id="replyTimingList" aria-live="polite"></div>
+            </section>
+          </details>
           <details class="activity-tools"><summary>诊断工具</summary><section class="trace-panel panel"><div class="panel-heading"><div><h2>发送耗时</h2><p>测试会向微信团队发送“发送路径测试”。</p></div><div class="trace-actions"><button class="button secondary small" id="generateResponseTrace" data-action-bound disabled type="button">发送测试</button><span class="status-badge" id="traceStatus" aria-live="polite"><span></span>等待生成</span></div></div><div class="trace-list" id="responseTraceList"></div></section></details>
         </section>
 

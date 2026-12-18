@@ -665,7 +665,21 @@ window.createPreviewApi = function (helpers) {
       ].map((item, index) => ({...item, time: new Date(Date.now() - index * 60000).toISOString(), timestamp: Date.now() / 1000 - index * 60, report: `预览示例 · 机器人问题报告\n软件版本：1.0.0\n事件编号：${item.id}\n错误码：${item.code}\n标题：${item.title}\n来源：${item.source_name}\n具体错误：${item.message}\n技术详情：${item.detail}\n处理建议：${item.suggestion}`}))),
       record_ui_error: () => ok({saved: true, event_id: "preview-error"}),
       export_activity_diagnostics: () => ok({file_name: "robot-diagnostics-preview.json", path: "预览模式，不实际生成文件"}),
-      get_response_traces: () => ok([{time: new Date(Date.now() - 18000).toISOString(), title: "群聊点名", duration_text: "3.4 秒", stages: [{label: "点名快路径", status: "success", detail: "已跳过额外判断", duration_text: "0.4 秒"}, {label: "长期记忆", status: "skipped", detail: "普通寒暄无需回忆", duration_text: "<0.1 秒"}, {label: "精简情感", status: "success", detail: "已加入好感度与心情", duration_text: "0.1 秒"}, {label: "生成回复", status: "success", duration_text: "2.6 秒"}, {label: "文字发送", status: "success", duration_text: "0.3 秒"}]}, {time: new Date(Date.now() - 82000).toISOString(), title: "询问上次内容", duration_text: "5.1 秒", stages: [{label: "点名快路径", status: "success", duration_text: "0.4 秒"}, {label: "长期记忆 3 条", status: "success", detail: "命中明确回忆说法", duration_text: "0.8 秒"}, {label: "精简情感", status: "success", duration_text: "0.1 秒"}, {label: "生成回复", status: "success", duration_text: "3.5 秒"}, {label: "文字发送", status: "success", duration_text: "0.3 秒"}]}]),
+      get_response_traces: () => ok([{
+        time: new Date(Date.now() - 18000).toISOString(), title: "群聊 @ 回复",
+        status: "success", complete: true, duration_seconds: 6.4, duration_text: "6.4 秒",
+        first_send_seconds: 6.3, before_model_seconds: 1.5, search_count: 2, search_seconds: 1.6,
+        stages: [
+          ["会话权限", 0, 0.1], ["等候补充或前一轮回复", 0.2, 0.25], ["回复判断", 0.45, 0.05],
+          ["长期记忆召回", 0.5, 1], ["模型请求", 1.5, 1.4], ["联网查询", 2.9, 1.6],
+          ["联网查询", 2.9, 1.2], ["模型请求", 4.5, 1.5], ["提交微信接口", 6, 0.3],
+        ].map(([label, offset_seconds, duration_seconds]) => ({
+          label, status: "success", offset_seconds, duration_seconds, duration_text: duration_seconds + " 秒",
+        })),
+      }, {
+        time: new Date(Date.now() - 82000).toISOString(), title: "私聊回复", status: "pending",
+        complete: false, duration_text: "耗时未知", stages: [{label: "模型请求", status: "pending", duration_text: "耗时未知"}],
+      }]),
       get_experience: () => ok(structuredClone(previewExperience)),
       get_onboarding_readiness: () => ok(previewOnboardingReadiness()),
       get_web_search_settings: () => ok(structuredClone(previewWebSearch)),
