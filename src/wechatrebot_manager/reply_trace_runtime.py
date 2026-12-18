@@ -87,6 +87,8 @@ def trace_received(event):
                     type(item).__name__ == "At" and str(item.qq) == bot
                     for item in event.get_messages() or ()
                 )
+                # Capture the original At before plugins can rewrite the wake flag.
+                event.set_extra("_wechatrebot_direct_mention", state["mentioned"])
             except (AttributeError, TypeError, ValueError):
                 pass
         _emit(state, "received", "point", "success")

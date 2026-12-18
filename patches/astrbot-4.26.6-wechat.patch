@@ -494,7 +494,7 @@ diff --git a/official/astrbot/core/config/default.py b/expected/astrbot/core/con
          "max_context_length": -1,  # 默认不限制
          "dequeue_context_length": 1,
          "streaming_response": False,
-+        # Direct WeChat @ replies use segmented first-token delivery by default.
++        # Only eligible, tool-free WeChat mentions can send a first sentence early.
 +        "mention_fast_streaming": True,
 +        # Optional provider override for direct @ replies. Empty keeps the current provider.
 +        "mention_fast_provider_id": "",
@@ -517,12 +517,12 @@ diff --git a/official/astrbot/core/config/default.py b/expected/astrbot/core/con
 +                    "provider_settings.mention_fast_streaming": {
 +                        "description": "直接 @ 快速首段回复",
 +                        "type": "bool",
-+                        "hint": "仅对微信群聊中直接 @ 机器人的消息启用分段首段回复，工具调用链保持不变。",
++                        "hint": "群聊直接 @ 且请求不含工具时，允许先发送第一句。工具请求、回复审核和语音设置保持原流程。",
 +                    },
 +                    "provider_settings.mention_fast_provider_id": {
 +                        "description": "直接 @ 快速模型（可选）",
 +                        "type": "string",
-+                        "hint": "填写聊天模型 Provider ID 后仅直接 @ 使用该模型，留空沿用当前模型。",
++                        "hint": "仅直接 @ 时使用已启用且声明支持工具调用的聊天模型。留空沿用当前模型。",
 +                    },
                      "provider_settings.unsupported_streaming_strategy": {
                          "description": "不支持流式回复的平台",
@@ -1108,43 +1108,41 @@ diff --git a/official/astrbot/core/star/star_handler.py b/expected/astrbot/core/
 diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/astr_main_agent.py
 --- a/official/astrbot/core/astr_main_agent.py
 +++ b/expected/astrbot/core/astr_main_agent.py
-@@ -243,6 +243,35 @@
+@@ -243,6 +243,33 @@
              )
              return None
          return provider
 +    # An explicit fast model is opt-in. It receives the same request and tool
 +    # set, so plugin tool selection and execution remain unchanged.
 +    if (
-+        event.get_platform_id() == "aiocqhttp_hook41827"
-+        and bool(event.get_group_id())
-+        and event.is_at_or_wake_command
++        event.get_extra("_wechatrebot_direct_mention") is True
++        and not event.get_extra("selected_model")
++        and not getattr(event.get_extra("provider_request"), "model", None)
 +    ):
 +        try:
 +            settings = plugin_context.get_config(
 +                umo=event.unified_msg_origin
 +            ).get("provider_settings", {})
 +            fast_id = settings.get("mention_fast_provider_id", "")
-+            if isinstance(fast_id, str) and fast_id:
-+                fast_provider = plugin_context.get_provider_by_id(fast_id)
++            if isinstance(fast_id, str) and fast_id.strip():
++                fast_provider = plugin_context.get_provider_by_id(fast_id.strip())
 +                if isinstance(fast_provider, Provider):
-+                    modalities = getattr(fast_provider, "provider_config", {}).get(
-+                        "modalities"
-+                    )
-+                    if not (
-+                        isinstance(modalities, list)
-+                        and modalities
-+                        and "tool_use" not in modalities
++                    cfg = fast_provider.provider_config
++                    modalities = cfg.get("modalities")
++                    if (
++                        cfg.get("enable", True) is True
++                        and cfg.get("service_kind", "chat") == "chat"
++                        and isinstance(modalities, (list, tuple))
++                        and "tool_use" in modalities
 +                    ):
 +                        return fast_provider
-+                    logger.debug(
-+                        "Configured mention fast provider does not advertise tool_use"
-+                    )
-+        except (AttributeError, TypeError, ValueError):
++                    logger.debug("Mention provider lacks a verified chat/tool capability")
++        except (AttributeError, LookupError, TypeError, ValueError):
 +            logger.debug("Unable to select the configured mention fast provider")
      try:
          return plugin_context.get_using_provider(umo=event.unified_msg_origin)
      except ValueError as exc:
-@@ -476,7 +505,10 @@
+@@ -476,7 +503,10 @@
          if plugin.reserved or allowed_plugins is None:
              filtered.append(skill)
              continue
@@ -1156,7 +1154,7 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
              filtered.append(skill)
      return filtered
  
-@@ -1042,7 +1074,11 @@
+@@ -1042,7 +1072,11 @@
                  # 无法解析插件归属时，保守保留工具，避免误过滤。
                  new_tool_set.add_tool(tool)
                  continue
@@ -1883,7 +1881,7 @@ diff --git a/official/astrbot/core/wechat_reply_trace.py b/expected/astrbot/core
 new file mode 100644
 --- /dev/null
 +++ b/expected/astrbot/core/wechat_reply_trace.py
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,228 @@
 +"""Privacy-safe reply events; copied verbatim into the pinned engine patch.
 +
 +Only random correlation IDs, fixed stage names and measured times leave the
@@ -1973,6 +1971,8 @@ new file mode 100644
 +                    type(item).__name__ == "At" and str(item.qq) == bot
 +                    for item in event.get_messages() or ()
 +                )
++                # Capture the original At before plugins can rewrite the wake flag.
++                event.set_extra("_wechatrebot_direct_mention", state["mentioned"])
 +            except (AttributeError, TypeError, ValueError):
 +                pass
 +        _emit(state, "received", "point", "success")
@@ -2302,33 +2302,43 @@ new file mode 100644
 diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
 --- a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
 +++ b/expected/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py
-@@ -56,6 +56,11 @@
+@@ -56,6 +56,7 @@
          conf = ctx.astrbot_config
          settings = conf["provider_settings"]
          self.streaming_response: bool = settings["streaming_response"]
-+        # Optional first-token mode for direct @ messages. It keeps the full
-+        # agent/tool loop intact and is enabled by the default configuration.
-+        self.mention_fast_streaming: bool = bool(
-+            settings.get("mention_fast_streaming", True)
-+        )
++        self.mention_fast_streaming = settings.get("mention_fast_streaming", True) is True
          self.unsupported_streaming_strategy: str = settings[
              "unsupported_streaming_strategy"
          ]
-@@ -168,6 +173,13 @@
-         typing_requested = False
-         try:
-             streaming_response = self.streaming_response
-+            if (
-+                self.mention_fast_streaming
-+                and event.get_platform_id() == "aiocqhttp_hook41827"
-+                and bool(event.get_group_id())
-+                and event.is_at_or_wake_command
-+            ):
-+                streaming_response = True
-             if (enable_streaming := event.get_extra("enable_streaming")) is not None:
-                 streaming_response = bool(enable_streaming)
+@@ -154,6 +155,27 @@
+             max_quoted_fallback_images=settings.get("max_quoted_fallback_images", 20),
+         )
  
-@@ -213,7 +225,9 @@
++    def _can_stream_mention(self, event, req, provider) -> bool:
++        # Check the final tool set after OnLLMRequest: a provider can emit
++        # provisional text before deciding to call a tool. Never publish it.
++        conf = self.ctx.astrbot_config
++        return (
++            self.mention_fast_streaming
++            and event.get_extra("_wechatrebot_direct_mention") is True
++            and event.get_extra("enable_streaming") is None
++            and event.get_extra("action_type") != "live"
++            and self.unsupported_streaming_strategy == "realtime_segmenting"
++            and not self.buffer_intermediate_messages
++            and not self.show_reasoning
++            and (req.func_tool is None or req.func_tool.empty())
++            and not req.tool_calls_result
++            and not conf.get("content_safety", {}).get("also_use_in_response")
++            and not conf.get("provider_tts_settings", {}).get("enable")
++            and not conf.get("platform_settings", {}).get("segmented_reply", {}).get("enable")
++            and not conf.get("t2i")
++            and provider.provider_config.get("type") == "openai_chat_completion"
++        )
++
+     async def _send_llm_error_message(
+         self, event: AstrMessageEvent, message: object
+     ) -> None:
+@@ -213,7 +235,9 @@
              if await call_event_hook(event, EventType.OnWaitingLLMRequestEvent):
                  return
  
@@ -2339,7 +2349,7 @@ diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stage
                  logger.debug("acquired session lock for llm request")
                  agent_runner: AgentRunner | None = None
                  runner_registered = False
-@@ -224,12 +238,13 @@
+@@ -224,12 +248,13 @@
                          streaming_response=streaming_response,
                      )
  
@@ -2359,6 +2369,32 @@ diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stage
  
                      if build_result is None:
                          if llm_error_message := event.get_extra(
+@@ -270,6 +295,17 @@
+                     # apply reset
+                     if reset_coro:
+                         await reset_coro
++
++                    # Keep normal result decoration and after-send hooks even
++                    # when reading deltas. Never edit the request or its tools.
++                    mention_first_segment = (
++                        not streaming_response
++                        and self._can_stream_mention(event, req, provider)
++                    )
++                    if mention_first_segment:
++                        streaming_response = True
++                        agent_runner.streaming = True
++                        stream_to_general = True
+ 
+                     register_active_runner(event.unified_msg_origin, agent_runner)
+                     runner_registered = True
+@@ -376,6 +412,7 @@
+                             self.show_tool_use,
+                             self.show_tool_call_result,
+                             stream_to_general,
++                            mention_first_segment=mention_first_segment,
+                             show_reasoning=self.show_reasoning,
+                             buffer_intermediate_messages=self.buffer_intermediate_messages,
+                         ):
 diff --git a/official/astrbot/core/pipeline/process_stage/stage.py b/expected/astrbot/core/pipeline/process_stage/stage.py
 --- a/official/astrbot/core/pipeline/process_stage/stage.py
 +++ b/expected/astrbot/core/pipeline/process_stage/stage.py
@@ -2420,3 +2456,137 @@ diff --git a/official/astrbot/core/astr_agent_hooks.py b/expected/astrbot/core/a
  
      async def on_tool_start(
          self,
+diff --git a/official/astrbot/core/pipeline/respond/stage.py b/expected/astrbot/core/pipeline/respond/stage.py
+--- a/official/astrbot/core/pipeline/respond/stage.py
++++ b/expected/astrbot/core/pipeline/respond/stage.py
+@@ -178,6 +178,9 @@
+             return
+         if result.result_content_type == ResultContentType.STREAMING_FINISH:
+             event.set_extra("_streaming_finished", True)
++            # Explicit native streams also need the post-send memory hook.
++            if event.get_extra("_wechatrebot_direct_mention") is True:
++                await call_event_hook(event, EventType.OnAfterMessageSentEvent)
+             return
+         sent_plain_texts = event.get_extra(
+             "_send_message_to_user_current_session_plain_texts",
+@@ -312,6 +315,10 @@
+                             exc_info=True,
+                         )
+ 
++        # Keep the session open until the final result, once per reply.
++        if event.get_extra("_wechatrebot_first_part") is True:
++            event.clear_result()
++            return
+         if await call_event_hook(event, EventType.OnAfterMessageSentEvent):
+             return
+ 
+diff --git a/official/astrbot/core/astr_agent_run_util.py b/expected/astrbot/core/astr_agent_run_util.py
+--- a/official/astrbot/core/astr_agent_run_util.py
++++ b/expected/astrbot/core/astr_agent_run_util.py
+@@ -121,8 +121,12 @@
+     stream_to_general: bool = False,
+     show_reasoning: bool = False,
+     buffer_intermediate_messages: bool = False,
++    mention_first_segment: bool = False,
+ ) -> AsyncGenerator[MessageChain | None, None]:
+     step_idx = 0
++    mention_stream = mention_first_segment
++    prefix = ""
++    sent_prefix = ""
+     astr_event = agent_runner.run_context.context.event
+     tool_name_by_call_id: dict[str, str] = {}
+     buffered_llm_chains: list[MessageChain] = []
+@@ -244,6 +248,44 @@
+                         continue
+ 
+                 if stream_to_general and resp.type == "streaming_delta":
++                    if not mention_first_segment:
++                        continue
++                    # An agent-begin hook may have added tools after reset.
++                    if agent_runner.req.func_tool and not agent_runner.req.func_tool.empty():
++                        mention_first_segment = False
++                        continue
++                    delta = resp.data["chain"]
++                    if delta.type == "reasoning":
++                        continue
++                    if not all(isinstance(c, Plain) for c in delta.chain):
++                        mention_first_segment = False
++                        continue
++                    # Only split a complete sentence with an actual continuation.
++                    # A short one-sentence answer stays a single normal reply.
++                    prefix += "".join(c.text for c in delta.chain)
++                    if len(prefix) > 512 or "`" in prefix:
++                        mention_first_segment = False
++                        continue
++                    boundary = re.search(r"[。！？!?]+[”’」』]?(?=\s*[^\s。！？!?])", prefix)
++                    if not boundary:
++                        continue
++                    mention_first_segment = False
++                    first = prefix[:boundary.end()]
++                    if not first.strip(" 。！？!?") or astr_event._has_send_oper:
++                        continue
++                    part = MessageEventResult(
++                        chain=[Plain(first)], result_content_type=ResultContentType.LLM_RESULT
++                    )
++                    astr_event.set_extra("_wechatrebot_first_part", True)
++                    astr_event.set_result(part)
++                    try:
++                        yield part
++                        if astr_event._has_send_oper:
++                            sent_prefix = first
++                    finally:
++                        astr_event.set_extra("_wechatrebot_first_part", False)
++                        if not astr_event.is_stopped():
++                            astr_event.clear_result()
+                     continue
+ 
+                 if (
+@@ -274,13 +316,27 @@
+                         if resp.type == "llm_result"
+                         else ResultContentType.GENERAL_RESULT
+                     )
++                    final_chain = resp.data["chain"]
++                    if sent_prefix and resp.type == "llm_result":
++                        # Use a new chain so history and memory keep the full text.
++                        leading = []
++                        for component in final_chain.chain:
++                            if not isinstance(component, Plain):
++                                break
++                            leading.append(component.text)
++                        full = "".join(leading)
++                        if full.startswith(sent_prefix):
++                            rest = final_chain.chain[len(leading):]
++                            tail = full[len(sent_prefix):]
++                            final_chain = final_chain.derive(([Plain(tail)] if tail else []) + rest)
++                        sent_prefix = ""
+                     astr_event.set_result(
+                         MessageEventResult(
+-                            chain=resp.data["chain"].chain,
++                            chain=final_chain.chain,
+                             result_content_type=content_typ,
+                         ),
+                     )
+-                    yield resp.data["chain"]
++                    yield final_chain
+                     astr_event.clear_result()
+                 elif resp.type == "streaming_delta":
+                     chain = resp.data["chain"]
+@@ -351,11 +407,17 @@
+             except Exception:
+                 logger.exception("Error in on_agent_done hook")
+ 
+-            if agent_runner.streaming:
++            if agent_runner.streaming and not mention_stream:
+                 yield MessageChain().message(err_msg)
+             else:
+                 astr_event.set_result(MessageEventResult().message(err_msg))
++                if mention_stream:
++                    yield astr_event.get_result()
+             return
++        finally:
++            if mention_stream and not stop_watcher.done():
++                stop_watcher.cancel()
++                await asyncio.gather(stop_watcher, return_exceptions=True)
+ 
+ 
+ async def _watch_agent_stop_signal(agent_runner: AgentRunner, astr_event) -> None:

@@ -1,7 +1,7 @@
 diff --git a/main.py b/main.py
 --- a/main.py
 +++ b/main.py
-@@ -347,6 +347,20 @@
+@@ -347,6 +347,21 @@
          self, event: AstrMessageEvent, resp: LLMResponse
      ):
          """[Event Hook] Check if reflection and memory storage is needed after LLM response"""
@@ -12,7 +12,8 @@ diff --git a/main.py b/main.py
 +        if (
 +            event.get_platform_id() == "aiocqhttp_hook41827"
 +            and bool(event.get_group_id())
-+            and event.is_at_or_wake_command
++            and event.get_extra("_wechatrebot_direct_mention") is True
++            and event.get_extra("action_type") != "live"
 +            and getattr(resp, "role", None) == "assistant"
 +            and not getattr(resp, "tools_call_name", None)
 +            and not getattr(resp, "tools_call_extra_content", None)
@@ -22,7 +23,7 @@ diff --git a/main.py b/main.py
          ready, _ = await self._ensure_plugin_ready(wait_for_initialization=False)
          if not ready:
              logger.debug("插件未完成初始化，跳过记忆反思")
-@@ -356,10 +370,35 @@
+@@ -356,10 +371,35 @@
              return
  
          await self.event_handler.handle_memory_reflection(event, resp)
@@ -54,8 +55,7 @@ diff --git a/main.py b/main.py
  
      @filter.after_message_sent()
      async def handle_session_reset(self, event: AstrMessageEvent, *_args):
--        """[Event Hook] After message sent, check if plugin session context needs clearing (/reset or /new)"""
-+        """[Event Hook] After message sent, check if session context needs clearing."""
+         """[Event Hook] After message sent, check if plugin session context needs clearing (/reset or /new)"""
          if not (
              event.get_extra("_clean_group_context_session", False)
              or event.get_extra("_clean_ltm_session", False)
