@@ -64,6 +64,76 @@ def test_shipped_writer_matches_authoritative_source_and_patches_compile(patched
         ast.parse((patched_engine / "astrbot/core" / name).read_text("utf-8"))
 
 
+def test_direct_mention_fast_streaming_preserves_tool_loop(patched_engine):
+    source = (
+        patched_engine
+        / "astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py"
+    ).read_text("utf-8")
+    assert 'settings.get("mention_fast_streaming", True)' in source
+    assert "streaming_response = True" in source
+    assert "streaming_response=streaming_response" in source
+    assert "req.func_tool.names() if req.func_tool else []" in source
+    assert "run_agent(" in source
+
+
+def test_fast_provider_is_opt_in_and_does_not_replace_explicit_selection(patched_engine):
+    source = (patched_engine / "astrbot/core/astr_main_agent.py").read_text("utf-8")
+
+    class Provider:
+        pass
+
+    select = _runtime_function(
+        source,
+        "_select_provider",
+        {
+            "Provider": Provider,
+            "logger": logging.getLogger("test.provider"),
+            "_set_llm_error_message": lambda *_: None,
+        },
+    )
+
+    normal = Provider()
+    fast = Provider()
+
+    class Context:
+        def get_config(self, **_kwargs):
+            return {"provider_settings": {"mention_fast_provider_id": "fast"}}
+
+        def get_provider_by_id(self, provider_id):
+            return {"fast": fast}.get(provider_id)
+
+        def get_using_provider(self, **_kwargs):
+            return normal
+
+    class Event:
+        unified_msg_origin = "aiocqhttp:room"
+        is_at_or_wake_command = True
+
+        def get_extra(self, key):
+            return "explicit" if key == "selected_provider" else None
+
+        def get_platform_id(self):
+            return "aiocqhttp_hook41827"
+
+        def get_group_id(self):
+            return "room@chatroom"
+
+    # The selected-provider path remains authoritative.
+    selected = Provider()
+    context = Context()
+    context.get_provider_by_id = lambda provider_id: selected if provider_id == "explicit" else fast
+    assert select(Event(), context) is selected
+
+    class NoSelection(Event):
+        def get_extra(self, _key):
+            return None
+
+    assert select(NoSelection(), Context()) is fast
+
+    fast.provider_config = {"modalities": ["text"]}
+    assert select(NoSelection(), Context()) is normal
+
+
 def test_concurrent_events_reuse_random_ids_without_chat_or_body(traced):
     async def run():
         gate = asyncio.Event()

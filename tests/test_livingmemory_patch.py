@@ -206,7 +206,7 @@ def test_runtime_hooks_never_wait_for_missing_embedding_provider(
         )
     ]
 
-    assert hooks.count("wait_for_initialization=False") == 3
+    assert hooks.count("wait_for_initialization=False") == 4
     assert "ready, _ = await self._ensure_plugin_ready()" not in hooks
 
     plugin_type = _plugin_ready_type(source)
@@ -234,3 +234,104 @@ def test_runtime_hooks_never_wait_for_missing_embedding_provider(
     assert ready is False
     assert message == "not ready"
     assert initializer.wait_calls == 0
+
+
+def _method(source: str, name: str, namespace: dict[str, object]):
+    tree = ast.parse(source)
+    selected = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == name
+    )
+    selected.decorator_list = []
+    module = ast.Module(body=[selected], type_ignores=[])
+    ast.fix_missing_locations(module)
+    exec(compile(module, f"livingmemory-{name}", "exec"), namespace)
+    return namespace[name]
+
+
+def test_direct_mention_reflection_is_scheduled_after_delivery(
+    patched_plugin: Path,
+) -> None:
+    source = (patched_plugin / "main.py").read_text(encoding="utf-8")
+    namespace = {"asyncio": asyncio, "logger": type("Logger", (), {"exception": lambda *_: None})()}
+    reflect = _method(source, "handle_memory_reflection", namespace)
+    after_send = _method(source, "handle_deferred_memory_reflection", namespace)
+    run_reflect = _method(source, "_run_deferred_memory_reflection", namespace)
+
+    class Event:
+        def __init__(self):
+            self.extra = {}
+            self.is_at_or_wake_command = True
+
+        def get_platform_id(self):
+            return "aiocqhttp_hook41827"
+
+        def get_group_id(self):
+            return "room@chatroom"
+
+        def get_extra(self, key, default=None):
+            return self.extra.get(key, default)
+
+        def set_extra(self, key, value):
+            self.extra[key] = value
+
+    event = Event()
+    plugin = type("Plugin", (), {})()
+    plugin._ensure_plugin_ready = lambda **_: asyncio.sleep(0, result=(True, ""))
+    plugin.event_handler = type("Handler", (), {"handle_memory_reflection": lambda *_: None})()
+    plugin._create_tracked_task = lambda coro: asyncio.create_task(coro)
+    plugin._run_deferred_memory_reflection = run_reflect.__get__(plugin)
+    response = type("Response", (), {
+        "role": "assistant", "tools_call_name": [],
+        "tools_call_extra_content": None,
+    })()
+    asyncio.run(reflect(plugin, event, response))
+    assert event.get_extra("_livingmemory_deferred_reflection") is response
+
+    scheduled = []
+    plugin._create_tracked_task = scheduled.append
+    asyncio.run(after_send(plugin, event))
+    assert event.get_extra("_livingmemory_deferred_reflection") is None
+    assert len(scheduled) == 1
+    scheduled[0].close()
+
+
+def test_tool_call_response_keeps_synchronous_reflection_path(
+    patched_plugin: Path,
+) -> None:
+    source = (patched_plugin / "main.py").read_text(encoding="utf-8")
+    reflect = _method(source, "handle_memory_reflection", {"asyncio": asyncio})
+
+    class Event:
+        is_at_or_wake_command = True
+
+        def get_platform_id(self):
+            return "aiocqhttp_hook41827"
+
+        def get_group_id(self):
+            return "room@chatroom"
+
+        def get_extra(self, key, default=None):
+            return default
+
+        def set_extra(self, key, value):
+            raise AssertionError("tool-call reflection must not be deferred")
+
+    called = []
+
+    async def record(*_args):
+        called.append(True)
+
+    plugin = type("Plugin", (), {})()
+    plugin._ensure_plugin_ready = lambda **_: asyncio.sleep(0, result=(True, ""))
+    plugin.event_handler = type(
+        "Handler", (), {"handle_memory_reflection": record}
+    )()
+    response = type("Response", (), {
+        "role": "assistant", "tools_call_name": ["search"],
+        "tools_call_extra_content": None,
+    })()
+    asyncio.run(reflect(plugin, Event(), response))
+    assert called == [True]
