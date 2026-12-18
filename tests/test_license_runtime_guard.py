@@ -6,7 +6,6 @@ from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
-from urllib.request import Request
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import pytest
@@ -19,7 +18,7 @@ from test_license_client import activate, setup as license_setup
 module = importlib.import_module("wechatrebot_manager.licensing.runtime_guard")
 
 
-def test_delayed_bridge_health_reads_current_account_without_caching(monkeypatch):
+def test_delayed_bridge_health_reads_current_account_without_caching(monkeypatch, tmp_path):
     payload = {
         "service_ready": True, "status_available": True, "hook_ready": True,
         "wechat_logged_in": True, "wechat_identity": "wxid_current",
@@ -43,14 +42,13 @@ def test_delayed_bridge_health_reads_current_account_without_caching(monkeypatch
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    monkeypatch.setattr(module, "Request", lambda _url, **kwargs: Request(
-        f"http://127.0.0.1:{server.server_port}/api/health", **kwargs,
-    ))
+    monkeypatch.setattr(module, "load_runtime_ports",
+                        lambda _root: SimpleNamespace(bridge_callback=server.server_port))
     try:
-        assert module.probe_account() == "wxid_current"
+        assert module.probe_account(tmp_path) == "wxid_current"
         # A cached identity must never turn an authoritative logout into access.
         payload.update(wechat_logged_in=False, wechat_identity="")
-        assert module.probe_account() == ""
+        assert module.probe_account(tmp_path) == ""
         assert requests == ["/api/health", "/api/health"]
     finally:
         server.shutdown()
@@ -66,6 +64,8 @@ def test_delayed_bridge_health_reads_current_account_without_caching(monkeypatch
 ])
 def test_inconclusive_bridge_health_is_distinct_from_logout(monkeypatch, payload):
     class Response:
+        status, length = 200, 0
+
         def __enter__(self):
             return self
 
@@ -75,8 +75,8 @@ def test_inconclusive_bridge_health_is_distinct_from_logout(monkeypatch, payload
         def read(self, _size):
             return json.dumps(payload).encode()
 
-    monkeypatch.setattr(module, "build_opener", lambda *_args: SimpleNamespace(
-        open=lambda *_args, **_kwargs: Response(),
+    monkeypatch.setattr(module, "HTTPConnection", lambda *_args, **_kwargs: SimpleNamespace(
+        request=lambda *_: None, getresponse=Response, close=lambda: None,
     ))
     with pytest.raises(LicenseError) as error:
         module.probe_account()
@@ -87,7 +87,7 @@ def test_bridge_health_transport_failure_is_inconclusive(monkeypatch):
     def unavailable(*_args, **_kwargs):
         raise TimeoutError()
 
-    monkeypatch.setattr(module, "build_opener", lambda *_args: SimpleNamespace(open=unavailable))
+    monkeypatch.setattr(module, "HTTPConnection", unavailable)
     with pytest.raises(LicenseError) as error:
         module.probe_account()
     assert error.value.code == "account_status_unavailable"
@@ -807,3 +807,41 @@ def test_running_paid_session_survives_offline_past_24h_and_stops_at_subscriptio
     asyncio.run(module.watch_core(Lifecycle(), interval=0.001))
     assert calls == ["stop"]
     assert guard._core_blocked and guard._core_stop_reason == "expired"
+
+
+@pytest.mark.parametrize("failure", ["redirect", "server-error", "oversized", "declared", "partial", "bad-status"])
+def test_local_account_probe_rejects_invalid_responses_and_closes(monkeypatch, failure):
+    from http.client import BadStatusLine
+    from unittest.mock import Mock
+
+    raw = json.dumps({"service_ready": True, "status_available": True, "hook_ready": True,
+                      "wechat_logged_in": True, "wechat_identity": "wxid_current"}).encode()
+
+    class Response:
+        status = {"redirect": 302, "server-error": 503}.get(failure, 200)
+        length = {"partial": 1, "declared": 16_385}.get(failure, None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self, size):
+            assert failure not in {"redirect", "server-error", "declared"}
+            assert size == 16_385
+            return raw.ljust(size) if failure == "oversized" else raw
+
+    conn = Mock()
+    if failure == "bad-status":
+        conn.getresponse.side_effect = BadStatusLine("private")
+    else:
+        conn.getresponse.return_value = Response()
+    factory = Mock(return_value=conn)
+    monkeypatch.setattr(module, "HTTPConnection", factory)
+    with pytest.raises(LicenseError) as error:
+        module.probe_account()
+    assert error.value.code == "account_status_unavailable"
+    factory.assert_called_once_with("127.0.0.1", 5000, timeout=2.0)
+    conn.request.assert_called_once_with("GET", "/api/health")
+    conn.close.assert_called_once_with()

@@ -106,6 +106,8 @@ def test_guard_default_source_keeps_runtime_account_bound_to_root(tmp_path, monk
     }
 
     class Response:
+        status, length = 200, 0
+
         def __enter__(self):
             return self
         def __exit__(self, *args):
@@ -113,11 +115,14 @@ def test_guard_default_source_keeps_runtime_account_bound_to_root(tmp_path, monk
         def read(self, size):
             return json.dumps(payload).encode()
 
-    def open_request(request, **kwargs):
-        requests.append(request.full_url)
-        return Response()
+    def connection(host, port, *, timeout):
+        assert timeout == 2.0
+        def send(method, path):
+            assert method == "GET"
+            requests.append(f"http://{host}:{port}{path}")
+        return SimpleNamespace(request=send, getresponse=Response, close=lambda: None)
 
-    monkeypatch.setattr(guard, "build_opener", lambda *args: SimpleNamespace(open=open_request))
+    monkeypatch.setattr(guard, "HTTPConnection", connection)
     runtime = guard.RuntimeGuard(tmp_path, client=SimpleNamespace())
     assert runtime.account_source() == "wxid_this_install"
     assert requests == ["http://127.0.0.1:15000/api/health"]
