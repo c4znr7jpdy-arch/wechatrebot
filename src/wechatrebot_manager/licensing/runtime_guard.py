@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from functools import wraps
+from http.client import HTTPConnection, HTTPException
 import inspect
 import logging
 import os
@@ -15,10 +17,9 @@ from pathlib import Path
 import threading
 import time
 from typing import Callable
-from urllib.request import ProxyHandler, Request, build_opener
 
 from ..port_config import load_runtime_ports
-from .client import CLOCK_ROLLBACK_TOLERANCE, LicenseClient, _NoRedirect
+from .client import CLOCK_ROLLBACK_TOLERANCE, LicenseClient
 from .config import load_channel
 from .protocol import ACCOUNT_PATTERN, FREE_MODEL_MARKER, LicenseError, parse_json
 
@@ -94,11 +95,19 @@ def probe_account(install_root: str | Path | None = None) -> str:
         # Keep it denied without falling back to another installation's port.
         return ""
     try:
-        request = Request(f"http://127.0.0.1:{port}/api/health", method="GET")
-        # Match the manager's health budget: a fresh response can take longer
-        # than 0.5s while the bridge verifies HOOK connectivity during startup.
-        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=2.0) as response:
-            raw = response.read(16_385)
+        # Query the configured loopback port afresh. A general URL opener also
+        # loads the Windows TLS trust store on every plain HTTP request.
+        # HTTPConnection neither reads proxy settings nor follows redirects.
+        with closing(HTTPConnection("127.0.0.1", port, timeout=2.0)) as connection:
+            connection.request("GET", "/api/health")
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise ValueError()
+                if response.length is not None and response.length > 16_384:
+                    raise ValueError()
+                raw = response.read(16_385)
+                if response.length:
+                    raise ValueError()  # Incomplete Content-Length, even if the prefix parses.
         if len(raw) > 16_384:
             raise ValueError()
         value = parse_json(raw)
@@ -112,7 +121,7 @@ def probe_account(install_root: str | Path | None = None) -> str:
         if value.get("wechat_logged_in") is not True or not isinstance(account, str) or not ACCOUNT_PATTERN.fullmatch(account):
             raise ValueError()
         return account
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, HTTPException, ValueError, TypeError) as exc:
         raise LicenseError(
             "account_status_unavailable", "微信账号状态暂时不可用，正在重新确认连接。"
         ) from exc

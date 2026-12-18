@@ -6,7 +6,7 @@ response, exception text, provider metadata or chat identity to this boundary.
 """
 from __future__ import annotations
 
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import logging
@@ -21,7 +21,8 @@ _PROGRESS = ContextVar("wechatrebot_search_progress", default=False)
 # dedicated handler and preserves this module's source name in the log.
 _LOGGER = logging.getLogger("astrbot" if __name__.startswith("astrbot.") else "wechatrebot.reply_trace")
 _STAGES = frozenset({"received", "policy", "debounce", "decision", "session", "prepare",
-                     "memory", "model", "search", "progress", "send", "pipeline"})
+                     "memory", "model", "search", "progress", "send", "pipeline",
+                     "intake", "entry_check", "organize", "transition", "response_hooks", "decorate"})
 _STATUSES = frozenset({"pending", "success", "failed", "cancelled", "skipped"})
 _MAX_EVENTS = 512
 
@@ -86,6 +87,8 @@ def trace_received(event):
                     type(item).__name__ == "At" and str(item.qq) == bot
                     for item in event.get_messages() or ()
                 )
+                # Capture the original At before plugins can rewrite the wake flag.
+                event.set_extra("_wechatrebot_direct_mention", state["mentioned"])
             except (AttributeError, TypeError, ValueError):
                 pass
         _emit(state, "received", "point", "success")
@@ -189,6 +192,14 @@ async def trace_session_lock(event, lock):
         with trace_stage(event, "session"):
             await stack.enter_async_context(lock)
         yield
+
+
+def trace_mention_stage(event, stage):
+    """Only expand an already identified @ trace, without logging other group chatter."""
+    state = event.get_extra(_EXTRA) if hasattr(event, "get_extra") else None
+    if isinstance(state, dict) and state.get("mentioned") is True:
+        return trace_stage(event, stage)
+    return nullcontext()
 
 
 @contextmanager

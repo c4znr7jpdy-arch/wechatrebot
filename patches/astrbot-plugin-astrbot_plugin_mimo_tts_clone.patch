@@ -665,15 +665,15 @@ index 37f678f..2b33ac7 100644
  
      @filter.command("tts音色列表", alias={"音色列表"})
      async def list_voices_command(self, event: AstrMessageEvent):
-@@ -1631,6 +1742,8 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
- 
-     @filter.on_decorating_result()
-     async def auto_tts_reply(self, event: AstrMessageEvent):
+@@ -1637,6 +1748,8 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
+         if self.plugin_config.reply_mode == "text_only":
+             self.logger.info("[mimo-tts] auto tts skipped: reply mode text_only")
+             return
 +        if not await self._voice_allowed(event):
 +            return
-         if not self.plugin_config.auto_tts_enabled:
-             self.logger.info("[mimo-tts] auto tts skipped: feature disabled")
-             return
+         access_decision = self._auto_tts_access_decision(event)
+         if not access_decision["allowed"]:
+             self.logger.info("[mimo-tts] auto tts skipped: %s", access_decision["reason"])
 @@ -1708,6 +1821,9 @@ class MimoTTSClonePlugin(PagesAPIMixin, Star):
              clip_log_text(text),
          )

@@ -1,0 +1,232 @@
+diff --git a/core/framework_llm_adapter.py b/core/framework_llm_adapter.py
+--- a/core/framework_llm_adapter.py
++++ b/core/framework_llm_adapter.py
+@@ -54,6 +54,27 @@
+         logger.info(f" - refine_provider_id: {config.refine_provider_id}")
+         logger.info(f" - reinforce_provider_id: {config.reinforce_provider_id}")
+ 
++        def supports_chat(provider, meta):
++            # 图片服务也可能走 OpenAI 聊天协议。按实际服务类型筛选，兼容旧版配置。
++            if meta.provider_type != ProviderType.CHAT_COMPLETION:
++                return False
++            settings = getattr(provider, "provider_config", None)
++            if settings is None:
++                return True
++            if not hasattr(settings, "get"):
++                return False
++            kind = str(settings.get("service_kind") or "").strip().lower()
++            if kind and kind not in {"chat", "conversation", "chat_completion", "openai_chat_completion"}:
++                return False
++            modalities = settings.get("modalities")
++            if isinstance(modalities, str):
++                modalities = modalities.split(",")
++            if not modalities:
++                return True
++            return isinstance(modalities, (list, tuple, set)) and any(
++                str(value).strip().lower() == "text" for value in modalities
++            )
++
+         # 获取所有可用的Provider列表作为备选
+         available_providers = []
+         try:
+@@ -63,7 +84,7 @@
+ 
+             for provider in all_providers:
+                 provider_meta = provider.meta()
+-                if provider_meta.provider_type == ProviderType.CHAT_COMPLETION:
++                if supports_chat(provider, provider_meta):
+                     available_providers.append(provider)
+                     logger.debug(f" Provider {provider_meta.id} 可用 (类型: {provider_meta.provider_type.value})")
+ 
+@@ -92,6 +113,14 @@
+                 )
+             return
+         
++        # 未指定或绑定失效时优先使用框架默认聊天模型。显式有效绑定优先级更高。
++        try:
++            default_chat = self.context.get_using_provider()
++        except Exception:
++            default_chat = None
++        if default_chat is not None:
++            available_providers.sort(key=lambda provider: provider is not default_chat)
++
+         # 初始化筛选Provider
+         if config.filter_provider_id:
+             self.filter_provider = self.context.get_provider_by_id(config.filter_provider_id)
+@@ -104,8 +133,8 @@
+             else:
+                 # 检查Provider类型
+                 provider_meta = self.filter_provider.meta()
+-                if provider_meta.provider_type != ProviderType.CHAT_COMPLETION:
+-                    logger.error(f"筛选Provider类型错误: {config.filter_provider_id} 是 {provider_meta.provider_type.value} 类型，需要 {ProviderType.CHAT_COMPLETION.value} 类型")
++                if not supports_chat(self.filter_provider, provider_meta):
++                    logger.warning("筛选模型不支持文本对话，尝试使用可用的聊天模型")
+                     self.filter_provider = None
+                     # 尝试使用备选Provider
+                     if available_providers:
+@@ -135,8 +164,8 @@
+             else:
+                 # 检查Provider类型
+                 provider_meta = self.refine_provider.meta()
+-                if provider_meta.provider_type != ProviderType.CHAT_COMPLETION:
+-                    logger.error(f"提炼Provider类型错误: {config.refine_provider_id} 是 {provider_meta.provider_type.value} 类型，需要 {ProviderType.CHAT_COMPLETION.value} 类型")
++                if not supports_chat(self.refine_provider, provider_meta):
++                    logger.warning("提炼模型不支持文本对话，尝试使用可用的聊天模型")
+                     self.refine_provider = None
+                     # 尝试使用备选Provider
+                     for provider in available_providers:
+@@ -168,8 +197,8 @@
+             else:
+                 # 检查Provider类型
+                 provider_meta = self.reinforce_provider.meta()
+-                if provider_meta.provider_type != ProviderType.CHAT_COMPLETION:
+-                    logger.error(f"强化Provider类型错误: {config.reinforce_provider_id} 是 {provider_meta.provider_type.value} 类型，需要 {ProviderType.CHAT_COMPLETION.value} 类型")
++                if not supports_chat(self.reinforce_provider, provider_meta):
++                    logger.warning("强化模型不支持文本对话，尝试使用可用的聊天模型")
+                     self.reinforce_provider = None
+                     # 尝试使用备选Provider
+                     for provider in available_providers:
+@@ -267,6 +296,9 @@
+         return value
+ 
+     def _set_filter_cache(self, key: str, value: Optional[str]) -> None:
++        # 筛选缓存只保留短文本，避免异常图片响应长期占用内存。
++        if not isinstance(value, str) or len(value) > 4096:
++            return
+         if len(self._filter_cache) >= self._filter_cache_max_size:
+             oldest_key = min(
+                 self._filter_cache,
+@@ -296,7 +328,7 @@
+             return response.completion_text if response else None
+         except Exception as e:
+             self.call_stats['filter']['errors'] += 1
+-            logger.error(f"筛选模型调用失败: {e}")
++            logger.error("筛选模型调用失败 (%s)", type(e).__name__)
+             return None
+         finally:
+             elapsed_time = time.time() - start_time
+@@ -332,7 +364,7 @@
+                     )
+                     return response.completion_text if response else None
+                 except Exception as e:
+-                    logger.error(f"备选Provider调用失败: {e}")
++                    logger.error("备选模型调用失败 (%s)", type(e).__name__)
+                     return None
+             else:
+                 logger.error("没有可用的Provider，无法执行筛选任务")
+diff --git a/services/state/affection_manager.py b/services/state/affection_manager.py
+--- a/services/state/affection_manager.py
++++ b/services/state/affection_manager.py
+@@ -521,9 +521,11 @@
+     
+     
+     async def analyze_interaction_type(self, group_id: str, user_id: str, message: str) -> InteractionType:
+-        """使用LLM主分析，规则作为备选"""
+-        try:
+-            # 首先使用LLM进行智能分析
++        """实时模型筛选关闭时仅用本地规则，保留好感度结算。"""
++        if not getattr(self.config, "enable_realtime_llm_filter", False):
++            return self._rule_based_interaction_analysis(message) or InteractionType.CHAT
++
++        try:
+             current_mood = await self.get_current_mood(group_id)
+             mood_context = f"当前心情：{current_mood.description}" if current_mood else "心情未知"
+             
+@@ -573,26 +575,25 @@
+                     )
+                     
+                     if response:
+-                        result = response.strip().lower()
+-                        try:
+-                            return InteractionType(result)
+-                        except ValueError:
+-                            # LLM返回无效结果，使用规则作为备选
+-                            self._logger.warning(f"LLM返回无效的交互类型: {result}，使用规则分析作为备选")
+-                            rule_based_type = self._rule_based_interaction_analysis(message)
+-                            return rule_based_type if rule_based_type else InteractionType.CHAT
++                        # 分类只允许短枚举。不要复制、解析或记录整段异常响应（可能是图片）。
++                        if isinstance(response, str) and len(response) <= 64:
++                            try:
++                                return InteractionType(response.strip().lower())
++                            except ValueError:
++                                pass
++                        self._logger.warning("交互分类结果无效，改用本地规则")
+                 except Exception as e:
+-                    self._logger.error(f"框架适配器分析交互类型失败: {e}，使用规则分析作为备选")
+-            
+-        except Exception as e:
+-            self._logger.error(f"LLM分析交互类型失败: {e}，使用规则分析作为备选")
++                    self._logger.warning("模型交互分类失败 (%s)，改用本地规则", type(e).__name__)
++            
++        except Exception as e:
++            self._logger.warning("交互分类失败 (%s)，改用本地规则", type(e).__name__)
+         
+         # 如果LLM分析失败，使用基于规则的备选方案
+         rule_based_type = self._rule_based_interaction_analysis(message)
+         return rule_based_type if rule_based_type else InteractionType.CHAT
+     
+     def _rule_based_interaction_analysis(self, message: str) -> Optional[InteractionType]:
+-        """基于规则的交互类型分析（备选方案，当LLM分析失败时使用）"""
++        """实时模型筛选关闭或不可用时，用本地规则识别交互。"""
+         message_lower = message.lower().strip()
+         
+         # 明确的赞美词汇
+@@ -626,33 +627,31 @@
+         # 威胁词汇
+         threat_keywords = ['威胁', '杀', '打死', '弄死', '干掉', '揍', '打你']
+         
+-        # 检查赞美
+-        for keyword in compliment_keywords:
+-            if keyword in message_lower:
+-                self._logger.info(f"规则匹配到赞美关键词 '{keyword}' 在消息 '{message}' 中")
+-                return InteractionType.COMPLIMENT
+-        
+-        # 检查感谢
+-        for keyword in thanks_keywords:
+-            if keyword in message_lower:
+-                return InteractionType.THANKS
+-        
+-        # 检查问候
+-        for keyword in care_keywords:
+-            if keyword in message_lower:
+-                return InteractionType.CARE
+-                
+-        # 检查威胁
+-        for keyword in threat_keywords:
+-            if keyword in message_lower:
+-                return InteractionType.THREAT
+-        
+-        # 检查侮辱
+-        for keyword in negative_keywords:
+-            if keyword in message_lower:
+-                return InteractionType.INSULT
+-        
+-        # 如果都没匹配到，返回None让LLM分析
++        # @昵称不参与情感判断。单字片段容易误伤“操作系统”“6点见”等普通对话。
++        if message_lower.startswith("@"):
++            parts = message_lower.split(maxsplit=1)
++            if len(parts) == 1:
++                return None
++            message_lower = parts[1]
++        standalone = message_lower.strip("，。！？!?,. ~～")
++        for keywords, kind in (
++            (compliment_keywords, InteractionType.COMPLIMENT),
++            (thanks_keywords, InteractionType.THANKS),
++            (care_keywords, InteractionType.CARE),
++            (threat_keywords, InteractionType.THREAT),
++            (negative_keywords, InteractionType.INSULT),
++        ):
++            for keyword in keywords:
++                if kind in {InteractionType.INSULT, InteractionType.THREAT}:
++                    if standalone == keyword or standalone in {"你" + keyword, "你是" + keyword, "你个" + keyword}:
++                        return kind
++                elif len(keyword) == 1 or keyword in {"hi", "nb", "好啊", "好呀", "好的", "666"}:
++                    if standalone == keyword:
++                        return kind
++                elif keyword in message_lower:
++                    return kind
++
++        # 没有明确命中时按普通聊天处理
+         return None
+ 
+     async def update_affection(self, group_id: str, user_id: str, 
