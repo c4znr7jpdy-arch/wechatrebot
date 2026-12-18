@@ -262,7 +262,7 @@ def test_direct_mention_reflection_is_scheduled_after_delivery(
 
     class Event:
         def __init__(self):
-            self.extra = {}
+            self.extra = {"_wechatrebot_direct_mention": True}
             self.is_at_or_wake_command = True
 
         def get_platform_id(self):
@@ -280,8 +280,12 @@ def test_direct_mention_reflection_is_scheduled_after_delivery(
     event = Event()
     plugin = type("Plugin", (), {})()
     plugin._ensure_plugin_ready = lambda **_: asyncio.sleep(0, result=(True, ""))
-    plugin.event_handler = type("Handler", (), {"handle_memory_reflection": lambda *_: None})()
-    plugin._create_tracked_task = lambda coro: asyncio.create_task(coro)
+    observed = []
+
+    async def handle(self, item, resp):
+        observed.append((item, resp))
+
+    plugin.event_handler = type("Handler", (), {"handle_memory_reflection": handle})()
     plugin._run_deferred_memory_reflection = run_reflect.__get__(plugin)
     response = type("Response", (), {
         "role": "assistant", "tools_call_name": [],
@@ -294,8 +298,11 @@ def test_direct_mention_reflection_is_scheduled_after_delivery(
     plugin._create_tracked_task = scheduled.append
     asyncio.run(after_send(plugin, event))
     assert event.get_extra("_livingmemory_deferred_reflection") is None
+    asyncio.run(after_send(plugin, event))
     assert len(scheduled) == 1
-    scheduled[0].close()
+    assert not observed
+    asyncio.run(scheduled[0])
+    assert observed == [(event, response)]
 
 
 def test_tool_call_response_keeps_synchronous_reflection_path(
@@ -314,7 +321,7 @@ def test_tool_call_response_keeps_synchronous_reflection_path(
             return "room@chatroom"
 
         def get_extra(self, key, default=None):
-            return default
+            return key == "_wechatrebot_direct_mention"
 
         def set_extra(self, key, value):
             raise AssertionError("tool-call reflection must not be deferred")

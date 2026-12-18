@@ -94,6 +94,7 @@ def test_fast_provider_is_opt_in_and_does_not_replace_explicit_selection(patched
 
     normal = Provider()
     fast = Provider()
+    fast.provider_config = {"modalities": ["text", "tool_use"]}
 
     class Context:
         def get_config(self, **_kwargs):
@@ -125,13 +126,19 @@ def test_fast_provider_is_opt_in_and_does_not_replace_explicit_selection(patched
     assert select(Event(), context) is selected
 
     class NoSelection(Event):
-        def get_extra(self, _key):
-            return None
+        def get_extra(self, key):
+            return key == "_wechatrebot_direct_mention"
 
     assert select(NoSelection(), Context()) is fast
+    wake_only = NoSelection()
+    wake_only.get_extra = lambda key: None
+    assert select(wake_only, Context()) is normal
 
-    fast.provider_config = {"modalities": ["text"]}
-    assert select(NoSelection(), Context()) is normal
+    for cfg in ({}, {"modalities": []}, {"modalities": ["text"]},
+                {"modalities": ["tool_use"], "enable": False},
+                {"modalities": ["tool_use"], "service_kind": "embedding"}):
+        fast.provider_config = cfg
+        assert select(NoSelection(), Context()) is normal
 
 
 def test_concurrent_events_reuse_random_ids_without_chat_or_body(traced):
