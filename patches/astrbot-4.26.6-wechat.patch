@@ -677,15 +677,96 @@ index a69cb91..f60f2b7 100644
 diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/astrbot/dashboard/services/config_service.py
 --- a/official/astrbot/dashboard/services/config_service.py
 +++ b/expected/astrbot/dashboard/services/config_service.py
-@@ -4,6 +4,7 @@
+@@ -3,7 +3,9 @@
+ import asyncio
  import copy
  import inspect
++import json
  import os
 +import time
  import traceback
  from pathlib import Path
  from typing import Any
-@@ -762,7 +763,7 @@
+@@ -449,6 +451,44 @@
+     config.save_config(post_config)
+ 
+ 
++def _chat_runtime(lifecycle) -> dict:
++    """Report actual local bindings, never testing an upstream model."""
++    providers = lifecycle.provider_manager
++    chats = {id(item) for item in providers.provider_insts}
++    loaded = {key: item for key, item in providers.inst_map.items() if id(item) in chats}
++    settings = lifecycle.astrbot_config_mgr.confs["default"]["provider_settings"]
++    selected = settings.get("default_provider_id")
++    current = lifecycle.star_context.get_using_provider()
++    local = settings.get("agent_runner_type", "local") == "local"
++    compression = None
++    if local:
++        scheduler = lifecycle.pipeline_scheduler_mapping.get("default")
++        for stage in getattr(scheduler, "stages", ()):
++            request = getattr(stage, "agent_sub_stage", None)
++            agent = getattr(request, "agent_sub_stage", None)
++            if hasattr(agent, "main_agent_cfg"):
++                compression = agent.main_agent_cfg.llm_compress_provider_id
++                break
++    return {
++        "loaded": list(loaded),
++        "reply": selected if current is not None and loaded.get(selected) is current else None,
++        "local": local,
++        "compression": compression,
++    }
++
++
++def _supports_analysis_switch(metadata) -> bool:
++    module = "astrbot_plugin_angel_heart"
++    return (
++        metadata.name == module
++        and metadata.module_path == f"data.plugins.{module}.main"
++        and os.getenv("WECHATREBOT_DISABLE_ANALYSIS_HOT_SWITCH") != "1"
++        and (not metadata.activated or callable(
++            getattr(metadata.star_cls, "_commercial_analysis_binding", None)
++        ))
++    )
++
++
+ class ConfigProfileService:
+     def __init__(
+         self,
+@@ -473,8 +513,11 @@
+             ),
+         }
+ 
+-    def get_system_config(self) -> dict:
+-        return self.get_system_schema()
++    def get_system_config(self, *, model_switch: bool = False) -> dict:
++        result = self.get_system_schema()
++        if model_switch:
++            result["chat_runtime"] = _chat_runtime(self.core_lifecycle)
++        return result
+ 
+     def list_profiles(self) -> dict:
+         return {"info_list": self.acm.get_conf_list()}
+@@ -554,11 +597,19 @@
+             _set_nested_value(config, ("dashboard", "totp", "secret"), "")
+             _set_nested_value(config, ("dashboard", "totp", "recovery_code_hash"), "")
+ 
++        switching = (config_id == "default"
++                     and (current_config.get("provider_settings") or {}).get("default_provider_id")
++                     != (config.get("provider_settings") or {}).get("default_provider_id"))
++        started = time.monotonic()
+         set_pending_totp_secret(None)
+         save_config(config, self.acm.confs[config_id], is_core=True)
+         if protected_2fa_changed and self.db is not None:
+             await revoke_user_trusted_devices(self.db)
++        saved = time.monotonic()
+         await self.core_lifecycle.reload_pipeline_scheduler(config_id)
++        if switching:
++            logger.info("model_switch save_ms=%.1f pipeline_ms=%.1f",
++                        (saved - started) * 1000, (time.monotonic() - saved) * 1000)
+         warning = await _validate_neo_connectivity(config)
+         if warning:
+             return f"保存成功。{warning}"
+@@ -762,7 +813,7 @@
          }
  
      def get_plugin_config(self, plugin_name: str) -> dict:
@@ -694,7 +775,20 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
  
          for plugin_md in star_registry:
              if plugin_md.name != plugin_name:
-@@ -906,16 +907,30 @@
+@@ -770,6 +821,12 @@
+             if not plugin_md.config:
+                 break
+             result["config"] = plugin_md.config
++            if _supports_analysis_switch(plugin_md):
++                result["analysis_switch"] = {
++                    "active": plugin_md.activated,
++                    "binding": (plugin_md.star_cls._commercial_analysis_binding()
++                                if plugin_md.activated else None),
++                }
+             result["metadata"] = {
+                 plugin_name: {
+                     "description": f"{plugin_name} 配置",
+@@ -906,16 +963,89 @@
  
          return scope, name, key_path, metadata, metadata.config
  
@@ -711,12 +805,71 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
 +            raise RuntimeError("功能未确认新配置")
 +        return state
 +
++    def _apply_analysis_switch(self, metadata, previous, candidate, intent):
++        """Called under the config lock. No await between publication and verification."""
++        if (not isinstance(intent, dict) or not _supports_analysis_switch(metadata)
++                or intent.get("active") is not metadata.activated
++                or self.core_lifecycle.plugin_manager._pm_lock.locked()):
++            raise ValueError("功能状态已改变，请重新读取模型设置。")
++        old_id = str(previous.get("analyzer_model") or "").strip()
++        target = candidate.get("analyzer_model")
++        if (not isinstance(target, str) or not target or target == old_id
++                or (old_id and old_id != intent.get("previous"))
++                or candidate != {**previous, "analyzer_model": target}):
++            raise ValueError("只允许同步跟随默认回复模型的主动接话模型。")
++        runtime = _chat_runtime(self.core_lifecycle)
++        if (target != runtime["reply"]
++                or (runtime["local"] and runtime["compression"] != target)):
++            raise ValueError("默认回复模型已改变或尚未加载，请重新读取模型设置。")
++
++        config = metadata.config
++        instance = metadata.star_cls
++        original_binding = instance._commercial_analysis_binding() if metadata.activated else None
++        path = Path(config.config_path)
++
++        def persisted():
++            return json.loads(path.read_text(encoding="utf-8-sig"))
++
++        if persisted() != previous:
++            raise ValueError("磁盘配置已改变，请重新读取后再保存。")
++        expected = {**previous, "analyzer_model": target}
++        try:
++            config.write_snapshot(expected)
++            config["analyzer_model"] = target
++            current = self.get_plugin_metadata_by_name(metadata.name)
++            if (current is not metadata or current.star_cls is not instance
++                    or current.activated is not intent["active"] or current.config is not config
++                    or dict(config) != expected or persisted() != expected
++                    or (current.activated and instance._commercial_analysis_binding() != target)):
++                raise RuntimeError("analysis binding verification failed")
++        except Exception:
++            try:
++                if dict(config) == expected:
++                    if "analyzer_model" in previous:
++                        config["analyzer_model"] = previous["analyzer_model"]
++                    else:
++                        config.pop("analyzer_model", None)
++                if persisted() == expected:
++                    config.write_snapshot(previous)
++                if (dict(config) != previous or persisted() != previous
++                        or self.get_plugin_metadata_by_name(metadata.name) is not metadata
++                        or metadata.star_cls is not instance or metadata.config is not config
++                        or metadata.activated is not intent["active"]
++                        or (metadata.activated and instance._commercial_analysis_binding() != original_binding)):
++                    raise RuntimeError("analysis binding restore unconfirmed")
++            except Exception:
++                raise ValueError("主动接话模型恢复未确认，请重新读取设置并检查运行记录。") from None
++            raise ValueError("主动接话模型未同步，已恢复原设置。") from None
++        return "applied" if metadata.activated else "pending_enable"
++
      async def save_plugin_configs(
          self,
          post_configs: dict,
          plugin_name: str,
 -    ) -> None:
 +        base_revision: str | None = None,
++        *,
++        analysis_switch: dict | None = None,
 +    ) -> dict:
          metadata = self.get_plugin_metadata_by_name(plugin_name)
          if not metadata:
@@ -728,7 +881,7 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
  
          errors, post_configs = validate_config(
              post_configs,
-@@ -924,8 +939,72 @@
+@@ -924,8 +1054,81 @@
          )
          if errors:
              raise ValueError(f"格式校验未通过: {errors}")
@@ -751,6 +904,15 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
 +                    previous, ensure_ascii=False, sort_keys=True,
 +                    separators=(",", ":")).encode("utf-8")).hexdigest() != base_revision:
 +                raise ValueError("配置已被其他页面修改，请重新读取后再保存。")
++            if analysis_switch is not None:
++                if not base_revision:
++                    raise ValueError("切换前请重新读取配置版本。")
++                state = self._apply_analysis_switch(metadata, previous, post_configs, analysis_switch)
++                revision = hashlib.sha256(json.dumps(
++                    dict(metadata.config), ensure_ascii=False, sort_keys=True,
++                    separators=(",", ":")).encode("utf-8")).hexdigest()
++                return {"hot_apply": {"verified": True, "revision": revision,
++                        "state": state, "mode": "analysis_switch"}}
 +            previous_instance = metadata.star_cls
 +            was_active = metadata.activated
 +            module_path = metadata.module_path
@@ -803,7 +965,7 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
  
      async def save_plugin_configs_from_dashboard_payload(
          self,
-@@ -935,7 +1014,7 @@
+@@ -935,7 +1138,7 @@
      ) -> str:
          post_configs = payload if isinstance(payload, dict) else {}
          await self.save_plugin_configs(post_configs, plugin_name)
@@ -812,7 +974,7 @@ diff --git a/official/astrbot/dashboard/services/config_service.py b/expected/as
  
      async def upload_config_file(
          self,
-@@ -1682,11 +1761,36 @@
+@@ -1682,11 +1885,36 @@
              "status": "unavailable",
              "error": None,
          }
@@ -867,9 +1029,16 @@ diff --git a/official/astrbot/dashboard/api/plugins.py b/expected/astrbot/dashbo
      )
  
  
-@@ -970,10 +968,8 @@
+@@ -969,11 +967,15 @@
+     body = _model_dict(payload)
      config = body.get("config")
      config = config if isinstance(config, dict) else body
++    if "analysis_switch" in body:
++        if not isinstance(body["analysis_switch"], dict):
++            raise ValueError("主动接话模型同步参数无效。")
++        return ok(await service.save_plugin_configs(
++            config, plugin_id, body.get("base_revision"), analysis_switch=body["analysis_switch"],
++        ))
      return ok(
 -        message=await service.save_plugin_configs_from_dashboard_payload(
 -            config,
@@ -2202,3 +2371,45 @@ diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stage
  
                      if build_result is None:
                          if llm_error_message := event.get_extra(
+diff --git a/official/astrbot/dashboard/api/config_profiles.py b/expected/astrbot/dashboard/api/config_profiles.py
+--- a/official/astrbot/dashboard/api/config_profiles.py
++++ b/expected/astrbot/dashboard/api/config_profiles.py
+@@ -147,10 +147,11 @@
+ 
+ @router.get("/system-config")
+ async def get_system_config(
+-    _auth: AuthContext = Depends(require_config_scope),
+-    service: ConfigProfileService = Depends(get_service),
+-):
+-    return ok(service.get_system_config())
++    model_switch: bool = False,
++    _auth: AuthContext = Depends(require_config_scope),
++    service: ConfigProfileService = Depends(get_service),
++):
++    return ok(service.get_system_config(model_switch=model_switch))
+ 
+ 
+ @router.get("/system-config/runtime")
+diff --git a/official/astrbot/core/config/astrbot_config.py b/expected/astrbot/core/config/astrbot_config.py
+--- a/official/astrbot/core/config/astrbot_config.py
++++ b/expected/astrbot/core/config/astrbot_config.py
+@@ -231,6 +231,10 @@
+         """
+         if replace_config:
+             self.update(replace_config)
++        self.write_snapshot(self, indent=indent)
++
++    def write_snapshot(self, values: dict, *, indent: int = 2) -> None:
++        """Persist a candidate without publishing it to live readers first."""
+         directory = os.path.dirname(os.path.abspath(self.config_path)) or "."
+         fd, temp_path = tempfile.mkstemp(
+             dir=directory,
+@@ -239,7 +243,7 @@
+         )
+         try:
+             with os.fdopen(fd, "w", encoding="utf-8-sig") as f:
+-                json.dump(self, f, indent=indent, ensure_ascii=False)
++                json.dump(values, f, indent=indent, ensure_ascii=False)
+                 f.flush()
+                 os.fsync(f.fileno())
+             os.replace(temp_path, self.config_path)

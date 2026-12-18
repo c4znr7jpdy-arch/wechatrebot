@@ -1,0 +1,95 @@
+diff --git a/main.py b/main.py
+--- a/main.py
++++ b/main.py
+@@ -322,6 +322,21 @@
+                         )
+ 
+     # --- 内部方法 ---
++    def _commercial_analysis_binding(self) -> str | None:
++        """Check the actual consumers without sending an inference request."""
++        analyzer = self.secretary.llm_analyzer
++        model_id = self.config_manager.analyzer_model
++        if (analyzer.analyzer_model_name != model_id
++                or self.front_desk.config_manager.analyzer_model != model_id):
++            return None
++        if not model_id:
++            return ""
++        provider = analyzer.context.get_provider_by_id(model_id)
++        if (provider is None or self.front_desk.astr_context.get_provider_by_id(model_id) is not provider
++                or not any(item is provider for item in self.context.get_all_providers())):
++            return None
++        return model_id
++
+     def on_config_saved(self):
+         """WebUI 保存全局配置后的热生效钩子。
+ 
+diff --git a/core/llm_analyzer.py b/core/llm_analyzer.py
+--- a/core/llm_analyzer.py
++++ b/core/llm_analyzer.py
+@@ -66,7 +66,7 @@
+         strategy_guide: str = None,
+         config_manager=None,
+     ):
+-        self.analyzer_model_name = analyzer_model_name
++        self._initial_model_name = analyzer_model_name
+         self.context = context  # 存储 context 对象，用于动态获取 provider
+         self.strategy_guide = strategy_guide or ""  # 存储策略指导文本
+         self.config_manager = config_manager  # 存储 config_manager 对象，用于访问配置
+@@ -98,6 +98,14 @@
+         if not self.analyzer_model_name:
+             logger.warning("AngelHeart的分析模型未配置，功能将受限。")
+ 
++    @property
++    def analyzer_model_name(self) -> str:
++        # The manager shares the live plugin config with private compression.
++        # An explicitly cleared binding must not fall back to the startup ID.
++        if self.config_manager is not None:
++            return self.config_manager.analyzer_model
++        return self._initial_model_name
++
+     def reload_config(self, new_config_manager):
+         """重新加载配置"""
+         self.config_manager = new_config_manager
+@@ -133,7 +141,7 @@
+         """
+         return self._parse_and_validate_decision(response_text, alias, chat_id)
+ 
+-    async def _call_ai_model(self, prompt: str, chat_id: str) -> str:
++    async def _call_ai_model(self, prompt: str, chat_id: str, model_id: str) -> str:
+         """
+         调用AI模型并返回响应文本，包含3秒后自动重试1次机制
+         """
+@@ -145,11 +153,11 @@
+             logger.info(prompt)
+             logger.info("----------------------------------------")
+ 
+-        # 动态获取 provider
+-        provider = self.context.get_provider_by_id(self.analyzer_model_name)
++        # Resolve once per analysis, including retries that span a model switch.
++        provider = self.context.get_provider_by_id(model_id)
+         if not provider:
+             logger.warning(
+-                f"AngelHeart分析器: 未找到名为 '{self.analyzer_model_name}' 的分析模型提供商。"
++                f"AngelHeart分析器: 未找到名为 '{model_id}' 的分析模型提供商。"
+             )
+             raise Exception("未找到分析模型提供商")
+ 
+@@ -252,7 +260,8 @@
+         cm = self.config_manager.for_chat(chat_id) if self.config_manager else None
+         alias = cm.alias if cm else "AngelHeart"
+ 
+-        if not self.analyzer_model_name:
++        model_id = self.analyzer_model_name
++        if not model_id:
+             logger.debug("AngelHeart分析器: 分析模型未配置, 跳过分析。")
+             # 返回一个默认的不参与决策
+             return SecretaryDecision(
+@@ -292,7 +301,7 @@
+ 
+         response_text = ""
+         try:
+-            response_text = await self._call_ai_model(prompt, chat_id)
++            response_text = await self._call_ai_model(prompt, chat_id, model_id)
+             # 调用新方法解析和验证响应，并传递 alias
+             return self._parse_response(response_text, alias, chat_id)
+         except (json.JSONDecodeError, KeyError) as e:

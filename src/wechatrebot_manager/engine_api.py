@@ -40,6 +40,12 @@ _LONG_MEME_REQUEST_PATHS = frozenset({
 })
 
 _PROVIDER_TEST_KINDS = frozenset({"chat", "embedding", "image", "voice", "stt", "tts", "rerank"})
+_SWITCH_CONFIG = "/api/v1/system-config?model_switch=true"
+_ANALYSIS_MODULE = "astrbot_plugin_angel_heart"
+
+
+class EngineRequestTimeout(EngineUnavailableError):
+    """The local engine may have accepted a write even if its response was lost."""
 
 
 def _base64url(value: bytes) -> str:
@@ -135,10 +141,10 @@ class EngineApiClient:
         except HTTPError as exc:
             return exc.code, dict(exc.headers.items()), exc.read()
         except (TimeoutError, socket.timeout) as exc:
-            raise EngineUnavailableError("操作等待超时，后台可能仍在处理；请刷新已安装列表确认结果。") from exc
+            raise EngineRequestTimeout("操作等待超时，后台可能仍在处理；请刷新已安装列表确认结果。") from exc
         except URLError as exc:
             if isinstance(exc.reason, (TimeoutError, socket.timeout)):
-                raise EngineUnavailableError("操作等待超时，后台可能仍在处理；请刷新已安装列表确认结果。") from exc
+                raise EngineRequestTimeout("操作等待超时，后台可能仍在处理；请刷新已安装列表确认结果。") from exc
             raise EngineUnavailableError("回复引擎尚未在线，请先在运行中心启动机器人。") from exc
         except OSError as exc:
             raise EngineUnavailableError("回复引擎尚未在线，请先在运行中心启动机器人。") from exc
@@ -163,10 +169,7 @@ class EngineApiClient:
 
     def is_available(self) -> bool:
         try:
-            plugins = self.request("GET", "/api/v1/plugins")
-            if not isinstance(plugins, list):
-                raise PluginCenterError("无法确认功能运行状态，请刷新后重试。")
-            return True
+            return self.probe_plugins() is not None
         except EngineUnavailableError:
             return False
 
@@ -237,8 +240,34 @@ class EngineApiClient:
             [item for item in providers if isinstance(item, dict)],
         )
 
-    def set_default_provider(self, provider_id: str) -> None:
-        system = self.request("GET", "/api/v1/system-config")
+    def probe_plugins(self) -> list[dict[str, Any]] | None:
+        """Distinguish timeouts from offline probes and return a request-local snapshot."""
+        try:
+            plugins = self.request("GET", "/api/v1/plugins")
+        except EngineRequestTimeout:
+            raise
+        except EngineUnavailableError:
+            return None
+        if not isinstance(plugins, list):
+            raise PluginCenterError("无法确认功能运行状态，请刷新后重试。")
+        return plugins
+
+    def confirm_default_provider(self, provider_id: str, *, require_runtime: bool = False) -> None:
+        response = self.request("GET", _SWITCH_CONFIG)
+        config = response.get("config") if isinstance(response, dict) else None
+        settings = config.get("provider_settings") if isinstance(config, dict) else None
+        if (not isinstance(settings, dict) or settings.get("default_provider_id") != provider_id
+                or settings.get("llm_compress_provider_id") != provider_id
+                or settings.get("context_limit_reached_strategy") != "llm_compress"):
+            raise ConfigConflictError("默认回复或上下文压缩模型未确认，请重新读取模型设置。")
+        runtime = response.get("chat_runtime")
+        if require_runtime or runtime is not None:
+            if (not isinstance(runtime, dict) or runtime.get("reply") != provider_id
+                    or (runtime.get("local") is not False and runtime.get("compression") != provider_id)):
+                raise ConfigConflictError("模型设置已提交，但运行中的回复或压缩模型未确认。")
+
+    def set_default_provider(self, provider_id: str, *, switch: bool = False) -> str:
+        system = self.request("GET", _SWITCH_CONFIG if switch else "/api/v1/system-config")
         config = system.get("config") if isinstance(system, dict) else None
         if not isinstance(config, dict):
             raise PluginCenterError("无法读取当前模型设置，请刷新后重试。")
@@ -246,11 +275,28 @@ class EngineApiClient:
         if not isinstance(settings, dict):
             settings = {}
             config["provider_settings"] = settings
+        previous = str(settings.get("default_provider_id") or "")
+        runtime = system.get("chat_runtime") if switch else None
+        if runtime is not None and (not isinstance(runtime, dict)
+                or not isinstance(runtime.get("loaded"), list) or provider_id not in runtime["loaded"]):
+            raise ConfigConflictError("所选聊天模型尚未加载，请检查运行记录后再切换。")
         settings["request_max_retries"] = PROVIDER_REQUEST_MAX_ATTEMPTS
         settings["fallback_chat_models"] = []
         settings["default_provider_id"] = provider_id
         settings["context_limit_reached_strategy"] = "llm_compress"
         settings["llm_compress_provider_id"] = provider_id
+        if switch:
+            try:
+                self.request("PUT", "/api/v1/system-config", config)
+            except EngineRequestTimeout as exc:
+                # Never replay a write after losing the acknowledgement.
+                try:
+                    self.confirm_default_provider(provider_id, require_runtime=True)
+                except PluginCenterError:
+                    raise exc from None
+            else:
+                self.confirm_default_provider(provider_id, require_runtime=runtime is not None)
+            return previous
         self.request("PUT", "/api/v1/system-config", config)
         verified = self.request("GET", "/api/v1/system-config")
         verified_config = verified.get("config") if isinstance(verified, dict) else None
@@ -263,6 +309,7 @@ class EngineApiClient:
             verified_settings.get("default_provider_id") or ""
         ) != provider_id:
             raise PluginCenterError("模型设置已提交，但没有收到生效确认，请刷新后重试。")
+        return previous
 
     def save_provider(
         self,
@@ -495,8 +542,9 @@ class EngineApiClient:
                     "模型服务已删除，但服务连接清理未确认，请刷新后重试。"
                 )
 
-    def _registered_plugin(self, module_name: str) -> dict[str, Any]:
-        plugins = self.request("GET", "/api/v1/plugins")
+    def _registered_plugin(self, module_name: str, plugins: list | None = None) -> dict[str, Any]:
+        if plugins is None:
+            plugins = self.request("GET", "/api/v1/plugins")
         if not isinstance(plugins, list):
             raise PluginCenterError("无法确认功能运行状态，请刷新后重试。")
         matches = [p for p in plugins if isinstance(p, dict) and
@@ -505,14 +553,14 @@ class EngineApiClient:
             raise PluginCenterError("这项功能尚未正确加载，请检查运行记录；没有修改其他功能。")
         return matches[0]
 
-    def get_config(self, module_name: str) -> dict[str, Any]:
+    def get_config(self, module_name: str, *, plugins: list | None = None) -> dict[str, Any]:
         """Return a plugin configuration snapshot with its revision.
 
         Product-level settings pages use this to merge a small set of friendly
         controls into the full plugin configuration without discarding advanced
         fields owned by the plugin.
         """
-        registered = self._registered_plugin(module_name)
+        registered = self._registered_plugin(module_name, plugins)
         encoded = quote(str(registered["name"]), safe="")
         result = self.request("GET", f"/api/v1/plugins/{encoded}/config")
         if not isinstance(result, dict) or not isinstance(result.get("config"), dict):
@@ -522,7 +570,51 @@ class EngineApiClient:
             "revision": str(result.get("revision") or _json_revision(result["config"])),
             "hot_apply_supported": result.get("hot_apply_supported") is True,
             "activated": bool(registered.get("activated")),
+            **({"analysis_switch": result["analysis_switch"]} if "analysis_switch" in result else {}),
         }
+
+    def save_analysis_binding(
+        self, snapshot: dict[str, Any], config: dict[str, Any], previous: str,
+    ) -> dict[str, Any]:
+        """Reuse only this switch's snapshot. The engine rechecks it under its lock."""
+        if "analysis_switch" not in snapshot:
+            return self.save_config(_ANALYSIS_MODULE, config, snapshot["revision"])
+        active = snapshot["activated"]
+        status = snapshot["analysis_switch"]
+        if (not snapshot["hot_apply_supported"] or not isinstance(status, dict)
+                or status.get("active") is not active):
+            raise ConfigConflictError("主动接话功能状态已改变，请重新读取设置。")
+        payload = {
+            "config": config, "base_revision": snapshot["revision"],
+            "analysis_switch": {"previous": previous, "active": active},
+        }
+        state = "applied" if active else "pending_enable"
+        revision = _json_revision(config)
+        try:
+            response = self.request("PUT", f"/api/v1/plugins/{_ANALYSIS_MODULE}/config", payload)
+        except EngineRequestTimeout as exc:
+            # A successful readback of both consumers can resolve a lost receipt.
+            try:
+                self._confirm_analysis_binding(config, revision, active)
+            except PluginCenterError:
+                raise exc from None
+            return {"state": state, "verified": True, "revision": revision}
+        receipt = response.get("hot_apply") if isinstance(response, dict) else None
+        if (not isinstance(receipt, dict) or receipt.get("verified") is not True
+                or receipt.get("mode") != "analysis_switch" or receipt.get("state") != state
+                or receipt.get("revision") != revision):
+            raise ConfigConflictError("主动接话模型未收到匹配的生效确认，请重新读取设置。")
+        self._confirm_analysis_binding(config, revision, active)
+        return receipt
+
+    def _confirm_analysis_binding(self, config: dict, revision: str, active: bool) -> None:
+        after = self.get_config(_ANALYSIS_MODULE)
+        status = after.get("analysis_switch")
+        if (after["revision"] != revision or _json_revision(after["config"]) != revision
+                or after["activated"] is not active or not isinstance(status, dict)
+                or status.get("active") is not active
+                or (active and status.get("binding") != config["analyzer_model"])):
+            raise ConfigConflictError("主动接话模型或运行状态已变化，请重新读取设置。")
 
     def save_config(self, module_name: str, config: dict[str, Any], base_revision: str | None = None) -> dict[str, Any]:
         registered = self._registered_plugin(module_name)

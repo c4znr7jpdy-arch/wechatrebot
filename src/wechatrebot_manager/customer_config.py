@@ -475,7 +475,7 @@ def save_robot_settings(
 
 
 def load_provider_services(
-    root: str | Path, *, allow_unreadable_preferences: bool = False,
+    root: str | Path, *, allow_unreadable_preferences: bool = False, include_references: bool = True,
 ) -> tuple[ProviderService, ...]:
     install, _, engine_path = _paths(root)
     engine = _object(engine_path)
@@ -555,6 +555,10 @@ def load_provider_services(
                 ),
             )
         )
+    # Choosing a chat default needs the configured rows, not a display catalog.
+    # Leave reference and embedding resolution to full reads and deletion checks.
+    if not include_references:
+        return tuple(services)
     # A catalog request can contain many models. Read each plugin config once
     # for this request; later requests and destructive checks still read fresh
     # files through the same exact-value matching rules.
