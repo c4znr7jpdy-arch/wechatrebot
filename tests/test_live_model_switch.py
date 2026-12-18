@@ -19,9 +19,18 @@ from test_hot_config_runtime import _patched_runtime_source, _runtime_function
 from test_plugin_portability import _patched
 from wechatrebot_manager import model_api
 from wechatrebot_manager.customer_config import ProviderService
-from wechatrebot_manager.engine_api import EngineApiClient, EngineRequestTimeout
 from wechatrebot_manager.plugin_configuration import _json_revision
 from wechatrebot_manager.plugin_errors import EngineUnavailableError, PluginCenterError
+
+try:
+    from wechatrebot_manager.engine_api import EngineApiClient, EngineRequestTimeout
+except ImportError:
+    # The older product baseline exposes only the public unavailable error.
+    # Keep this regression suite usable across both engine API revisions.
+    from wechatrebot_manager.engine_api import EngineApiClient
+
+    class EngineRequestTimeout(EngineUnavailableError):
+        pass
 
 MODULE = "astrbot_plugin_angel_heart"
 PLUGINS = "/api/v1/plugins"
