@@ -1,0 +1,86 @@
+diff --git a/roles/front_desk.py b/roles/front_desk.py
+--- a/roles/front_desk.py
++++ b/roles/front_desk.py
+@@ -509,7 +509,10 @@
+                             return
+ 
+             # 4. 【核心】缓存消息
+-            await self.cache_message(chat_id, event)
++            from astrbot.core.wechat_reply_trace import trace_mention_stage
++
++            with trace_mention_stage(event, "intake"):
++                await self.cache_message(chat_id, event)
+ 
+             if event.get_extra("angelheart_blocked_by_provider_wake_prefix", False):
+                 logger.debug(
+@@ -550,40 +553,45 @@
+         sender_id = str(event.get_sender_id() or "")
+         message_id = self._ensure_message_id(event)
+ 
+-        # 在场超时检查（离场）
+-        await self._check_and_handle_timeout(chat_id, time.time())
+-
+-        is_wake = self.status_checker.is_event_wake(event)
+-        is_present = self.context.is_present(chat_id)
+-        cm = self.config_manager.for_chat(chat_id)
+-        # 入场门槛：开启「仅点名入场」时只有点名消息能进场；关闭时任何消息都进场处理
+-        can_enter = is_wake or not cm.enter_on_mention_only
+-        leave_reply_trigger = ""
+-        if not can_enter and not is_present:
+-            leave_reply_trigger = self.status_checker.get_leave_reply_trigger(chat_id)
++        from astrbot.core.wechat_reply_trace import trace_mention_stage
++
++        with trace_mention_stage(event, "entry_check"):
++            # 在场超时检查（离场）
++            await self._check_and_handle_timeout(chat_id, time.time())
++
++            is_wake = self.status_checker.is_event_wake(event)
++            is_present = self.context.is_present(chat_id)
++            cm = self.config_manager.for_chat(chat_id)
++            # 入场门槛：开启「仅点名入场」时只有点名消息能进场；关闭时任何消息都进场处理
++            can_enter = is_wake or not cm.enter_on_mention_only
++            leave_reply_trigger = ""
++            if not can_enter and not is_present:
++                leave_reply_trigger = self.status_checker.get_leave_reply_trigger(chat_id)
+ 
+         # 离场进场：先标记进场，再进入助理防抖
+         if can_enter and not is_present:
+             # 入场整理：收口离场历史（规则整理，不主动 LLM 摘要）
+             # 与补种二选一：做过入场整理后，激活路径禁止再补种
+             try:
+-                keep_ts = None
+-                all_msgs = self.context.conversation_ledger.get_all_messages(chat_id)
+-                if all_msgs:
+-                    keep_ts = all_msgs[-1].get("timestamp")
+-                self.context.conversation_ledger.organize_on_group_enter(
+-                    chat_id, keep_from_timestamp=keep_ts
+-                )
+-                if hasattr(event, "set_extra"):
+-                    event.set_extra("angelheart_group_enter_organized", True)
++                with trace_mention_stage(event, "organize"):
++                    keep_ts = None
++                    all_msgs = self.context.conversation_ledger.get_all_messages(chat_id)
++                    if all_msgs:
++                        keep_ts = all_msgs[-1].get("timestamp")
++                    self.context.conversation_ledger.organize_on_group_enter(
++                        chat_id, keep_from_timestamp=keep_ts
++                    )
++                    if hasattr(event, "set_extra"):
++                        event.set_extra("angelheart_group_enter_organized", True)
+             except Exception as e:
+                 logger.warning(f"AngelHeart[{chat_id}]: 入场整理失败: {e}")
+ 
+-            await self.context.transition_to_status(
+-                chat_id,
+-                AngelHeartStatus.OBSERVATION,
+-                "离场唤醒，进入在场",
+-            )
++            with trace_mention_stage(event, "transition"):
++                await self.context.transition_to_status(
++                    chat_id,
++                    AngelHeartStatus.OBSERVATION,
++                    "离场唤醒，进入在场",
++                )
+             is_present = True
+ 
+         ticket = await self.context.debounce_manager.schedule(

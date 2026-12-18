@@ -1115,7 +1115,64 @@ diff --git a/official/astrbot/core/pipeline/result_decorate/stage.py b/expected/
  from astrbot.core.star.star import star_map
  from astrbot.core.star.star_handler import EventType, star_handlers_registry
  
-@@ -266,6 +267,7 @@
+@@ -160,29 +161,33 @@
+             EventType.OnDecoratingResultEvent,
+             plugins_name=event.plugins_name,
+         )
+-        for handler in handlers:
+-            try:
+-                logger.debug(
+-                    f"hook(on_decorating_result) -> {star_map[handler.handler_module_path].name} - {handler.handler_name}",
+-                )
+-                if is_stream:
+-                    logger.warning(
+-                        "启用流式输出时，依赖发送消息前事件钩子的插件可能无法正常工作",
+-                    )
+-                await handler.handler(event)
+-
+-                if (result := event.get_result()) is None or not result.chain:
+-                    logger.debug(
+-                        f"hook(on_decorating_result) -> {star_map[handler.handler_module_path].name} - {handler.handler_name} 将消息结果清空。",
+-                    )
+-            except BaseException:
+-                logger.error(traceback.format_exc())
+-
+-            if event.is_stopped():
+-                logger.info(
+-                    f"{star_map[handler.handler_module_path].name} - {handler.handler_name} 终止了事件传播。",
+-                )
+-                return
++        if handlers:
++            from astrbot.core.wechat_reply_trace import trace_mention_stage
++
++            with trace_mention_stage(event, "decorate"):
++                for handler in handlers:
++                    try:
++                        logger.debug(
++                            f"hook(on_decorating_result) -> {star_map[handler.handler_module_path].name} - {handler.handler_name}",
++                        )
++                        if is_stream:
++                            logger.warning(
++                                "启用流式输出时，依赖发送消息前事件钩子的插件可能无法正常工作",
++                            )
++                        await handler.handler(event)
++
++                        if (result := event.get_result()) is None or not result.chain:
++                            logger.debug(
++                                f"hook(on_decorating_result) -> {star_map[handler.handler_module_path].name} - {handler.handler_name} 将消息结果清空。",
++                            )
++                    except BaseException:
++                        logger.error(traceback.format_exc())
++
++                    if event.is_stopped():
++                        logger.info(
++                            f"{star_map[handler.handler_module_path].name} - {handler.handler_name} 终止了事件传播。",
++                        )
++                        return
+ 
+         # 流式输出不执行下面的逻辑
+         if is_stream:
+@@ -266,6 +271,7 @@
              should_tts = (
                  bool(self.ctx.astrbot_config["provider_tts_settings"]["enable"])
                  and result.is_llm_result()
@@ -1761,7 +1818,7 @@ diff --git a/official/astrbot/core/wechat_reply_trace.py b/expected/astrbot/core
 new file mode 100644
 --- /dev/null
 +++ b/expected/astrbot/core/wechat_reply_trace.py
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,226 @@
 +"""Privacy-safe reply events; copied verbatim into the pinned engine patch.
 +
 +Only random correlation IDs, fixed stage names and measured times leave the
@@ -1770,7 +1827,7 @@ new file mode 100644
 +"""
 +from __future__ import annotations
 +
-+from contextlib import asynccontextmanager, contextmanager
++from contextlib import asynccontextmanager, contextmanager, nullcontext
 +from contextvars import ContextVar
 +from datetime import datetime, timezone
 +import logging
@@ -1785,7 +1842,8 @@ new file mode 100644
 +# dedicated handler and preserves this module's source name in the log.
 +_LOGGER = logging.getLogger("astrbot" if __name__.startswith("astrbot.") else "wechatrebot.reply_trace")
 +_STAGES = frozenset({"received", "policy", "debounce", "decision", "session", "prepare",
-+                     "memory", "model", "search", "progress", "send", "pipeline"})
++                     "memory", "model", "search", "progress", "send", "pipeline",
++                     "intake", "entry_check", "organize", "transition", "response_hooks", "decorate"})
 +_STATUSES = frozenset({"pending", "success", "failed", "cancelled", "skipped"})
 +_MAX_EVENTS = 512
 +
@@ -1953,6 +2011,14 @@ new file mode 100644
 +        with trace_stage(event, "session"):
 +            await stack.enter_async_context(lock)
 +        yield
++
++
++def trace_mention_stage(event, stage):
++    """Only expand an already identified @ trace, without logging other group chatter."""
++    state = event.get_extra(_EXTRA) if hasattr(event, "get_extra") else None
++    if isinstance(state, dict) and state.get("mentioned") is True:
++        return trace_stage(event, stage)
++    return nullcontext()
 +
 +
 +@contextmanager
@@ -2202,3 +2268,64 @@ diff --git a/official/astrbot/core/pipeline/process_stage/method/agent_sub_stage
  
                      if build_result is None:
                          if llm_error_message := event.get_extra(
+diff --git a/official/astrbot/core/pipeline/process_stage/stage.py b/expected/astrbot/core/pipeline/process_stage/stage.py
+--- a/official/astrbot/core/pipeline/process_stage/stage.py
++++ b/expected/astrbot/core/pipeline/process_stage/stage.py
+@@ -46,6 +46,21 @@
+                         yield
+                     if not _t:
+                         yield
++                elif (
++                    resp is None
++                    and event.get_result() is None
++                    and not event.is_stopped()
++                    and getattr(event, "get_platform_id", lambda: None)() == "aiocqhttp_hook41827"
++                ):
++                    # 无结果时装饰、发送两阶段均为空操作。恢复插件前仍核验当前运行和账号。
++                    import asyncio
++                    from wechatrebot_manager.licensing.runtime_guard import runtime_guard
++
++                    await asyncio.to_thread(runtime_guard().require_core, str(event.get_self_id() or ""))
++                    if event.is_stopped():
++                        return
++                    if event.get_result() is not None:
++                        yield
+                 else:
+                     yield
+ 
+diff --git a/official/astrbot/core/astr_agent_hooks.py b/expected/astrbot/core/astr_agent_hooks.py
+--- a/official/astrbot/core/astr_agent_hooks.py
++++ b/expected/astrbot/core/astr_agent_hooks.py
+@@ -28,17 +28,21 @@
+                 "_llm_reasoning_content", llm_response.reasoning_content
+             )
+ 
+-        await call_event_hook(
+-            run_context.context.event,
+-            EventType.OnLLMResponseEvent,
+-            llm_response,
+-        )
+-        await call_event_hook(
+-            run_context.context.event,
+-            EventType.OnAgentDoneEvent,
+-            run_context,
+-            llm_response,
+-        )
++        from astrbot.core.wechat_reply_trace import trace_mention_stage
++
++        event = run_context.context.event
++        with trace_mention_stage(event, "response_hooks"):
++            await call_event_hook(
++                run_context.context.event,
++                EventType.OnLLMResponseEvent,
++                llm_response,
++            )
++            await call_event_hook(
++                run_context.context.event,
++                EventType.OnAgentDoneEvent,
++                run_context,
++                llm_response,
++            )
+ 
+     async def on_tool_start(
+         self,

@@ -21,6 +21,8 @@ _LEGACY_SEND = re.compile(
 )
 _LABELS = {
     "received": "收到消息", "policy": "会话权限", "debounce": "等候补充或前一轮回复",
+    "intake": "消息入账", "entry_check": "群聊入场检查", "organize": "入场历史整理",
+    "transition": "群聊状态切换", "response_hooks": "模型返回后处理", "decorate": "发送前插件处理",
     "decision": "回复判断", "session": "等待会话锁", "prepare": "准备模型请求",
     "memory": "长期记忆召回", "model": "模型请求", "search": "联网查询",
     "progress": "提交查询提示", "send": "提交微信接口", "pipeline": "回复处理",
