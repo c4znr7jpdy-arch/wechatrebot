@@ -1,5 +1,5 @@
 diff --git a/_conf_schema.json b/_conf_schema.json
-index b357250..a181b5a 100644
+index b357250..48115de 100644
 --- a/_conf_schema.json
 +++ b/_conf_schema.json
 @@ -1,2 +1,44 @@
@@ -31,8 +31,8 @@ index b357250..a181b5a 100644
 +  "leave_body": {
 +    "description": "退群提示内容",
 +    "type": "text",
-+    "hint": "支持群名、群昵称、名称和 WxID 占位符；无法区分主动退出或被移除时使用本提示。",
-+    "default": "离开了 {group_name}"
++    "hint": "默认显示昵称、wxid 和退群时间（北京时间）。支持 {nickname}、{user_id}、{leave_time}、{display_name} 和 {group_name}。",
++    "default": "昵称：{nickname}\nwxid：{user_id}\n退群时间：{leave_time}"
 +  },
 +  "profile_change_title": {
 +    "description": "改群昵称卡片大标题",
@@ -48,10 +48,39 @@ index b357250..a181b5a 100644
 +  },
    "welcome_title": {
 diff --git a/main.py b/main.py
-index 53c265f..1ddc8be 100644
+index 53c265f..99a59f8 100644
 --- a/main.py
 +++ b/main.py
-@@ -78,6 +78,12 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
+@@ -5,3 +5,4 @@
+ import logging
++from datetime import datetime, timedelta, timezone
+ 
+ from astrbot.api import star
+@@ -12,2 +13,3 @@
+ logger = logging.getLogger("jiang_group_notice")
++DEFAULT_LEAVE_BODY = "昵称：{nickname}\nwxid：{user_id}\n退群时间：{leave_time}"
+ 
+@@ -21,5 +23,19 @@
+     return data if isinstance(data, dict) else result
+ 
+ 
++def _format_leave_time(value) -> str:
++    beijing = timezone(timedelta(hours=8))
++    try:
++        timestamp = int(value)
++        if timestamp >= 1_000_000_000_000:
++            timestamp //= 1000
++        if timestamp <= 0:
++            raise ValueError
++        moment = datetime.fromtimestamp(timestamp, beijing)
++    except (TypeError, ValueError, OverflowError, OSError):
++        moment = datetime.now(beijing)
++    return moment.strftime("%Y-%m-%d %H:%M:%S")
++
++
+ def _member_desc(display_name: str, nickname: str, tail_line: str) -> str:
+     display_name = str(display_name or "").strip()
+@@ -78,6 +94,12 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
      # 尝试转 int（QQ 场景），微信保持字符串
      group_id_typed = int(group_id) if isinstance(group_id, str) and group_id.isdigit() else group_id
  
@@ -64,7 +93,7 @@ index 53c265f..1ddc8be 100644
      card_seg = {
          "type": "wechat_link_card",
          "data": {
-@@ -92,6 +98,7 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
+@@ -92,6 +114,7 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
              action="send_group_msg",
              group_id=group_id_typed,
              message=[card_seg],
@@ -72,7 +101,7 @@ index 53c265f..1ddc8be 100644
          )
          logger.info("群成员通知卡片已发送: group=%s title=%s", group_id, title)
      except Exception as e:
-@@ -132,4 +132,10 @@ class Main(star.Star):
+@@ -132,4 +155,10 @@ class Main(star.Star):
 -
 +
 +    def _is_enabled(self, key: str, default: bool = True) -> bool:
@@ -85,23 +114,23 @@ index 53c265f..1ddc8be 100644
 -    def _format_card_text(template: str, *, group_name: str, display_name: str, nickname: str, user_id: str) -> str:
 +    def _format_card_text(template: str, *, group_name: str, display_name: str, nickname: str, user_id: str, **extra_values: str) -> str:
          values = {
-@@ -139,2 +145,3 @@ class Main(star.Star):
+@@ -139,2 +168,3 @@ class Main(star.Star):
              "user_id": user_id,
 +            **extra_values,
          }
-@@ -149,2 +156,5 @@ class Main(star.Star):
+@@ -149,2 +179,5 @@ class Main(star.Star):
          """入群欢迎卡片"""
 +        if not self._is_enabled("notify_join"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -206,2 +216,5 @@ class Main(star.Star):
+@@ -206,2 +239,5 @@ class Main(star.Star):
          """群成员昵称/资料修改卡片"""
 +        if not self._is_enabled("notify_profile_change"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -217,4 +230,22 @@ class Main(star.Star):
+@@ -217,4 +253,22 @@ class Main(star.Star):
          new_label = wx_display_name or wx_nickname or "未设置"
 -        title = "✏️ 有成员修改了群昵称"
 -        desc = f"原群昵称: {old_label}\n新群昵称: {new_label}"
@@ -126,19 +155,29 @@ index 53c265f..1ddc8be 100644
 +            new_label=new_label,
 +        )
          url = "https://weixin.qq.com"
-@@ -228,2 +259,5 @@ class Main(star.Star):
+@@ -228,12 +282,33 @@ class Main(star.Star):
          """退群告别卡片"""
 +        if not self._is_enabled("notify_leave"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -236,4 +270,19 @@ class Main(star.Star):
--
-+
+-        user_id = str(raw.get("user_id", ""))
+-        wx_nickname = raw.get("wx_nickname", "某成员")
+-        wx_display_name = raw.get("wx_display_name", "")
++        user_id = str(raw.get("user_id") or "").strip()
++        wx_nickname = str(raw.get("wx_nickname") or "").strip()
++        wx_display_name = str(raw.get("wx_display_name") or "").strip()
+         wx_group_name = raw.get("wx_group_name", "本群")
+         wx_avatar = raw.get("wx_avatar", "")
+         logger.info("收到退群通知: group=%s user=%s", raw.get("group_id", ""), user_id)
+ 
 -        title = "👋 有成员离开了群聊"
 -        desc = _member_desc(wx_display_name, wx_nickname or user_id, f"离开了 {wx_group_name}")
 +        title_template = self._get_config_value("leave_title", "👋 有成员离开了群聊")
-+        body_template = self._get_config_value("leave_body", "离开了 {group_name}")
++        body_template = self._get_config_value("leave_body", DEFAULT_LEAVE_BODY)
++        # 已安装的客户端可能保存了旧版默认尾行。
++        if body_template.strip() in ("", "离开了 {group_name}"):
++            body_template = DEFAULT_LEAVE_BODY
 +        title = self._format_card_text(
 +            title_template,
 +            group_name=wx_group_name,
@@ -146,12 +185,12 @@ index 53c265f..1ddc8be 100644
 +            nickname=wx_nickname,
 +            user_id=user_id,
 +        )
-+        body_line = self._format_card_text(
++        desc = self._format_card_text(
 +            body_template,
 +            group_name=wx_group_name,
 +            display_name=wx_display_name,
-+            nickname=wx_nickname,
-+            user_id=user_id,
++            nickname=wx_nickname or wx_display_name or "未知成员",
++            user_id=user_id or "未知",
++            leave_time=_format_leave_time(raw.get("time")),
 +        )
-+        desc = _member_desc(wx_display_name, wx_nickname or user_id, body_line)
          url = "https://weixin.qq.com"
