@@ -773,6 +773,7 @@ def test_model_settings_preserve_explicit_analysis_binding(
     monkeypatch, tmp_path: Path, online: bool, operation: str, binding: str,
 ) -> None:
     api = _api(tmp_path)
+    api._lifecycle.maintenance_stopped = lambda: not online
     profile = model_api.OpenAIProviderProfile(
         api_key="test-key", api_base="https://example.test/v1", model="chat-model",
     ).normalized()
@@ -784,18 +785,23 @@ def test_model_settings_preserve_explicit_analysis_binding(
     model_api.write_json_atomic(path, config)
     calls = []
 
-    class Client:
+    class Client(model_api.EngineApiClient):
         def is_available(self):
             return online
+
+        def probe_plugins(self):
+            return [] if online else None
 
         def save_provider(self, profile, **kwargs):
             calls.append("provider")
             return profile.normalized()
 
-        def set_default_provider(self, provider_id):
+        def set_default_provider(self, provider_id, *, switch):
+            assert switch
             calls.append("provider")
+            return profile.model_id
 
-        def get_config(self, module):
+        def get_config(self, module, *, plugins=None):
             return {"config": copy.deepcopy(config), "revision": "before"}
 
         def save_config(self, module, values, revision):
@@ -805,7 +811,7 @@ def test_model_settings_preserve_explicit_analysis_binding(
             config.update(values)
             return {"verified": True, "state": "applied"}
 
-    monkeypatch.setattr(model_api, "EngineApiClient", lambda _root: Client())
+    monkeypatch.setattr(model_api, "EngineApiClient", Client)
     if operation == "save":
         result = api.save_provider({
             "provider_id": profile.model_id, "api_key": "",
@@ -835,10 +841,10 @@ def test_analysis_binding_failure_reports_model_already_saved(monkeypatch, tmp_p
         raise model_api.PluginCenterError("未收到生效确认")
 
     client = SimpleNamespace(
-        is_available=lambda: True,
-        set_default_provider=lambda provider_id: calls.append(provider_id),
-        get_config=lambda module: {"config": {}, "revision": "before"},
-        save_config=reject,
+        probe_plugins=lambda: [],
+        set_default_provider=lambda provider_id, *, switch: calls.append(provider_id) or "",
+        get_config=lambda module, *, plugins: {"config": {}, "revision": "before"},
+        save_analysis_binding=reject,
     )
     monkeypatch.setattr(model_api, "EngineApiClient", lambda _root: client)
     result = api.set_default_provider(profile.model_id)
@@ -853,6 +859,7 @@ def test_switching_default_model_updates_automatic_core_bindings(
     monkeypatch, tmp_path: Path, online: bool, explicit: bool,
 ) -> None:
     api = _api(tmp_path)
+    api._lifecycle.maintenance_stopped = lambda: not online
     old = model_api.OpenAIProviderProfile(
         api_key="old-key", api_base="https://example.test/v1", model="old-chat",
     ).normalized()
@@ -870,14 +877,16 @@ def test_switching_default_model_updates_automatic_core_bindings(
     }
     model_api.write_json_atomic(path, config)
 
-    class Client:
-        def is_available(self):
-            return online
+    class Client(model_api.EngineApiClient):
+        def probe_plugins(self):
+            return [] if online else None
 
-        def set_default_provider(self, provider_id):
+        def set_default_provider(self, provider_id, *, switch):
+            assert switch
             assert provider_id == new.model_id
+            return old.model_id
 
-        def get_config(self, module):
+        def get_config(self, module, *, plugins):
             assert module == "astrbot_plugin_angel_heart"
             return {"config": copy.deepcopy(config), "revision": "before"}
 
@@ -887,7 +896,7 @@ def test_switching_default_model_updates_automatic_core_bindings(
             config.update(values)
             return {"verified": True, "state": "applied"}
 
-    monkeypatch.setattr(model_api, "EngineApiClient", lambda _root: Client())
+    monkeypatch.setattr(model_api, "EngineApiClient", Client)
     result = api.set_default_provider(new.model_id)
 
     assert result["ok"] is True

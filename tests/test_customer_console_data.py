@@ -322,6 +322,10 @@ def test_provider_catalog_reads_each_config_once_and_sees_later_changes(monkeypa
         return original(path)
 
     monkeypatch.setattr(customer_config, "_object", read)
+    choices = load_provider_services(install, include_references=False)
+    assert {item.provider_id for item in choices} == {item.model_id for item in profiles}
+    assert [item.provider_id for item in choices if item.is_default] == [profiles[0].model_id]
+    assert not reads
     services = {item.provider_id: item for item in load_provider_services(install)}
     expected_reads = sorted(path.name for path in config_root.glob("*_config.json"))
     assert sorted(reads) == expected_reads
