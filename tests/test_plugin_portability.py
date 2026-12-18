@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -131,6 +134,53 @@ def test_group_member_notice_cards_are_routed_as_reactive_group_events(
     assert calls[0]["_wechatrebot_wake"] is True
     assert "_wechatrebot_delivery" not in calls[1]
     assert calls[1]["group_id"] == 123456
+
+
+def test_group_leave_card_shows_nickname_wxid_and_event_time(tmp_path: Path, monkeypatch) -> None:
+    source = _patched(tmp_path, "jiang_group_notice", "main.py")
+    schema = json.loads((tmp_path / "_conf_schema.json").read_text(encoding="utf-8"))
+    monkeypatch.setitem(sys.modules, "astrbot.api", SimpleNamespace(star=SimpleNamespace(Star=object)))
+    monkeypatch.setitem(sys.modules, "astrbot.api.event", SimpleNamespace(
+        AstrMessageEvent=object, filter=SimpleNamespace(custom_filter=lambda *a, **kw: lambda fn: fn),
+    ))
+    monkeypatch.setitem(sys.modules, "astrbot.core.star.filter.custom_filter", SimpleNamespace(CustomFilter=object))
+    monkeypatch.setitem(sys.modules, "astrbot.core.config", SimpleNamespace(AstrBotConfig=dict))
+    namespace = {}
+    exec(compile(source, "jiang_group_notice/main.py", "exec"), namespace)
+
+    def card(timestamp, subtype="leave", nickname="小林", **config):
+        raw = {
+            "time": timestamp, "notice_type": "group_decrease", "sub_type": subtype,
+            "user_id": "wxid_member", "wx_display_name": "林同学",
+            "wx_nickname": nickname, "wx_group_name": "读书会", "wx_avatar": "avatar",
+        }
+        event = SimpleNamespace(
+            message_obj=SimpleNamespace(group_id="test@chatroom", raw_message=raw),
+            bot=SimpleNamespace(call_action=AsyncMock()), stop_event=Mock(),
+        )
+        asyncio.run(namespace["Main"](None, config).on_member_left(event))
+        event.stop_event.assert_called_once()
+        event.bot.call_action.assert_awaited_once()
+        return event.bot.call_action.await_args.kwargs["message"][0]["data"]
+
+    fields = "昵称：小林\nwxid：wxid_member\n退群时间：2026-12-18 14:04:07"
+    default = card(1797573847)
+    assert default["title"] == "👋 有成员离开了群聊"
+    assert default["desc"] == fields
+    assert default["image_url"] == "avatar"
+    assert card(1797573847, leave_body=schema["leave_body"]["default"])["desc"] == fields
+    assert card("1797573847987", "kick", leave_body="离开了 {group_name}")["desc"] == fields
+    assert card(1797573847, nickname="")["desc"] == fields.replace("小林", "林同学")
+    custom = card(1797573847, leave_title="{nickname} 退出", leave_body="{group_name} {leave_time}")
+    assert custom["title"] == "小林 退出"
+    assert custom["desc"] == "读书会 2026-12-18 14:04:07"
+
+    beijing = timezone(timedelta(hours=8))
+    for invalid in (None, 0, "invalid", 10**30):
+        before = datetime.now(beijing).replace(microsecond=0)
+        time_line = card(invalid)["desc"].splitlines()[2]
+        shown = datetime.strptime(time_line, "退群时间：%Y-%m-%d %H:%M:%S")
+        assert before <= shown.replace(tzinfo=beijing) <= datetime.now(beijing)
 
 
 def test_image_generation_common_config_applies_stored_api_keys(tmp_path: Path) -> None:
