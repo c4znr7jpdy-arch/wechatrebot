@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any
 
 from .config_lock import CONFIG_FILE_LOCK
@@ -32,7 +33,7 @@ from .embedding_default import (
     save_embedding_default, with_embedding_default,
 )
 from .plugin_center import EngineApiClient, EngineUnavailableError, PluginCenterError
-from .plugin_errors import ProviderTestError
+from .plugin_errors import ConfigConflictError, ProviderTestError
 from .provider import (
     provider_service_label,
     DEFAULT_PROVIDER_MODEL,
@@ -58,6 +59,13 @@ class AnalysisModelBindingError(PluginCenterError):
     """A provider was saved, but its dependent analysis binding was not confirmed."""
 
 
+@dataclass(frozen=True)
+class _PendingBinding:
+    provider_id: str
+    previous_id: str
+    revision: str
+
+
 def _provider_api_key(values: dict[str, Any], selected: ProviderService | None) -> str:
     """Reuse a saved secret only when editing its unchanged API endpoint."""
     api_key = str(values.get("api_key") or "").strip()
@@ -76,6 +84,8 @@ def _provider_api_key(values: dict[str, Any], selected: ProviderService | None) 
 
 
 class ModelApiMixin:
+    _pending_analysis_binding: _PendingBinding | None = None
+
     def get_free_models(self) -> dict:
         return self._license_operation(self._license_client().free_models)
 
@@ -263,7 +273,9 @@ class ModelApiMixin:
         online: bool,
         *,
         previous_model_id: str = "",
-    ) -> None:
+        switch_plugins: list | None = None,
+        retry: _PendingBinding | None = None,
+    ) -> str | None:
         data_root = self._install_root / "app" / "astrbot" / "data"
         module = "astrbot_plugin_angel_heart"
         if profile is None or not (data_root / "plugins" / module).is_dir():
@@ -271,22 +283,50 @@ class ModelApiMixin:
         try:
             path = data_root / "config" / f"{module}_config.json"
             if online:
-                snapshot = client.get_config(module)
+                snapshot = (client.get_config(module, plugins=switch_plugins)
+                            if switch_plugins is not None else client.get_config(module))
                 config = snapshot["config"]
+                if retry and snapshot["revision"] != retry.revision:
+                    raise ConfigConflictError("主动接话设置已改变，未覆盖新的绑定。")
             else:
                 config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
             if not isinstance(config, dict):
                 raise ValueError("机器人核心配置格式不正确。")
+            config = config.copy()
             changed = bind_missing_analysis_model(
                 config, profile, previous_model_id=previous_model_id
             )
             if not changed:
+                if (switch_plugins is not None and "analysis_switch" in snapshot
+                        and config.get("analyzer_model") == profile.model_id):
+                    status = snapshot["analysis_switch"]
+                    if (not isinstance(status, dict) or status.get("active") is not snapshot["activated"]
+                            or (snapshot["activated"] and status.get("binding") != profile.model_id)):
+                        raise ConfigConflictError("主动接话模型的运行状态未确认。")
+                    return "applied" if snapshot["activated"] else "pending_enable"
                 return
             if online:
+                if switch_plugins is not None:
+                    if "analysis_switch" in snapshot:
+                        self._pending_analysis_binding = _PendingBinding(
+                            profile.model_id, previous_model_id, snapshot["revision"]
+                        )
+                    receipt = client.save_analysis_binding(snapshot, config, previous_model_id)
+                    self._pending_analysis_binding = None
+                    return receipt["state"]
                 client.save_config(module, config, snapshot["revision"])
             else:
                 write_json_atomic(path, config)
         except (OSError, ValueError, PluginCenterError) as exc:
+            if switch_plugins is not None and isinstance(exc, (ConfigConflictError, EngineUnavailableError)):
+                self._pending_analysis_binding = None
+                raise AnalysisModelBindingError(
+                    "回复模型已切换，主动接话模型同步结果未确认。请重新读取设置，不要重复提交。"
+                ) from exc
+            if self._pending_analysis_binding is not None and switch_plugins is not None:
+                raise AnalysisModelBindingError(
+                    "回复模型已切换，主动接话模型未同步。可单独重试同步，或在机器人核心中核对绑定。"
+                ) from exc
             raise AnalysisModelBindingError(
                 "模型已保存，但主动接话模型自动绑定未完成。"
                 "请在机器人核心的模型设置中核对绑定，并查看运行记录。"
@@ -370,9 +410,18 @@ class ModelApiMixin:
         except (OSError, ValueError, PluginCenterError, EngineUnavailableError) as exc:
             return self._failed(exc, "15006" if submitted else "15001")
 
-    def set_default_provider(self, provider_id: str) -> dict[str, object]:
+    def set_default_provider(self, provider_id: str, retry_binding: bool = False) -> dict[str, object]:
+        with CONFIG_FILE_LOCK:
+            return self._switch_default_provider(provider_id, retry_binding=retry_binding)
+
+    def _switch_default_provider(self, provider_id: str, *, retry_binding: bool) -> dict[str, object]:
+        started = time.monotonic()
+        retry = self._pending_analysis_binding if retry_binding else None
+        if retry_binding and (retry is None or retry.provider_id != provider_id):
+            return self._failed(ConfigConflictError("本次同步已失效，请重新读取设置。"), "15001")
+        self._pending_analysis_binding = None
         try:
-            services = load_provider_services(self._install_root)
+            services = load_provider_services(self._install_root, include_references=False)
             selected = next(
                 (item for item in services if item.provider_id == provider_id),
                 None,
@@ -397,28 +446,55 @@ class ModelApiMixin:
                 modalities=selected.modalities,
             ).normalized()
             client = EngineApiClient(self._install_root)
-            hot_applied = client.is_available()
+            scanned = time.monotonic()
+            plugins = client.probe_plugins()
+            probed = time.monotonic()
+            hot_applied = plugins is not None
             if hot_applied:
-                client.set_default_provider(provider_id)
+                if retry:
+                    client.confirm_default_provider(provider_id)
+                    previous_model_id = retry.previous_id
+                else:
+                    previous_model_id = client.set_default_provider(provider_id, switch=True)
             else:
+                if retry or not self._lifecycle.maintenance_stopped():
+                    raise EngineUnavailableError("无法确认回复引擎已停止。")
                 set_default_provider(self._install_root, provider_id)
-            self._bind_group_analysis_model(
+            applied = time.monotonic()
+            binding_state = self._bind_group_analysis_model(
                 selected_profile,
                 client,
                 hot_applied,
                 previous_model_id=previous_model_id,
+                switch_plugins=plugins,
+                retry=retry,
+            )
+            completed = time.monotonic()
+            logging.getLogger(__name__).info(
+                "model_switch online=%s scan_ms=%.1f probe_ms=%.1f system_ms=%.1f binding_ms=%.1f total_ms=%.1f",
+                hot_applied, (scanned - started) * 1000, (probed - scanned) * 1000,
+                (applied - probed) * 1000, (completed - applied) * 1000, (completed - started) * 1000,
             )
             return self._ok(
                 {
                     "id": provider_id,
                     "apply_state": "applied" if hot_applied else "saved_for_start",
+                    "binding_state": binding_state,
                 },
-                message=(
-                    "默认回复模型已切换并立即生效。"
-                    if hot_applied
-                    else "默认回复模型已保存，机器人启动时会直接使用。"
-                ),
             )
+        except AnalysisModelBindingError as exc:
+            result = self._failed(exc, "15001")
+            result["error"].update(
+                switched_id=provider_id, retry_binding=self._pending_analysis_binding is not None,
+                detail=str(exc),
+            )
+            return result
+        except (EngineUnavailableError, ConfigConflictError) as exc:
+            result = self._failed(exc, "15001")
+            detail = ("切换结果待确认，请重新读取模型列表，不要重复提交。"
+                      if isinstance(exc, EngineUnavailableError) else str(exc))
+            result["error"].update(message=detail, detail=detail, readback_required=True)
+            return result
         except (OSError, ValueError, PluginCenterError) as exc:
             return self._failed(exc, "15001")
 

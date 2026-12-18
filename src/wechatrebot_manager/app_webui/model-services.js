@@ -161,6 +161,7 @@ window.createModelServices = function (helpers) {
     providerReadGeneration += 1;
     providerReadBusy = false;
     $("#providerReadbackFeedback").hidden = true;
+    $("#retryAnalysisBinding").hidden = true;
     $("#reloadProviderServices").disabled = true;
   }
 
@@ -174,6 +175,7 @@ window.createModelServices = function (helpers) {
     const feedback = $("#providerReadbackFeedback");
     const button = $("#reloadProviderServices");
     providerReadBusy = true;
+    $("#retryAnalysisBinding").hidden = true;
     providerReadbackResult = confirmedResult;
     feedback.hidden = false;
     button.disabled = true;
@@ -578,19 +580,55 @@ window.createModelServices = function (helpers) {
     renderHomeSetupAlerts();
   }
 
-  async function setProviderDefault(providerId, button) {
-    if (button.disabled || providerMutationBusy) return;
+  function showDefaultProvider(providerId) {
+    applyProviderServices(state.bootstrap.providers.map((item) => ({...item, is_default: item.id === providerId})));
+  }
+
+  async function setProviderDefault(providerId, button, retryBinding = false) {
+    if (button.disabled || providerMutationBusy || providerSaveBusy) return;
+    const started = performance.now();
     const original = button.textContent;
     beginProviderMutation();
+    if (retryBinding) {
+      $("#providerReadbackMessage").textContent = "正在同步主动接话模型…";
+      $("#providerReadbackFeedback").hidden = false;
+      button.hidden = false;
+    }
     button.disabled = true;
-    button.textContent = "切换中…";
+    button.textContent = retryBinding ? "同步中…" : "切换中…";
     try {
-      const result = await api("set_default_provider", providerId);
-      applyProviderServices(state.bootstrap.providers.map((item) => ({...item, is_default: item.id === result.id})));
-      toast(result.apply_state === "applied" ? "回复模型已切换并立即生效。" : "回复模型已切换，将在启动时生效。");
-      await refreshProviderServices("回复模型已切换");
-    } catch (error) { reportError(error); }
-    finally { button.disabled = false; button.textContent = original; finishProviderMutation(); }
+      const result = retryBinding
+        ? await api("set_default_provider", providerId, true)
+        : await api("set_default_provider", providerId);
+      showDefaultProvider(result.id);
+      const message = result.apply_state !== "applied" ? "回复模型已保存，启动后生效"
+        : result.binding_state === "pending_enable" ? "回复模型已切换，主动接话模型将在启用后生效"
+        : result.binding_state === "pending_setup" ? "回复模型已切换，主动接话模型仍需完成配置"
+        : retryBinding ? "主动接话模型已同步" : "回复模型已切换并立即生效";
+      toast(message + "。");
+      requestAnimationFrame(() => {
+        performance.clearMeasures("model-switch-to-frame");
+        performance.measure("model-switch-to-frame", {start: started});
+      });
+      // A later mutation invalidates this read through providerReadGeneration.
+      void refreshProviderServices(message);
+    } catch (error) {
+      const detail = error.product;
+      if (detail?.switched_id === providerId || detail?.readback_required) {
+        if (detail.switched_id === providerId) showDefaultProvider(providerId);
+        providerReadbackResult = detail.message;
+        $("#providerReadbackMessage").textContent = detail.message;
+        $("#providerReadbackFeedback").hidden = false;
+        const retry = $("#retryAnalysisBinding");
+        retry.hidden = !detail.retry_binding;
+        retry.onclick = () => setProviderDefault(providerId, retry, true);
+      }
+      reportError(error);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+      finishProviderMutation();
+    }
   }
 
   async function setDefaultEmbeddingProvider(providerId, button) {
