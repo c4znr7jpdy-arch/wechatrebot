@@ -126,7 +126,7 @@ async def test_chat_transport_uses_device_proof_and_server_key_only(relay, strea
 async def test_free_catalog_install_is_idempotent_and_preserves_personal_models(relay, monkeypatch):
     from wechatrebot_manager import model_api
 
-    monkeypatch.setattr(model_api.EngineApiClient, "probe_plugins", lambda self: None)
+    monkeypatch.setattr(model_api.EngineApiClient, "is_available", lambda self: False)
     result = await asyncio.to_thread(relay.api.save_provider, {
         "model": "demo-a", "api_base": "https://example.invalid/v1", "api_key": "my-own", "service_kind": "chat",
     })
@@ -142,7 +142,6 @@ async def test_free_catalog_install_is_idempotent_and_preserves_personal_models(
     public = relay.api.get_providers()["data"]
     assert sum(bool(item.get("is_free")) for item in public) == 2
     assert relay.key not in str(public) and "my-own" not in str(public)
-    relay.api._lifecycle.maintenance_stopped = lambda: True
     for free in (True, False):
         choice = next(item for item in rows if (item.api_key == FREE_MODEL_MARKER) == free)
         result = await asyncio.to_thread(relay.api.set_default_provider, choice.provider_id)
