@@ -523,7 +523,6 @@ window.createModelServices = function (helpers) {
 
   function createProviderCard(item) {
     const card = document.createElement("article");
-    const id = escapeHtml(item.id);
     card.className = "provider-service";
     card.dataset.providerCard = item.id;
     card.dataset.motionKey = "provider:" + item.id;
@@ -537,8 +536,8 @@ window.createModelServices = function (helpers) {
           <details class="provider-card-menu">
             <summary title="更多操作">${icon("i-more")}</summary>
             <div class="provider-card-menu-popover" role="menu">
-              ${item.is_free ? "" : `<button type="button" role="menuitem" data-provider-edit="${id}">编辑服务</button>`}
-              <button class="danger" type="button" role="menuitem" data-provider-delete="${id}">删除服务</button>
+              ${item.is_free ? "" : `<button type="button" role="menuitem" data-provider-edit="${escapeHtml(item.id)}">编辑服务</button>`}
+              <button class="danger" type="button" role="menuitem" data-provider-delete="${escapeHtml(item.id)}">删除服务</button>
             </div>
           </details>
         </div>
@@ -551,19 +550,25 @@ window.createModelServices = function (helpers) {
         </div>
       </div>
       <footer class="provider-service-actions">
-        ${item.is_free ? "" : `<button class="provider-card-action" type="button" data-provider-edit="${id}">${icon("i-edit")}编辑</button>`}
-        <button class="provider-card-action" type="button" data-provider-test="${id}">${icon("i-zap")}<span class="action-label">测试</span></button>
+        ${item.is_free ? "" : `<button class="provider-card-action" type="button" data-provider-edit="${escapeHtml(item.id)}">${icon("i-edit")}编辑</button>`}
+        <button class="provider-card-action" type="button" data-provider-test="${escapeHtml(item.id)}">${icon("i-zap")}<span class="action-label">测试</span></button>
         <button class="provider-card-action primary" type="button">${icon("i-check")}<span class="action-label"></span></button>
-        <button class="provider-card-action danger" type="button" data-provider-delete="${id}" aria-label="删除服务" title="删除服务">${icon("i-trash")}<span>删除</span></button>
+        <button class="provider-card-action danger" type="button" data-provider-delete="${escapeHtml(item.id)}" aria-label="删除服务" title="删除服务">${icon("i-trash")}<span>删除</span></button>
         <span class="provider-card-test" role="status"><span class="provider-test-label"></span></span>
       </footer>`;
     return card;
   }
 
+  function providerCardIdentity(service) {
+    return {
+      host: service.is_free ? "" : providerEndpointHost(service.api_base),
+      preset: providerPresetFor(service),
+    };
+  }
+
   function patchProviderCard(card, item) {
     const kind = item.service_kind || "chat";
-    const host = item.is_free ? "" : providerEndpointHost(item.api_base);
-    const preset = providerPresetFor(item);
+    const {host, preset} = providerCardIdentity(item);
     const active = Boolean(item.is_default || item.is_default_embedding);
     const statusText = active ? (item.is_default_embedding ? "默认向量" : "使用中")
       : item.configured ? "备用" : "待完善";
@@ -684,7 +689,6 @@ window.createModelServices = function (helpers) {
   async function switchDefaultProvider(providerId, button, embedding) {
     if (button.disabled || providerMutationBusy) return;
     const flag = embedding ? "is_default_embedding" : "is_default";
-    const method = embedding ? "set_default_embedding_provider" : "set_default_provider";
     const label = $(".action-label", button);
     const original = label.textContent;
     const focused = document.activeElement === button;
@@ -693,7 +697,9 @@ window.createModelServices = function (helpers) {
     label.textContent = "切换中…";
     try {
       // api already shows the bridge receipt. Only supplement pending setup instructions.
-      const result = await api(method, providerId);
+      const result = embedding
+        ? await api("set_default_embedding_provider", providerId)
+        : await api("set_default_provider", providerId);
       if (result.id !== providerId) throw new Error("未能确认切换结果，请重新读取模型列表。");
       applyProviderServices(state.bootstrap.providers.map((item) => ({...item, [flag]: item.id === result.id})));
       if (embedding && result.apply_state === "pending_enable") toast("启用长期记忆后使用默认向量模型。");
