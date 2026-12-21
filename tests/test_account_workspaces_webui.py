@@ -68,6 +68,7 @@ def workspace_page(browser, manager_url):
                                                 fxtwitter_api_base="https://fx.example.org",
                                                 proxy="http://127.0.0.1:7892",
                                                 nitter_url="https://mirror.example.org"), other_sessions=[target])
+                    result["provider"].update(modes.get("twitter_status", {}))
                     if modes.get("old_nitter"):
                         if body.get("data_provider") == "managed":
                             modes["old_nitter"] = False
@@ -303,6 +304,39 @@ def test_managed_omits_inactive_network_fields(workspace_page, tmp_path, theme, 
     expect(source).to_be_enabled()
     assert [a for a in modes["actions"] if "data_provider" in a] == [
         dict(login_token="login-A", data_provider="managed", delivery_mode="card", translate_enabled=False)]
+    assert not modes["errors"]
+
+
+def test_twitter_empty_managed_channel_retries_without_overwriting_draft(workspace_page):
+    page, frame, modes = workspace_page("default", "dark", 1260)
+    modes["twitter_status"] = dict(ready=False)
+    choose(page, "astrbot_plugin_parser")
+    page.locator(f'[data-link-id="{IDS["astrbot_plugin_twitter"]}"]').click()
+    runtime, status = frame.locator("#runtime-status"), frame.locator("#network-status")
+    expect(frame.locator("#metric-active")).to_have_text("0")
+    expect(runtime).to_contain_text("尚未检查")
+    expect(runtime).not_to_have_class(re.compile("is-error"))
+    expect(status).to_have_attribute("data-state", "idle")
+
+    modes["twitter_status"].update(checking=True)
+    frame.locator("#network-reload").click()
+    expect(runtime).to_contain_text("检查中")
+    expect(status).to_have_attribute("data-state", "checking")
+    reason = "官方免代理推特通道仅对月付/年付正式订阅开放"
+    modes["twitter_status"].update(checking=False, error=reason)
+    expect(status).to_have_text(reason, timeout=8000)
+    expect(runtime).to_have_class(re.compile("is-error"))
+
+    delivery = frame.locator('#network-form [name="delivery_mode"]')
+    delivery.select_option("screenshot")
+    modes["twitter_status"] = dict(ready=True)
+    with page.expect_request("**/extension/settings/network") as retry:
+        frame.locator("#refresh-button").click()
+    assert retry.value.method == "GET"
+    expect(status).to_have_text("官方免代理通道 已连接")
+    expect(runtime).to_have_class(re.compile("is-ready"))
+    expect(delivery).to_have_value("screenshot")
+    assert not any("data_provider" in action for action in modes["actions"])
     assert not modes["errors"]
 
 

@@ -15,6 +15,15 @@ assert.equal(timers.size, 1);
 const [id, cb] = [...timers][0]; timers.delete(id); await cb();
 assert.equal(rendered.at(-1).provider.checking, false);
 assert.equal(calls, 2);
+let probes = 0;
+watch.refresh(async () => ({ provider: { checking: ++probes === 1 } }));
+await new Promise(setImmediate);
+assert.equal(rendered.at(-1).provider.checking, true);
+assert.equal(timers.size, 1);
+const [nextId, next] = [...timers][0]; timers.delete(nextId); await next();
+assert.equal(probes, 1);
+assert.equal(calls, 3);
+assert.equal(rendered.at(-1).provider.checking, false);
 watch.stop();
 assert.equal(timers.size, 0);
 

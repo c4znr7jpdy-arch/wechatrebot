@@ -296,6 +296,117 @@ def test_delivery_source_is_vendored_and_old_patches_are_removed():
     assert not list((root / "patches").glob("astrbot-plugin-astrbot_plugin_twitter*.patch"))
 
 
+@pytest.fixture
+def managed_page(plugin):
+    plugin.data_provider = plugin.twitter_api.provider = "managed"
+    plugin.test_store["twitter_subs"] = {}
+    plugin._running = True
+    return _load_webui_module().TwitterWebUIController(plugin, FakeContext())
+
+
+@pytest.mark.asyncio
+async def test_idle_managed_page_checks_once_without_blocking_or_polling(plugin, managed_page):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def probe():
+        started.set()
+        await release.wait()
+        return True
+
+    probe_mock = plugin.twitter_api.check_managed_available = AsyncMock(side_effect=probe)
+    plugin._check_all_subscriptions = AsyncMock()
+
+    async def end_cycle():
+        plugin._running = False
+
+    plugin._wait_for_next_poll = end_cycle
+    await plugin._poll_tweets()
+    assert not (await managed_page.network_status())[0]["provider"]["ready"]
+    probe_mock.assert_not_awaited()
+    plugin._running = True
+    result, code = await asyncio.wait_for(managed_page.network_settings(), 1)
+    assert code == 200 and result["provider"]["checking"]
+    await asyncio.wait_for(started.wait(), 1)
+    await managed_page.network_settings()
+    assert (await managed_page.network_status())[0]["provider"]["checking"]
+    waiter = asyncio.create_task(plugin._ensure_provider_ready())
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    assert await plugin._ensure_provider_ready()
+    for _ in range(3):
+        status = (await managed_page.network_status())[0]["provider"]
+        assert status["ready"] and not status["checking"] and not status["error"]
+    await plugin._poll_tweets()
+    probe_mock.assert_awaited_once()
+    plugin._check_all_subscriptions.assert_not_awaited()
+    assert not hasattr(plugin.config, "saved")
+
+
+@pytest.mark.asyncio
+async def test_managed_page_preserves_authorization_error_until_retry(plugin, managed_page):
+    api = plugin.twitter_api
+    api.managed_error = "官方免代理推特通道仅对月付/年付正式订阅开放"
+    api.check_managed_available = AsyncMock(side_effect=[False, True])
+    await managed_page.network_settings()
+    assert not await plugin._ensure_provider_ready()
+    for _ in range(3):
+        status = (await managed_page.network_status())[0]["provider"]
+        assert not status["ready"] and not status["checking"] and status["error"] == api.managed_error
+    api.check_managed_available.assert_awaited_once()
+    await managed_page.network_settings()
+    assert await plugin._ensure_provider_ready()
+    assert not (await managed_page.network_status())[0]["provider"]["error"]
+    assert api.check_managed_available.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_managed_save_checks_even_when_account_polling_is_waiting(plugin, managed_page):
+    plugin.account_store = SimpleNamespace(bind=AsyncMock(side_effect=PermissionError))
+    plugin.twitter_api.check_managed_available = AsyncMock(return_value=True)
+    try:
+        await plugin.network_settings.save({"data_provider": "managed"})
+        async with asyncio.timeout(1):
+            while (await managed_page.network_status())[0]["provider"]["checking"]:
+                await asyncio.sleep(0)
+        status = (await managed_page.network_status())[0]["provider"]
+        assert status["ready"] and not status["checking"]
+        plugin.twitter_api.check_managed_available.assert_awaited_once()
+    finally:
+        await plugin.terminate()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_managed_page_check_cancelled_before_switch_or_shutdown(plugin, managed_page, stop):
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def blocked():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    plugin.twitter_api.check_managed_available = blocked
+    await managed_page.network_settings()
+    await asyncio.wait_for(started.wait(), 1)
+    waiter = asyncio.create_task(plugin._ensure_provider_ready())
+    await asyncio.sleep(0)
+    if stop:
+        await plugin.terminate()
+        assert plugin.twitter_api.closed
+    else:
+        plugin._poll_tweets = plugin.network_settings.check
+        await plugin.network_settings.save({"data_provider": "fxtwitter"})
+        assert await plugin._poll_task
+        assert plugin._provider_ready and plugin.twitter_api.provider == "fxtwitter"
+    assert cancelled.is_set() and not await waiter
+    assert not plugin.network_settings.checking
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
 async def test_managed_check_does_not_suggest_editing_hidden_proxy_settings(plugin, failure):

@@ -82,7 +82,7 @@ class FakeTwitterAPI:
 
     @property
     def is_ready(self):
-        if self.provider == "fxtwitter":
+        if self.provider in {"fxtwitter", "managed"}:
             return self.provider_ready
         return bool(self.nitter_url)
 
