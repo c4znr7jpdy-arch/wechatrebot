@@ -1,11 +1,28 @@
 """Skin selection through shipped manager routes, without starting a robot."""
-import re
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+import re
+import threading
+from types import SimpleNamespace
 
 import pytest
 from playwright.sync_api import expect
 
+from test_account_workspaces_webui import bili, workspace_page  # noqa: F401
 from test_manager_startup import browser, manager_url  # noqa: F401
+from test_windows_titlebar import _dwm, _native_window, system_events  # noqa: F401
+from wechatrebot_manager.app_shell import ApplicationApi
+from wechatrebot_manager.customer_config import save_ui_theme
+from wechatrebot_manager.plugin_center_web import _handler
+from wechatrebot_manager.ui_skins import save_ui_skin
+
+
+SKINS = ("soft", "sea-salt", "apricot", "codex-black", "default")
+BLACK_CANVAS = {"light": "#0f0f12", "dark": "#0a0a0c"}
+
+
+def canvas(view):
+    return view.locator("html").evaluate("el => getComputedStyle(el).getPropertyValue('--canvas').trim().toLowerCase()")
 
 
 def contrast_ratio(foreground, background):
@@ -47,8 +64,10 @@ def test_skins_switch_independently_of_mode_and_survive_reload(browser, manager_
     page.on("response", lambda response: failures.append(response.url) if response.status >= 400 else None)
     try:
         open_skin_settings(page, manager_url)
-        for skin in ("soft", "sea-salt", "apricot", "default"):
-            page.locator(f'[data-skin-option][value="{skin}"]').check()
+        for skin in SKINS:
+            option = page.locator(f'[data-skin-option][value="{skin}"]')
+            expect(option).to_be_enabled()
+            option.check()
             expect(page.locator("#skinStatus")).to_contain_text("已应用")
             expect(page.locator(f'[data-skin-option][value="{skin}"]')).to_be_checked()
             for theme in ("dark", "light"):
@@ -56,6 +75,14 @@ def test_skins_switch_independently_of_mode_and_survive_reload(browser, manager_
                     page.locator("#themeToggle").click()
                 expect(page.locator("html")).to_have_attribute("data-theme", theme)
                 assert page.locator("html").get_attribute("data-skin") == (None if skin == "default" else skin)
+                if skin == "codex-black":
+                    expect(page.locator("html")).to_have_css("color-scheme", "dark")
+                    expect(page.locator("#themeToggle")).to_have_attribute("aria-pressed", str(theme == "dark").lower())
+                    expect(page.locator('meta[name="color-scheme"]')).to_have_attribute("content", re.compile(r"^dark\b"))
+                    label = "标准曜石黑" if theme == "dark" else "极致纯黑"
+                    expect(page.locator("#themeToggle")).to_have_accessible_name("切换到" + label)
+                    expect(page.locator("#themeToggleText")).to_have_text(label)
+                    assert canvas(page) == BLACK_CANVAS[theme]
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(path=str(tmp_path / f"skin-{skin}-{theme}-{width}.png"), animations="disabled")
             open_skin_settings(page, manager_url)
@@ -102,7 +129,9 @@ def test_skin_keyboard_selection_restores_focus_after_async_save(browser, manage
         page.close()
 
 
-def test_native_caption_receives_current_palette_at_startup_and_after_skin_or_mode_changes(browser, manager_url):
+def test_native_caption_receives_current_palette_at_startup_and_after_skin_or_mode_changes(
+    browser, manager_url, monkeypatch, system_events,
+):
     page = browser.new_page()
     preview_source = (Path(__file__).resolve().parents[1] / "src/wechatrebot_manager/app_webui/preview.js").read_text(encoding="utf-8")
 
@@ -125,29 +154,152 @@ def test_native_caption_receives_current_palette_at_startup_and_after_skin_or_mo
         };
         """)
 
-    def assert_current_palette():
-        page.wait_for_function("""() => {
-          const root = document.documentElement, css = getComputedStyle(root);
-          const expected = [root.dataset.theme, css.getPropertyValue('--surface').trim(),
-            css.getPropertyValue('--ink').trim()];
-          return JSON.stringify(window.captionUpdates.at(-1)) === JSON.stringify(expected);
-        }""")
+    def assert_current_palette(skin, preference, previous):
+        root = page.locator("html")
+        expect(root).to_have_attribute("data-theme", preference)
+        expected = "dark" if skin == "codex-black" else preference
+        page.wait_for_function("""([previous, theme]) => {
+          const css = getComputedStyle(document.documentElement);
+          const expected = [theme, css.getPropertyValue('--surface').trim(), css.getPropertyValue('--ink').trim()];
+          return window.captionUpdates.length > previous &&
+            JSON.stringify(window.captionUpdates.at(-1)) === JSON.stringify(expected);
+        }""", arg=[previous, expected], timeout=5000)
+        palette = page.evaluate("captionUpdates.at(-1)")
+        # Feed the actual WebUI payload through the native bridge. Mock only the Windows event/handle and DWM.
+        assert all(re.fullmatch(r"#[0-9a-fA-F]{6}", color) for color in palette[1:])
+        with monkeypatch.context() as patch:
+            calls = _dwm(patch, {})
+            api = ApplicationApi.__new__(ApplicationApi)
+            api._window = _native_window()
+            assert api.sync_window_theme(*palette)["data"]["applied"]
+            assert [(attr, value) for _, attr, value, _ in calls if attr == 20] == [(20, int(expected == "dark"))]
 
     page.route("**/preview.js*", track_caption)
     try:
         open_skin_settings(page, manager_url)
-        assert_current_palette()
-        for skin in ("soft", "sea-salt", "apricot", "default"):
+        preference = page.locator("html").get_attribute("data-theme")
+        assert preference in ("light", "dark")
+        assert_current_palette("default", preference, 0)
+        for skin in SKINS:
             previous = page.evaluate("captionUpdates.length")
-            page.locator(f'[data-skin-option][value="{skin}"]').check()
+            option = page.locator(f'[data-skin-option][value="{skin}"]')
+            expect(option).to_be_enabled()
+            option.check()
             expect(page.locator("#skinStatus")).to_contain_text("已应用")
-            assert_current_palette()
-            assert page.evaluate("captionUpdates.length") > previous
+            assert_current_palette(skin, preference, previous)
+            previous = page.evaluate("captionUpdates.length")
             page.locator("#themeToggle").click()
-            assert_current_palette()
-            assert page.evaluate("captionUpdates.length") > previous + 1
+            preference = "dark" if preference == "light" else "light"
+            assert_current_palette(skin, preference, previous)
     finally:
         page.close()
+
+
+def test_open_plugin_and_nested_page_follow_skin_changes_without_losing_draft(workspace_page):
+    page, inner, modes = workspace_page("soft", "light", 1080)
+    bili(page)
+    outer = page.frame_locator("#featurePageFrame")
+    # The initial contact read populates the target picker asynchronously.
+    expect(inner.locator("#target option")).to_have_count(2)
+    field = inner.locator("#uid")
+    field.fill("12345")
+    expect(field).to_have_value("12345")
+    # Listen on both real frames, including the page SDK's effective darkness.
+    for view in (outer, inner):
+        view.locator("html").evaluate("""root => {
+          window.addEventListener("message", event => {
+            if (event.origin !== location.origin || event.source !== parent) return;
+            const data = event.data;
+            if (data?.channel === 'wechatrebot-theme') {
+              root.dataset.receivedTheme = [data.skin, data.preferenceTheme, data.theme].join('/');
+            }
+            if (data?.channel === 'astrbot-plugin-page' && data.kind === 'context') {
+              root.dataset.receivedDark = JSON.stringify(data.context.isDark);
+            }
+          });
+        }""")
+
+    def check_frames(skin, preference):
+        effective = "dark" if skin == "codex-black" else preference
+        expect(page.locator("html")).to_have_attribute("data-theme", preference)
+        for view in (outer, inner):
+            root = view.locator("html")
+            expect(root).to_have_attribute("data-received-theme", f"{skin}/{preference}/{effective}")
+            expect(root).to_have_attribute("data-theme", preference)
+            expect(root).to_have_attribute("data-skin", skin)
+            expect(root).to_have_css("color-scheme", effective)
+            if skin == "codex-black":
+                assert canvas(view) == BLACK_CANVAS[preference]
+        expect(inner.locator("html")).to_have_attribute("data-received-dark", str(effective == "dark").lower())
+        expect(field).to_have_value("12345")
+
+    # Invoke the same save path as Settings while keeping the editor on screen.
+    save = "id => window.managerSkins.save(id, value => window.pywebview.api.save_skin(value))"
+    page.evaluate(save, "codex-black")
+    check_frames("codex-black", "light")
+    for theme in ("dark", "light"):
+        page.locator("#themeToggle").click()
+        check_frames("codex-black", theme)
+    page.evaluate(save, "apricot")
+    check_frames("apricot", "light")
+    page.locator(".link-tabs button").first.click()
+    expect(page.locator("#modalTitle")).to_have_text("离开前丢弃修改？")
+    page.locator("#modalCancel").click()
+    expect(field).to_have_value("12345")
+    assert not modes["errors"]
+
+
+def test_standalone_focus_refreshes_appearance_and_status_without_reloading_form(browser, tmp_path):
+    plugin = dict(id="fixture", display_name="测试功能", enabled=True, engine_online=True, pages=[],
+                  configurable=True, field_count=2, config={"title": "初始", "mode": "A"},
+                  schema={"title": {"type": "string"}, "mode": {"type": "string", "options": ["A", "B"]}})
+    service = SimpleNamespace(install_root=tmp_path, catalog=lambda: {"plugins": [plugin]},
+                              detail=lambda _id: plugin)
+    save_ui_skin(tmp_path, "apricot")
+    save_ui_theme(tmp_path, "light")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(service))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    page = browser.new_page()
+    thread.start()
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_default_timeout(5000)
+    try:
+        page.goto(f"http://127.0.0.1:{server.server_port}/?feature=fixture")
+        root = page.locator("html")
+        expect(root).to_have_attribute("data-skin", "apricot")
+        field, choice = page.locator("#field-title"), page.locator("#field-mode")
+        field.fill("未保存的草稿")
+        choice.select_option(label="B")
+        plugin["enabled"] = False
+
+        def focus_and_check(status):
+            with page.expect_response("**/control/appearance") as response:
+                page.evaluate("window.dispatchEvent(new Event('focus'))")
+            assert response.value.status == status
+            response.value.finished()
+            expect(page.locator("#plugin-summary")).to_contain_text("等待机器人加载")
+            expect(root).to_have_attribute("data-skin", "codex-black")
+            expect(root).to_have_css("color-scheme", "dark")
+            expect(field).to_have_value("未保存的草稿")
+            expect(choice.locator("option:checked")).to_have_text("B")
+            expect(page.locator("#save-hint")).to_contain_text("未保存")
+
+        save_ui_skin(tmp_path, "codex-black")
+        for preference in ("light", "dark"):
+            save_ui_theme(tmp_path, preference)
+            focus_and_check(200)
+            expect(root).to_have_attribute("data-theme", preference)
+            assert canvas(page) == BLACK_CANVAS[preference]
+        page.route("**/control/appearance", lambda route: route.fulfill(status=503, json={"ok": False}))
+        focus_and_check(503)
+        assert canvas(page) == BLACK_CANVAS["dark"]
+        assert not errors, errors
+    finally:
+        page.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 @pytest.mark.parametrize("storage", ["unavailable", "invalid", "legacy"])
@@ -172,7 +324,7 @@ def test_skin_storage_fallback_and_legacy_migration(browser, manager_url, storag
         page.close()
 
 
-@pytest.mark.parametrize("skin", ["soft", "sea-salt", "apricot"])
+@pytest.mark.parametrize("skin", SKINS[:-1])
 def test_unavailable_skin_styles_fall_back_to_default(browser, manager_url, skin):
     page = browser.new_page()
     errors = []
@@ -312,7 +464,7 @@ def test_soft_typography_matches_default_on_dynamic_pages(browser, manager_url):
         page.close()
 
 
-@pytest.mark.parametrize("skin", ["sea-salt", "apricot"])
+@pytest.mark.parametrize("skin", ["sea-salt", "apricot", "codex-black"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_palette_skins_preserve_layout_and_readable_controls(browser, manager_url, tmp_path, skin, theme):
     page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -335,7 +487,9 @@ def test_palette_skins_preserve_layout_and_readable_controls(browser, manager_ur
             page.evaluate("document.fonts.ready")
             comparison = page.evaluate("""() => {
               const root = document.documentElement, skin = root.dataset.skin;
-              const elements = [...document.querySelectorAll('.app-shell *')].filter(el => el.getClientRects().length);
+              // Obsidian changes button borders and icons, but preserves the shell layout.
+              const selector = skin === 'codex-black' ? '.app-shell, .sidebar, .content-scroll' : '.app-shell *';
+              const elements = [...document.querySelectorAll(selector)].filter(el => el.getClientRects().length);
               const geometry = el => {
                 const box = el.getBoundingClientRect(), css = getComputedStyle(el);
                 return [box.x, box.y, box.width, box.height, css.fontFamily, css.fontSize,
