@@ -48,6 +48,7 @@ _SHARED_STATIC_ASSETS: dict[str, tuple[str, str]] = {
     "/workspace.js": ("workspace.js", "text/javascript; charset=utf-8"),
     "/theme-tokens.css": ("theme-tokens.css", "text/css; charset=utf-8"),
     "/feature-page-theme.js": ("feature-page-theme.js", "text/javascript; charset=utf-8"),
+    "/plugin-skin-bridge.css": ("plugin-skin-bridge.css", "text/css; charset=utf-8"),
     "/feature-page-overrides.css": ("feature-page-overrides.css", "text/css; charset=utf-8"),
     "/design-overrides.css": ("design-overrides.css", "text/css; charset=utf-8"),
     "/provider-settings.css": ("provider-settings.css", "text/css; charset=utf-8"),
@@ -175,6 +176,34 @@ def _asset_root() -> Path:
     raise FileNotFoundError("功能配置中心资源缺失，请重新安装管理器。")
 
 
+def _skin_catalog(shared_assets: Path) -> list[dict[str, str]]:
+    try:
+        return load_skin_catalog(shared_assets)
+    except (OSError, ValueError):
+        # Keep the base UI available without exposing any unverified styles.
+        return []
+
+
+def _appearance(install_root: str | Path | None, shared_assets: Path) -> dict[str, str]:
+    if install_root is None:
+        return {"skin": "", "theme": ""}
+    try:
+        skin = load_ui_skin(install_root, asset_root=shared_assets)
+    except (OSError, ValueError):
+        skin = ""
+    return {"skin": skin, "theme": load_ui_theme(install_root)}
+
+
+def _window_background(
+    install_root: str | Path, shared_assets: Path, *, light: str, dark: str,
+) -> str:
+    appearance = _appearance(install_root, shared_assets)
+    is_dark = appearance["theme"] == "dark"
+    if appearance["skin"] == "codex-black":
+        return "#0A0A0C" if is_dark else "#0F0F12"
+    return dark if is_dark else light
+
+
 def _skin_catalog_markup(catalog: list[dict[str, str]]) -> bytes:
     serialized = json.dumps(catalog, ensure_ascii=False)
     for character, escaped in (("&", "\\u0026"), ("<", "\\u003c"), (">", "\\u003e")):
@@ -188,6 +217,28 @@ def _skin_catalog_markup(catalog: list[dict[str, str]]) -> bytes:
     return "\n  ".join(markup).encode("utf-8")
 
 
+def _inject_appearance(raw: bytes, install_root: str | Path | None, shared_assets: Path) -> bytes:
+    appearance = _appearance(install_root, shared_assets)
+    theme = appearance["theme"]
+    attributes = ""
+    if theme:
+        attributes += f' data-saved-theme="{theme}" data-theme="{theme}"'
+    catalog = _skin_catalog(shared_assets)
+    if catalog:
+        skin = escape(appearance["skin"], quote=True)
+        attributes += f' data-saved-skin="{skin}"'
+        if skin and skin != "default":
+            attributes += f' data-skin="{skin}"'
+        marker = b"<!-- manager-skins -->"
+        markup = _skin_catalog_markup(catalog)
+        if marker in raw:
+            raw = raw.replace(marker, markup, 1)
+        else:
+            # Older plugin templates have no skin placeholder.
+            raw = raw.replace(b"</head>", markup + b"\n</head>", 1)
+    return raw.replace(b'<html lang="zh-CN">', f'<html lang="zh-CN"{attributes}>'.encode("utf-8"), 1)
+
+
 def _handler(
     service: PluginCenterService, *, manager_assets: Path | None = None,
     plugin_control_token: str = "",
@@ -195,6 +246,7 @@ def _handler(
     assets = manager_assets if manager_assets is not None else _asset_root()
     manager_mode = manager_assets is not None
     shared_assets = assets if manager_mode else assets.with_name("app_webui")
+    install_root = getattr(service, "install_root", None)
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "WeChatReBot"
@@ -249,15 +301,14 @@ def _handler(
             return value
 
         def _require_same_origin(self) -> None:
-            origin = self.headers.get("Origin")
-            if not origin:
-                return
-            parsed = urlsplit(origin)
+            # Same-origin GETs often have no Origin. Check the loopback authority
+            # and browser fetch metadata as well when they are present.
             host, port = self.server.server_address[:2]
+            authority = f"{host}:{port}"
             if (
-                parsed.scheme != "http"
-                or parsed.hostname != str(host)
-                or parsed.port != int(port)
+                self.headers.get("Host", authority) != authority
+                or self.headers.get("Origin") not in (None, f"http://{authority}")
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")
             ):
                 raise PluginCenterError("请求来源无效。")
 
@@ -270,19 +321,8 @@ def _handler(
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "message": "页面资源不存在。"})
                 return
             raw = target.read_bytes()
-            if manager_mode and root is None and relative == "index.html":
-                theme = load_ui_theme(service.install_root)
-                attributes = ""
-                if theme:
-                    attributes += f' data-saved-theme="{theme}" data-theme="{theme}"'
-                if b"<!-- manager-skins -->" in raw:
-                    catalog = load_skin_catalog(assets)
-                    skin = load_ui_skin(service.install_root, asset_root=assets)
-                    attributes += f' data-saved-skin="{escape(skin, quote=True)}"'
-                    raw = raw.replace(b"<!-- manager-skins -->", _skin_catalog_markup(catalog), 1)
-                raw = raw.replace(b'<html lang="zh-CN">', (
-                    f'<html lang="zh-CN"{attributes}>'
-                ).encode("utf-8"), 1)
+            if relative == "index.html":
+                raw = _inject_appearance(raw, install_root, shared_assets)
             self.send_response(HTTPStatus.OK)
             self._security_headers()
             self.send_header(
@@ -371,6 +411,8 @@ def _handler(
                     return
                 shared_asset = _SHARED_STATIC_ASSETS.get(split.path)
                 if shared_asset is not None:
+                    if split.path == "/plugin-skin-bridge.css":
+                        self._require_same_origin()
                     asset_path, content_type = shared_asset
                     self._serve_asset(asset_path, content_type, root=shared_assets)
                     return
@@ -378,19 +420,18 @@ def _handler(
                     content_type = "text/css" if split.path.endswith(".css") else "text/javascript"
                     self._serve_asset(split.path.lstrip("/"), f"{content_type}; charset=utf-8")
                     return
-                if manager_mode and split.path.endswith(".css") and (assets / "skins.json").is_file():
-                    if any(
-                        split.path == f'/{item["stylesheet"]}'
-                        for item in load_skin_catalog(assets) if item["stylesheet"]
-                    ):
-                        self._serve_asset(split.path.lstrip("/"), "text/css; charset=utf-8")
-                        return
                 if split.path == "/assets/app.css":
                     self._serve_asset("app.css", "text/css; charset=utf-8", root=_asset_root())
                     return
                 if split.path == "/assets/app.js":
                     self._serve_asset("app.js", "text/javascript; charset=utf-8", root=_asset_root())
                     return
+                if split.path.endswith(".css"):
+                    for item in _skin_catalog(shared_assets):
+                        if split.path == f'/{item["stylesheet"]}':
+                            self._require_same_origin()
+                            self._serve_asset(item["stylesheet"], "text/css; charset=utf-8", root=shared_assets)
+                            return
                 if manager_mode and split.path.startswith("/assets/"):
                     asset_name = split.path.removeprefix("/assets/")
                     if _PAGE_ID.fullmatch(asset_name):
@@ -402,6 +443,13 @@ def _handler(
                     self._proxy()
                     return
                 parts = self._parts()
+                if parts == ["control", "appearance"]:
+                    self._require_same_origin()
+                    data = _appearance(install_root, shared_assets)
+                    # A focused window needs a valid choice even if only the theme was saved.
+                    data["skin"] = data["skin"] or "default"
+                    self._send_json(HTTPStatus.OK, {"ok": True, "data": data})
+                    return
                 if parts == ["control", "catalog"]:
                     self._send_json(HTTPStatus.OK, {"ok": True, "data": service.catalog()})
                     return

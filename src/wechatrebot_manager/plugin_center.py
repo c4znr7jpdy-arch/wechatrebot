@@ -36,6 +36,7 @@ from .plugin_center_web import (
     _handler as _handler,
     _normalize_plugin_extension_endpoint,
     _white_label_core_page_content as _white_label_core_page_content,
+    _window_background,
 )
 from .plugin_configuration import (
     _changed_customer_config,
@@ -816,7 +817,9 @@ def run_plugin_center(
             width=1180,
             height=760,
             min_size=(960, 640),
-            background_color="#F3F2EE",
+            background_color=_window_background(
+                root, _asset_root().with_name("app_webui"), light="#F3F2EE", dark="#0D141D",
+            ),
             text_select=True,
         )
         webview.start(gui="edgechromium", debug=False, private_mode=True)
