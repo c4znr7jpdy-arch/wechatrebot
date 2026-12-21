@@ -578,9 +578,9 @@ window.createFeatureController = function (helpers) {
     if (message.kind !== "request" || typeof message.requestId !== "string") return;
     try {
       const data = await handleEmbeddedFeaturePageRequest(message);
-      event.source.postMessage({channel: featurePageChannel, kind: "response", requestId: message.requestId, ok: true, data}, "*");
+      event.source.postMessage({channel: featurePageChannel, kind: "response", requestId: message.requestId, ok: true, data}, event.origin);
     } catch (error) {
-      event.source.postMessage({channel: featurePageChannel, kind: "response", requestId: message.requestId, ok: false, error: error?.message || "专属配置页请求失败。"}, "*");
+      event.source.postMessage({channel: featurePageChannel, kind: "response", requestId: message.requestId, ok: false, error: error?.message || "专属配置页请求失败。"}, event.origin);
     }
   });
 

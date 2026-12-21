@@ -1,7 +1,7 @@
 /* Shared model probes for the editor and cards; results belong to saved configurations. */
 window.createModelServiceTests = function (helpers) {
   "use strict";
-  const {$, $$, api, escapeHtml, reportError, state, toast, updateProviderDirty, visibleProviderServices} = helpers;
+  const {$, $$, api, reportError, state, toast, updateProviderDirty, visibleProviderServices} = helpers;
   const pending = new Map();
   const revisions = new Map();
   let editorGeneration = 0;
@@ -37,7 +37,16 @@ window.createModelServiceTests = function (helpers) {
     if (service) service.last_test = null;
   }
 
-  function cardMarkup(service) {
+  function updateText(element, text) {
+    if (element && element.textContent !== text) element.textContent = text;
+  }
+
+  function updateButton(button, text, disabled) {
+    if (button.disabled !== disabled) button.disabled = disabled;
+    updateText($(".action-label", button) || button, text);
+  }
+
+  function updateTestResult(element, service) {
     const testing = pending.has(service.id);
     const result = service.last_test;
     const status = testing ? "pending" : result?.status || "untested";
@@ -47,29 +56,30 @@ window.createModelServiceTests = function (helpers) {
       ? date.toLocaleString("zh-CN", {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit"}) : "";
     const meta = testing ? "正在测试模型" : result
       ? [status === "success" ? "上次测试成功" : "上次测试失败", `耗时 ${seconds(result.elapsed_ms)}`, when, result.error_code ? `错误 ${result.error_code}` : ""].filter(Boolean).join(" · ") : "尚未测试";
-    return `<span class="provider-card-test" data-status="${escapeHtml(status)}" role="status" aria-label="${escapeHtml(meta)}" title="${escapeHtml(meta)}"><span class="provider-test-label">${label}</span></span>`;
+    if (element.dataset.status !== status) element.dataset.status = status;
+    if (element.title !== meta) {
+      element.title = meta;
+      element.setAttribute("aria-label", meta);
+    }
+    updateText($(".provider-test-label", element), label);
   }
 
   function refresh() {
     $$("[data-provider-card]").forEach((card) => {
       const service = serviceFor(card.dataset.providerCard);
       if (!service) return;
-      const result = $(".provider-card-test", card);
-      if (result) result.outerHTML = cardMarkup(service);
-      const button = $("[data-provider-test]", card);
-      if (button) {
-        button.disabled = !service.configured || pending.has(service.id) || Boolean(batch?.running);
-        button.textContent = pending.has(service.id) ? "测试中…" : "测试";
-      }
+      updateTestResult($(".provider-card-test", card), service);
+      const testing = pending.has(service.id);
+      updateButton($("[data-provider-test]", card), testing ? "测试中…" : "测试",
+        !service.configured || testing || Boolean(batch?.running));
     });
     const button = $("[data-provider-test-all]");
     if (button) {
-      button.textContent = batch?.running ? (batch.cancelled ? "正在停止…" : "停止测试") : "测试所有模型";
-      button.disabled = batch?.running ? batch.cancelled : !visibleProviderServices().some((item) => item.configured);
+      updateButton(button, batch?.running ? (batch.cancelled ? "正在停止…" : "停止测试") : "测试所有模型",
+        batch?.running ? batch.cancelled : !visibleProviderServices().some((item) => item.configured));
     }
-    const status = $(".provider-batch-status");
-    if (status) status.textContent = batch
-      ? `${batch.running ? "已测试" : batch.cancelled ? "已停止" : "测试完成"} ${batch.completed}/${batch.total} · 成功 ${batch.success} · 失败 ${batch.failed}` : "";
+    updateText($(".provider-batch-status"), batch
+      ? `${batch.running ? "已测试" : batch.cancelled ? "已停止" : "测试完成"} ${batch.completed}/${batch.total} · 成功 ${batch.success} · 失败 ${batch.failed}` : "");
   }
 
   async function requestTest(id, canStart = () => true) {
@@ -199,6 +209,6 @@ window.createModelServiceTests = function (helpers) {
     }
   }
 
-  return {cardMarkup, clearProviderTest, invalidate, isBusy: () => pending.size > 0 || Boolean(batch?.running),
+  return {clearProviderTest, invalidate, isBusy: () => pending.size > 0 || Boolean(batch?.running),
     refresh, testAllProviders, testProviderCard, testSelectedProvider};
 };

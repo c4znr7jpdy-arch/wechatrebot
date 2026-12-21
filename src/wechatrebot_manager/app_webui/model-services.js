@@ -27,7 +27,7 @@ window.createModelServices = function (helpers) {
   let providerReadbackResult = "模型已保存";
 
   const providerTests = window.createModelServiceTests({
-    $, $$, api, escapeHtml, reportError, state, toast, updateProviderDirty, visibleProviderServices,
+    $, $$, api, reportError, state, toast, updateProviderDirty, visibleProviderServices,
   });
   const {clearProviderTest, testSelectedProvider} = providerTests;
 
@@ -123,10 +123,10 @@ window.createModelServices = function (helpers) {
     renderProviderServices();
   }
 
-  function acceptSavedProvider(data, submitted, generation) {
+  function upsertSavedProvider(data, previousId) {
     const services = state.bootstrap.providers || [];
-    const matchId = submitted.provider_id && services.some((item) => item.id === submitted.provider_id)
-      ? submitted.provider_id
+    const matchId = previousId && services.some((item) => item.id === previousId)
+      ? previousId
       : data.id;
     let replaced = false;
     const updated = services
@@ -139,9 +139,13 @@ window.createModelServices = function (helpers) {
         return data.is_default ? {...item, is_default: false} : item;
       });
     if (!replaced) updated.push({...data, last_test: data.last_test ?? null});
-    providerTests.invalidate(submitted.provider_id);
+    if (previousId && previousId !== data.id) providerTests.invalidate(previousId);
     providerTests.invalidate(data.id);
     applyProviderServices(updated);
+  }
+
+  function acceptSavedProvider(data, submitted, generation) {
+    upsertSavedProvider(data, submitted.provider_id);
     if (generation !== providerEditorGeneration || state.providerScreen !== "editor") return;
     const form = $("#providerForm");
     form.elements.provider_id.value = data.id;
@@ -178,7 +182,7 @@ window.createModelServices = function (helpers) {
     $("#reloadProviderServices").disabled = providerReadBusy || providerSaveBusy;
   }
 
-  async function refreshProviderServices(confirmedResult = providerReadbackResult, {showPending = false} = {}) {
+  async function refreshProviderServices(confirmedResult = providerReadbackResult, {showPending = false, confirmed = null} = {}) {
     const request = ++providerReadGeneration;
     const feedback = $("#providerReadbackFeedback");
     const button = $("#reloadProviderServices");
@@ -192,6 +196,13 @@ window.createModelServices = function (helpers) {
     try {
       const providers = await api("get_providers");
       if (request !== providerReadGeneration) return false;
+      if (!Array.isArray(providers) || providers.some((item) => !item?.id)
+          || new Set(providers.map((item) => item.id)).size !== providers.length) {
+        throw new Error("读取的模型列表无效。");
+      }
+      if (confirmed && !providers.some(confirmed)) {
+        throw new Error("读取的列表尚未包含已确认的更改。");
+      }
       applyProviderServices(providers);
       feedback.hidden = true;
       return true;
@@ -240,8 +251,9 @@ window.createModelServices = function (helpers) {
           if (providerMutationBusy || providerSaveBusy) throw new Error("模型正在保存，请稍后重试。");
           beginProviderMutation();
           try {
-            await api("add_free_model", model);
-            await refreshProviderServices("免费模型已添加");
+            const saved = await api("add_free_model", model);
+            upsertSavedProvider({...saved, is_free: true});
+            await refreshProviderServices("免费模型已添加", {confirmed: (item) => item.id === saved.id});
           } finally { finishProviderMutation(); }
         },
       });
@@ -279,12 +291,7 @@ window.createModelServices = function (helpers) {
       }
       const data = await api("save_provider", values);
       acceptSavedProvider(data, submitted, generation);
-      toast(data.is_default
-        ? (data.apply_state === "applied"
-          ? "模型服务已保存，并已设为当前回复模型。"
-          : "模型服务已保存，机器人启动时会使用它。")
-        : "模型服务已保存，当前回复模型保持不变。");
-      await refreshProviderServices("模型已保存");
+      await refreshProviderServices("模型已保存", {confirmed: (item) => item.id === data.id});
       if (generation === providerEditorGeneration && state.providerScreen === "editor") {
         if (state.providerDirty) {
           $("#providerNote").textContent = "提交时的配置已保存；之后的修改仍未保存，请再次保存。";
@@ -343,11 +350,6 @@ window.createModelServices = function (helpers) {
     if (target.dataset.preset === preset) return;
     target.dataset.preset = preset;
     target.innerHTML = providerIconMarkup(preset);
-  }
-
-  function providerCardIdentity(service) {
-    const preset = providerPresetFor(service);
-    return {mark: providerIconMarkup(preset), className: "provider-brand-logo"};
   }
 
   function providerChatModalityValue(modalities) {
@@ -513,114 +515,212 @@ window.createModelServices = function (helpers) {
     showProviderEditor();
   }
 
+  const cardSignatures = new WeakMap();
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function createProviderCard(item) {
+    const card = document.createElement("article");
+    const id = escapeHtml(item.id);
+    card.className = "provider-service";
+    card.dataset.providerCard = item.id;
+    card.dataset.motionKey = "provider:" + item.id;
+    card.innerHTML = `
+      <header class="provider-card-header">
+        <div class="provider-card-title">
+          <span class="provider-logo provider-brand-logo" aria-hidden="true"></span>
+          <div class="provider-service-copy"><strong></strong><span class="provider-card-host"></span></div>
+        </div>
+        <div class="provider-card-status-row">
+          <details class="provider-card-menu">
+            <summary title="更多操作">${icon("i-more")}</summary>
+            <div class="provider-card-menu-popover" role="menu">
+              ${item.is_free ? "" : `<button type="button" role="menuitem" data-provider-edit="${id}">编辑服务</button>`}
+              <button class="danger" type="button" role="menuitem" data-provider-delete="${id}">删除服务</button>
+            </div>
+          </details>
+        </div>
+      </header>
+      <div class="provider-service-body">
+        <div class="provider-card-tags">
+          <span class="provider-kind-tag"></span>
+          <span class="provider-card-status" tabindex="-1"></span>
+          <span class="provider-key-missing">缺少 API Key / Token Plan</span>
+        </div>
+      </div>
+      <footer class="provider-service-actions">
+        ${item.is_free ? "" : `<button class="provider-card-action" type="button" data-provider-edit="${id}">${icon("i-edit")}编辑</button>`}
+        <button class="provider-card-action" type="button" data-provider-test="${id}">${icon("i-zap")}<span class="action-label">测试</span></button>
+        <button class="provider-card-action primary" type="button">${icon("i-check")}<span class="action-label"></span></button>
+        <button class="provider-card-action danger" type="button" data-provider-delete="${id}" aria-label="删除服务" title="删除服务">${icon("i-trash")}<span>删除</span></button>
+        <span class="provider-card-test" role="status"><span class="provider-test-label"></span></span>
+      </footer>`;
+    return card;
+  }
+
+  function patchProviderCard(card, item) {
+    const kind = item.service_kind || "chat";
+    const host = item.is_free ? "" : providerEndpointHost(item.api_base);
+    const preset = providerPresetFor(item);
+    const active = Boolean(item.is_default || item.is_default_embedding);
+    const statusText = active ? (item.is_default_embedding ? "默认向量" : "使用中")
+      : item.configured ? "备用" : "待完善";
+    const signature = JSON.stringify([item.name, item.model || item.name, kind, host, preset, statusText,
+      Boolean(item.configured), Boolean(item.is_free), Boolean(item.thinking_enabled)]);
+    if (cardSignatures.get(card) === signature) return;
+
+    card.classList.toggle("active", active);
+    const logo = $(".provider-logo", card);
+    if (logo.dataset.preset !== preset) {
+      logo.dataset.preset = preset;
+      logo.innerHTML = providerIconMarkup(preset);
+    }
+    setText($(".provider-service-copy strong", card), item.model || item.name);
+    const endpoint = $(".provider-card-host", card);
+    if (endpoint.title !== host) {
+      endpoint.title = host;
+      setText(endpoint, host);
+    }
+    const summary = $("summary", card);
+    const label = `打开 ${item.name} 操作菜单`;
+    if (summary.getAttribute("aria-label") !== label) summary.setAttribute("aria-label", label);
+    const tag = $(".provider-kind-tag", card);
+    if (tag.dataset.providerKind !== kind) tag.dataset.providerKind = kind;
+    setText(tag, item.is_free ? "免费对话" : providerCapabilityLabel(kind));
+    const status = $(".provider-card-status", card);
+    const statusClass = "provider-card-status " + (active ? "active" : item.configured ? "ready" : "incomplete");
+    if (status.className !== statusClass) status.className = statusClass;
+    setText(status, statusText);
+    const missing = $(".provider-key-missing", card);
+    if (missing.hidden !== Boolean(item.configured)) missing.hidden = Boolean(item.configured);
+
+    let thinking = $(".provider-thinking-switch", card);
+    if (kind === "chat") {
+      if (!thinking) {
+        $(".provider-service-body", card).insertAdjacentHTML("beforeend", `
+          <div class="provider-thinking-control"><span><strong>思考模式</strong></span>
+            <button class="provider-thinking-switch" type="button" role="switch" data-provider-thinking="${escapeHtml(item.id)}"><span aria-hidden="true"></span></button>
+          </div>`);
+        thinking = $(".provider-thinking-switch", card);
+      }
+      const name = item.name + "思考模式";
+      if (thinking.getAttribute("aria-label") !== name) thinking.setAttribute("aria-label", name);
+      const checked = String(Boolean(item.thinking_enabled));
+      if (thinking.getAttribute("aria-checked") !== checked) thinking.setAttribute("aria-checked", checked);
+    } else thinking?.parentElement.remove();
+
+    const action = $(".provider-card-action.primary", card);
+    const canSwitch = kind === "chat" || kind === "embedding";
+    action.hidden = !canSwitch;
+    delete action.dataset.providerDefault;
+    delete action.dataset.providerEmbeddingDefault;
+    if (canSwitch && !active) {
+      action.dataset[kind === "embedding" ? "providerEmbeddingDefault" : "providerDefault"] = item.id;
+    }
+    setText($(".action-label", action), kind === "embedding" ? "设为默认" : "切换使用");
+    cardSignatures.set(card, signature);
+  }
+
   function renderProviderServices() {
     const list = $("#providerServiceList");
-    providerGridMotion ??= window.managerMotion?.trackGrid(list);
-    const before = providerGridMotion?.capture();
     const items = visibleProviderServices();
-    const displayItems = [...items].sort((left, right) => Number(Boolean(right.is_default || right.is_default_embedding)) - Number(Boolean(left.is_default || left.is_default_embedding)));
+    const scroller = $(".content-scroll");
+    const pageTop = scroller.scrollTop;
     const status = $("#providerStatus");
-    const defaultProvider = items.find((item) => item.is_default);
-    status.className = `status-badge ${defaultProvider ? "success" : "checking"}`;
-    status.textContent = `${items.length} 项服务`;
-    list.innerHTML = items.length ? `
-      <div class="provider-list-toolbar"><div class="provider-toolbar-summary"><span class="provider-toolbar-dot ${defaultProvider ? "active" : ""}" aria-hidden="true"></span><strong>${escapeHtml(defaultProvider ? `${defaultProvider.model || defaultProvider.name} 正在回复` : "请选择回复模型")}</strong></div><div class="provider-batch-actions"><button class="button secondary small" type="button" data-action-bound disabled data-provider-test-all>测试所有模型</button><span class="provider-batch-status" role="status"></span></div></div>
-      <div class="provider-service-cards">${displayItems.map((item) => {
-        const identity = providerCardIdentity(item);
-        const active = item.is_default || item.is_default_embedding;
-        const statusText = active ? (item.is_default_embedding ? "默认向量" : "使用中")
-          : !item.configured ? "待完善" : "备用";
-        const kind = item.service_kind || "chat";
-        const host = item.is_free ? "" : providerEndpointHost(item.api_base);
-        const switchAction = !active && ["chat", "embedding"].includes(kind)
-          ? `<button class="provider-card-action primary" type="button" data-action-bound disabled data-provider-${kind === "embedding" ? "embedding-default" : "default"}="${escapeHtml(item.id)}">${kind === "embedding" ? "设为默认" : "切换使用"}</button>` : "";
-        return `
-        <article class="provider-service ${active ? "active" : ""}" data-provider-card="${escapeHtml(item.id)}" data-motion-key="provider:${escapeHtml(item.id)}">
-          <header class="provider-card-header">
-            <div class="provider-card-title">
-              <span class="provider-logo ${identity.className}" aria-hidden="true">${identity.mark}</span>
-              <div class="provider-service-copy"><strong>${escapeHtml(item.model || item.name)}</strong>${host ? `<span class="provider-card-host" title="${escapeHtml(host)}">${escapeHtml(host)}</span>` : ""}</div>
-            </div>
-            <div class="provider-card-status-row">
-              <details class="provider-card-menu">
-                <summary aria-label="打开 ${escapeHtml(item.name)} 操作菜单" title="更多操作">${icon("i-more")}</summary>
-                <div class="provider-card-menu-popover" role="menu">
-                  ${item.is_free ? "" : `<button type="button" role="menuitem" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑服务</button>`}
-                  <button class="danger" type="button" role="menuitem" data-action-bound disabled data-provider-delete="${escapeHtml(item.id)}">删除服务</button>
-                </div>
-              </details>
-            </div>
-          </header>
-          <div class="provider-service-body">
-            <div class="provider-card-tags">
-              <span class="provider-kind-tag" data-provider-kind="${escapeHtml(kind)}">${item.is_free ? "免费对话" : escapeHtml(providerCapabilityLabel(kind))}</span>
-              <span class="provider-card-status ${active ? "active" : item.configured ? "ready" : "incomplete"}">${statusText}</span>
-              ${item.configured ? "" : '<span>缺少 API Key / Token Plan</span>'}
-            </div>
-            ${item.service_kind === "chat" ? `<div class="provider-thinking-control">
-              <span><strong>思考模式</strong></span>
-              <button class="provider-thinking-switch" type="button" role="switch" aria-label="${escapeHtml(item.name)}思考模式" aria-checked="${Boolean(item.thinking_enabled)}" data-action-bound disabled data-provider-thinking="${escapeHtml(item.id)}"><span aria-hidden="true"></span></button>
-            </div>` : ""}
+    const current = items.find((item) => item.is_default);
+    const badge = "status-badge " + (current ? "success" : "checking");
+    if (status.className !== badge) status.className = badge;
+    setText(status, `${items.length} 项服务`);
+    providerGridMotion ??= window.managerMotion?.trackGrid(list);
+
+    if (!items.length) {
+      if (!$(".provider-empty-state", list)) {
+        list.innerHTML = `<div class="provider-empty-state">
+          <div class="provider-empty-visual" aria-hidden="true"><span></span><i></i><span></span></div>
+          <h3>还没有模型服务</h3>
+          <button class="button primary" type="button" data-provider-create>新建模型服务</button>
+        </div>`;
+      }
+    } else {
+      let grid = $(".provider-service-cards", list);
+      if (!grid) {
+        list.innerHTML = `
+          <div class="provider-list-toolbar">
+            <div class="provider-toolbar-summary"><span class="provider-toolbar-dot" aria-hidden="true"></span><strong></strong></div>
+            <div class="provider-batch-actions"><button class="button secondary small" type="button" data-provider-test-all>测试所有模型</button><span class="provider-batch-status" role="status"></span></div>
           </div>
-          <footer class="provider-service-actions">
-            ${item.is_free ? "" : `<button class="provider-card-action" type="button" data-action-bound disabled data-provider-edit="${escapeHtml(item.id)}">编辑</button>`}
-            <button class="provider-card-action" type="button" data-action-bound disabled data-provider-test="${escapeHtml(item.id)}">测试</button>
-            ${switchAction}
-            <button class="provider-card-action danger" type="button" data-action-bound disabled data-provider-delete="${escapeHtml(item.id)}">删除</button>
-            ${providerTests.cardMarkup(item)}
-          </footer>
-        </article>`;
-      }).join("")}
-        <button class="provider-add-card" type="button" data-motion-key="provider-add" data-action-bound disabled data-provider-create>
-          <span class="provider-add-icon" aria-hidden="true">${icon("i-plus")}</span>
-          <strong>添加模型服务</strong>
-          <small>连接其他兼容模型</small>
-        </button>
-      </div>` : `
-      <div class="provider-empty-state">
-        <div class="provider-empty-visual" aria-hidden="true"><span></span><i></i><span></span></div>
+          <div class="provider-service-cards">
+            <button class="provider-add-card" type="button" data-motion-key="provider-add" data-provider-create>
+              <span class="provider-add-icon" aria-hidden="true">${icon("i-plus")}</span>
+              <strong>添加模型服务</strong><small>连接其他兼容模型</small>
+            </button>
+          </div>`;
+        grid = $(".provider-service-cards", list);
+      }
+      const gridTop = grid.scrollTop;
+      $(".provider-toolbar-dot", list).classList.toggle("active", Boolean(current));
+      setText($(".provider-toolbar-summary strong", list), current ? `${current.model || current.name} 正在回复` : "请选择回复模型");
 
-        <h3>还没有模型服务</h3>
-
-        <button class="button primary" type="button" data-action-bound disabled data-provider-create>新建模型服务</button>
-
-      </div>`;
-    $$('[data-action-bound]', $("#providerServiceList")).forEach((button) => { button.disabled = false; });
-    providerTests.refresh();
-    providerGridMotion?.refresh(before);
+      // The server may put the new default first. Keep mounted cards in their original slots.
+      const existing = new Map($$("[data-provider-card]", grid).map((card) => [card.dataset.providerCard, card]));
+      const add = $(".provider-add-card", grid);
+      for (const item of items) {
+        const card = existing.get(item.id) || createProviderCard(item);
+        patchProviderCard(card, item);
+        if (!card.parentNode) grid.insertBefore(card, add);
+        existing.delete(item.id);
+      }
+      for (const card of existing.values()) card.remove();
+      providerTests.refresh();
+      if (grid.scrollTop !== gridTop) grid.scrollTop = gridTop;
+    }
+    providerGridMotion?.refresh();
+    if (scroller.scrollTop !== pageTop) scroller.scrollTop = pageTop;
     renderHomeSetupAlerts();
   }
 
-  async function setProviderDefault(providerId, button) {
+  async function switchDefaultProvider(providerId, button, embedding) {
     if (button.disabled || providerMutationBusy) return;
-    const original = button.textContent;
+    const flag = embedding ? "is_default_embedding" : "is_default";
+    const method = embedding ? "set_default_embedding_provider" : "set_default_provider";
+    const label = $(".action-label", button);
+    const original = label.textContent;
+    const focused = document.activeElement === button;
     beginProviderMutation();
     button.disabled = true;
-    button.textContent = "切换中…";
+    label.textContent = "切换中…";
     try {
-      const result = await api("set_default_provider", providerId);
-      applyProviderServices(state.bootstrap.providers.map((item) => ({...item, is_default: item.id === result.id})));
-      toast(result.apply_state === "applied" ? "回复模型已切换并立即生效。" : "回复模型已切换，将在启动时生效。");
-      await refreshProviderServices("回复模型已切换");
-    } catch (error) { reportError(error); }
-    finally { button.disabled = false; button.textContent = original; finishProviderMutation(); }
+      // api already shows the bridge receipt. Only supplement pending setup instructions.
+      const result = await api(method, providerId);
+      if (result.id !== providerId) throw new Error("未能确认切换结果，请重新读取模型列表。");
+      applyProviderServices(state.bootstrap.providers.map((item) => ({...item, [flag]: item.id === result.id})));
+      if (embedding && result.apply_state === "pending_enable") toast("启用长期记忆后使用默认向量模型。");
+      if (embedding && result.apply_state === "pending_setup") toast("长期记忆准备就绪后使用默认向量模型。");
+      await refreshProviderServices(embedding ? "默认向量模型已切换" : "回复模型已切换", {
+        confirmed: (item) => item.id === providerId && item[flag],
+      });
+    } catch (error) {
+      reportError(error);
+    } finally {
+      button.disabled = false;
+      setText(label, original);
+      finishProviderMutation();
+      if (focused && document.activeElement === document.body && button.isConnected) {
+        const card = button.closest("[data-provider-card]");
+        const target = card.classList.contains("active") ? $(".provider-card-status", card) : button;
+        target.focus({preventScroll: true});
+      }
+    }
   }
 
-  async function setDefaultEmbeddingProvider(providerId, button) {
-    if (button.disabled || providerMutationBusy) return;
-    const original = button.textContent;
-    beginProviderMutation();
-    button.disabled = true;
-    button.textContent = "切换中…";
-    try {
-      const result = await api("set_default_embedding_provider", providerId);
-      applyProviderServices(state.bootstrap.providers.map((item) => ({...item, is_default_embedding: item.id === result.id})));
-      toast({applied: "默认向量模型已切换。", pending_enable: "默认向量模型已保存，启用长期记忆后使用。",
-        pending_setup: "默认向量模型已保存，长期记忆准备就绪后使用。"}[result.apply_state]
-        || "默认向量模型已保存，将在启动时生效。");
-      await refreshProviderServices("默认向量模型已切换");
-    } catch (error) { reportError(error); }
-    finally { button.disabled = false; button.textContent = original; finishProviderMutation(); }
+  function setProviderDefault(providerId, button) {
+    return switchDefaultProvider(providerId, button, false);
+  }
+
+  function setDefaultEmbeddingProvider(providerId, button) {
+    return switchDefaultProvider(providerId, button, true);
   }
 
   async function discoverProviderModels() {
@@ -857,8 +957,11 @@ window.createModelServices = function (helpers) {
       await refreshProviderServices("思考模式已保存");
     } catch (error) {
       reportError(error);
-      renderProviderServices();
-    } finally { finishProviderMutation(); }
+    } finally {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      finishProviderMutation();
+    }
   }
 
   function deleteSelectedProvider() {

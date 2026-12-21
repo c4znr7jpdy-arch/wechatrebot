@@ -1,0 +1,85 @@
+/* Shared by the manager, Plugin Center and same-origin plugin documents. */
+html[data-skin="codex-black"] {
+  color-scheme: dark;
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239CA3AF' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Use the manager palette without replacing the studio's own layout and controls. */
+html[data-skin="codex-black"][data-manager-feature-page="plugin"] {
+  --bg: var(--canvas);
+  --card-bg: var(--surface);
+  --panel-bg: var(--surface);
+  --text: var(--ink);
+  --text-secondary: var(--muted);
+  --border: var(--line);
+}
+
+html[data-skin="codex-black"][data-manager-feature-page="plugin"] body {
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+html[data-skin="codex-black"][data-manager-feature-page="plugin"] :is(.panel, .card, .modal, .dialog) {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+html[data-skin="codex-black"][data-manager-feature-page] button.primary {
+  color: var(--ink);
+  background: transparent;
+  border: 1.5px solid var(--focus-outline);
+  border-radius: 6px;
+  box-shadow: none;
+}
+html[data-skin="codex-black"][data-manager-feature-page] button.primary:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-color: var(--ink);
+}
+html[data-skin="codex-black"][data-manager-feature-page="mimo"] .toast.err {
+  color: var(--red-700);
+  background: var(--red-100);
+}
+
+/* Plugin styles include id selectors, shorthand backgrounds and inline colors. */
+html[data-skin="codex-black"] :is(select, select option, select optgroup, textarea,
+  input:not([type]), input:is([type="text"], [type="password"], [type="search"], [type="url"],
+  [type="email"], [type="number"], [type="date"], [type="time"], [type="datetime-local"])) {
+  color-scheme: dark;
+  color: var(--ink) !important;
+  background-color: var(--control-surface) !important;
+  border-color: var(--line-strong);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+html[data-skin="codex-black"] select:not([multiple]):is(:not([size]), [size="1"]) {
+  appearance: none;
+  padding-right: 32px !important;
+  background-image: var(--select-arrow) !important;
+  background-repeat: no-repeat !important;
+  background-position: right 10px center !important;
+  background-size: 16px !important;
+  text-overflow: ellipsis;
+}
+
+html[data-skin="codex-black"] :is(select, option, optgroup, input, textarea):disabled {
+  color: var(--muted) !important;
+  background-color: var(--surface-muted) !important;
+  cursor: not-allowed;
+}
+
+html[data-skin="codex-black"] :is(input, textarea)::placeholder { color: var(--subtle); opacity: 1; }
+html[data-skin="codex-black"] :is(button, a, summary, select, input, textarea, [tabindex], [role="combobox"]):focus-visible {
+  outline: 2px solid var(--focus-outline) !important;
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  html[data-skin="codex-black"] select:not([multiple]):is(:not([size]), [size="1"]) {
+    appearance: auto;
+    background-image: none !important;
+  }
+}
