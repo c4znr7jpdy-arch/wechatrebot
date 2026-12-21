@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from wechatrebot_manager import customer_config, engine_api, plugin_center, plugin_center_web
+from wechatrebot_manager import customer_config, engine_api, plugin_center, plugin_center_web, ui_skins
 
 from wechatrebot_manager.brand import BrandProfile, save_brand_profile
 from wechatrebot_manager.plugin_center import (
@@ -1918,6 +1918,120 @@ def test_manager_static_allowlist_covers_index_scripts_and_stylesheets() -> None
     assert all((assets / path.lstrip("/")).is_file() for path in page.paths)
 
 
+@pytest.mark.parametrize(("skin", "theme", "expected"), [
+    ("codex-black", "", "#0F0F12"),
+    ("codex-black", "light", "#0F0F12"),
+    ("codex-black", "dark", "#0A0A0C"),
+    ("apricot", "light", "#F3F6FA"),
+    ("apricot", "dark", "#111827"),
+])
+def test_window_background_uses_saved_black_level_or_legacy_colors(tmp_path: Path, skin, theme, expected):
+    assets = Path(plugin_center.__file__).with_name("app_webui")
+    ui_skins.save_ui_skin(tmp_path, skin)
+    if theme:
+        customer_config.save_ui_theme(tmp_path, theme)
+    color = plugin_center_web._window_background(tmp_path, assets, light="#F3F6FA", dark="#111827")
+    assert color.upper() == expected
+
+
+@pytest.fixture
+def appearance_origins(tmp_path: Path):
+    assets = Path(plugin_center.__file__).with_name("app_webui")
+    service = SimpleNamespace(install_root=tmp_path)
+    servers = [
+        ThreadingHTTPServer(("127.0.0.1", 0), _handler(service, manager_assets=root))
+        for root in (assets, None)
+    ]
+    threads = [threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True) for server in servers]
+    for thread in threads:
+        thread.start()
+    try:
+        yield tuple(f"http://127.0.0.1:{server.server_port}" for server in servers)
+    finally:
+        for server, thread in zip(servers, threads):
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+
+def test_saved_appearance_is_in_initial_html_for_all_three_entries(tmp_path: Path, appearance_origins):
+    class SkinMarkup(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.root = {}
+            self.styles = {}
+
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if tag == "html":
+                self.root = values
+            if tag == "link" and values.get("rel") == "stylesheet" and "data-manager-skin" in values:
+                self.styles[values["data-manager-skin"]] = values["href"].lstrip("/")
+
+    manager, dedicated = appearance_origins
+    entries = (manager + "/", manager + "/plugin-center?feature=fixture&embedded=1", dedicated + "/")
+    catalog = ui_skins.load_skin_catalog()
+    expected_styles = {item["id"]: item["stylesheet"] for item in catalog if item["stylesheet"]}
+    for skin, theme in (("apricot", "dark"), ("codex-black", "light"), ("codex-black", "dark")):
+        ui_skins.save_ui_skin(tmp_path, skin)
+        customer_config.save_ui_theme(tmp_path, theme)
+        for url in entries:
+            with urlopen(url, timeout=2) as response:
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
+                policy = {rule.strip() for rule in response.headers["Content-Security-Policy"].split(";")}
+                assert {"script-src 'self'", "style-src 'self'", "frame-src 'self'"} <= policy
+                head = response.read().decode("utf-8").split("</head>", 1)[0]
+            markup = SkinMarkup()
+            markup.feed(head)
+            assert markup.root.get("data-saved-skin") == skin, url
+            assert markup.root.get("data-saved-theme") == theme, url
+            assert markup.root.get("data-skin") == skin, url
+            assert markup.root.get("data-theme") == theme, url
+            assert 'id="managerSkinCatalog"' in head, url
+            assert markup.styles == expected_styles, url
+
+
+def test_skin_styles_and_appearance_require_same_origin(appearance_origins):
+    manager, dedicated = appearance_origins
+    for base, other in ((manager, dedicated), (dedicated, manager)):
+        for path in ("/apricot-theme.css", "/codex-black-theme.css", "/plugin-skin-bridge.css", "/control/appearance"):
+            # Loopback ports are different origins. Browser GETs may also omit Origin.
+            for headers in ({"Origin": other}, {"Sec-Fetch-Site": "cross-site"}):
+                with pytest.raises(HTTPError) as rejected:
+                    urlopen(Request(base + path, headers=headers), timeout=2)
+                assert rejected.value.code in (400, 403), (base, path, headers)
+
+
+def test_dedicated_appearance_is_read_only_and_fresh(tmp_path: Path, appearance_origins):
+    _, dedicated = appearance_origins
+    url = dedicated + "/control/appearance"
+    path = tmp_path / "data/manager/ui-preferences.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for raw, skin, theme in (
+        ('{"skin":"codex-black","theme":"light","other":"private"}', "codex-black", "light"),
+        ('{"skin":"apricot","theme":"dark"}', "apricot", "dark"),
+        ('{"skin":"not-registered","theme":"dark"}', "default", "dark"),
+        ('{"skin":"soft","theme":"not-valid"}', "soft", ""),
+        ('{"broken":', "default", ""),
+        ('{"skin":"codex-black","theme":"dark"}', "codex-black", "dark"),
+    ):
+        path.write_bytes(raw.encode())
+        with urlopen(Request(url, headers={"Origin": dedicated}), timeout=2) as response:
+            assert response.headers.get_content_type() == "application/json"
+            assert response.headers["Cache-Control"] == "no-store"
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            assert response.headers["X-Frame-Options"] == "SAMEORIGIN"
+            assert json.load(response) == {"ok": True, "data": {"skin": skin, "theme": theme}}
+        assert path.read_bytes() == raw.encode()
+
+    for method in ("POST", "PUT", "PATCH", "DELETE"):
+        with pytest.raises(HTTPError) as rejected:
+            urlopen(Request(url, method=method, headers={"Origin": dedicated}), timeout=2)
+        assert rejected.value.code in (404, 405)
+    assert json.loads(path.read_bytes()) == {"skin": "codex-black", "theme": "dark"}
+
+
 @pytest.mark.parametrize("frozen", [False, True])
 def test_dedicated_window_serves_shared_theme_dependencies(tmp_path: Path, monkeypatch, frozen: bool) -> None:
     source = Path(plugin_center.__file__).with_name("app_webui")
@@ -1925,6 +2039,8 @@ def test_dedicated_window_serves_shared_theme_dependencies(tmp_path: Path, monke
         "theme-tokens.css": "text/css",
         "feature-page-theme.js": "text/javascript",
         "feature-page-overrides.css": "text/css",
+        "plugin-skin-bridge.css": "text/css",
+        **{skin["stylesheet"]: "text/css" for skin in ui_skins.load_skin_catalog() if skin["stylesheet"]},
         "design-overrides.css": "text/css",
         "assets/AlimamaShuHeiTi-Bold.woff2": "font/woff2",
         "assets/AlibabaPuHuiTi2-Regular.woff2": "font/woff2",
@@ -1933,14 +2049,19 @@ def test_dedicated_window_serves_shared_theme_dependencies(tmp_path: Path, monke
     if frozen:
         bundle = tmp_path / "bundle" / "wechatrebot_manager"
         for directory in ("plugin_webui", "app_webui"):
-            for relative in ("index.html", *dependencies):
+            for relative in ("index.html", "skins.json", *dependencies):
                 original = Path(plugin_center.__file__).with_name(directory) / relative
                 if original.is_file():
                     target = bundle / directory / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_bytes(original.read_bytes())
+        # Ensure the test really uses the bundled assets instead of the source tree.
+        (bundle / "app_webui/unregistered.css").write_bytes(b"private{}")
+        monkeypatch.setattr(plugin_center_web, "__file__", str(tmp_path / "plugin_center_web.py"))
         monkeypatch.setattr(plugin_center_web.sys, "_MEIPASS", str(bundle.parent), raising=False)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(object()))
+        assert _asset_root() == bundle / "plugin_webui"
+    service = SimpleNamespace(install_root=tmp_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(service))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -1954,9 +2075,15 @@ def test_dedicated_window_serves_shared_theme_dependencies(tmp_path: Path, monke
                 assert response.headers.get_content_type() == content_type
                 assert response.headers["Cache-Control"] == "no-store"
                 assert response.read() == (source / relative).read_bytes()
-        with pytest.raises(HTTPError) as rejected:
-            urlopen(f"{base}/assets/../index.html", timeout=2)
-        assert rejected.value.code == 404
+        for path in ("/assets/../index.html", "/unregistered.css", "/skins.json"):
+            with pytest.raises(HTTPError) as rejected:
+                urlopen(base + path, timeout=2)
+            assert rejected.value.code == 404
+        if frozen:
+            (bundle / "app_webui/codex-black-theme.css").unlink()
+            with pytest.raises(HTTPError) as rejected:
+                urlopen(base + "/codex-black-theme.css", timeout=2)
+            assert rejected.value.code == 404
     finally:
         server.shutdown()
         server.server_close()
