@@ -943,7 +943,42 @@ diff --git a/official/astrbot/core/star/star_manager.py b/expected/astrbot/core/
 diff --git a/official/astrbot/core/provider/manager.py b/expected/astrbot/core/provider/manager.py
 --- a/official/astrbot/core/provider/manager.py
 +++ b/expected/astrbot/core/provider/manager.py
-@@ -833,6 +833,8 @@
+@@ -223,7 +223,6 @@
+             Provider: 正在使用的提供商实例。
+ 
+         """
+-        provider = None
+         provider_id = None
+         if umo:
+             provider_id = sp.get(
+@@ -232,8 +231,24 @@
+                 scope="umo",
+                 scope_id=umo,
+             )
+-            if provider_id:
+-                provider = self.inst_map.get(provider_id)
++        return self._resolve_provider(provider_type, umo, provider_id)
++
++    async def get_using_provider_async(
++        self, provider_type: ProviderType, umo=None
++    ) -> Providers | None:
++        """Read the same session override without blocking the event loop."""
++        provider_id = None
++        if umo:
++            provider_id = await sp.get_async(
++                scope="umo",
++                scope_id=umo,
++                key=f"provider_perf_{provider_type.value}",
++                default=None,
++            )
++        return self._resolve_provider(provider_type, umo, provider_id)
++
++    def _resolve_provider(self, provider_type, umo, provider_id) -> Providers | None:
++        provider = self.inst_map.get(provider_id) if provider_id else None
+         if not provider:
+             # default setting
+             config = self.acm.get_conf(umo)
+@@ -833,6 +848,8 @@
                      prov for prov in config["provider"] if prov.get("id") != tpid
                  ]
              config.save_config()
@@ -1108,7 +1143,16 @@ diff --git a/official/astrbot/core/star/star_handler.py b/expected/astrbot/core/
 diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/astr_main_agent.py
 --- a/official/astrbot/core/astr_main_agent.py
 +++ b/expected/astrbot/core/astr_main_agent.py
-@@ -243,6 +243,33 @@
+@@ -220,7 +220,7 @@
+ 
+ 
+ def _select_provider(
+-    event: AstrMessageEvent, plugin_context: Context
++    event: AstrMessageEvent, plugin_context: Context, *, defer_session: bool = False
+ ) -> Provider | None:
+     """Select chat provider for the event."""
+     sel_provider = event.get_extra("selected_provider")
+@@ -243,8 +243,54 @@
              )
              return None
          return provider
@@ -1139,10 +1183,31 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
 +                    logger.debug("Mention provider lacks a verified chat/tool capability")
 +        except (AttributeError, LookupError, TypeError, ValueError):
 +            logger.debug("Unable to select the configured mention fast provider")
++    if defer_session:
++        return None
      try:
          return plugin_context.get_using_provider(umo=event.unified_msg_origin)
++    except ValueError as exc:
++        logger.error("Error occurred while selecting provider: %s", exc)
++        _set_llm_error_message(event, f"LLM 请求失败：{exc}")
++        return None
++
++
++async def _select_provider_async(
++    event: AstrMessageEvent, plugin_context: Context
++) -> Provider | None:
++    """Keep explicit and fast selection synchronous. Only session lookup needs I/O."""
++    provider = _select_provider(event, plugin_context, defer_session=True)
++    selected = event.get_extra("selected_provider")
++    if provider is not None or (isinstance(selected, str) and selected):
++        # An invalid explicit selection has already set the error for this turn.
++        return provider
++    try:
++        return await plugin_context.get_using_provider_async(umo=event.unified_msg_origin)
      except ValueError as exc:
-@@ -476,7 +503,10 @@
+         logger.error("Error occurred while selecting provider: %s", exc)
+         _set_llm_error_message(event, f"LLM 请求失败：{exc}")
+@@ -476,7 +522,10 @@
          if plugin.reserved or allowed_plugins is None:
              filtered.append(skill)
              continue
@@ -1154,7 +1219,7 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
              filtered.append(skill)
      return filtered
  
-@@ -1042,7 +1072,11 @@
+@@ -1042,7 +1091,11 @@
                  # 无法解析插件归属时，保守保留工具，避免误过滤。
                  new_tool_set.add_tool(tool)
                  continue
@@ -1167,6 +1232,15 @@ diff --git a/official/astrbot/core/astr_main_agent.py b/expected/astrbot/core/as
                  new_tool_set.add_tool(tool)
          req.func_tool = new_tool_set
  
+@@ -1364,7 +1417,7 @@
+ 
+     If apply_reset is False, will not call reset on the agent runner.
+     """
+-    provider = provider or _select_provider(event, plugin_context)
++    provider = provider or await _select_provider_async(event, plugin_context)
+     if provider is None:
+         logger.info("未找到任何对话模型（提供商），跳过 LLM 请求处理。")
+         if not event.get_extra(LLM_ERROR_MESSAGE_EXTRA_KEY):
 diff --git a/official/astrbot/core/pipeline/result_decorate/stage.py b/expected/astrbot/core/pipeline/result_decorate/stage.py
 --- a/official/astrbot/core/pipeline/result_decorate/stage.py
 +++ b/expected/astrbot/core/pipeline/result_decorate/stage.py
@@ -1565,7 +1639,26 @@ diff --git a/official/astrbot/core/cron/events.py b/expected/astrbot/core/cron/e
 diff --git a/official/astrbot/core/star/context.py b/expected/astrbot/core/star/context.py
 --- a/official/astrbot/core/star/context.py
 +++ b/expected/astrbot/core/star/context.py
-@@ -530,6 +530,10 @@
+@@ -438,6 +438,18 @@
+             provider_type=ProviderType.CHAT_COMPLETION,
+             umo=umo,
+         )
++        return self._validate_chat_provider(prov)
++
++    async def get_using_provider_async(self, umo: str | None = None) -> Provider | None:
++        """Asynchronous equivalent of get_using_provider for the reply path."""
++        prov = await self.provider_manager.get_using_provider_async(
++            provider_type=ProviderType.CHAT_COMPLETION,
++            umo=umo,
++        )
++        return self._validate_chat_provider(prov)
++
++    @staticmethod
++    def _validate_chat_provider(prov) -> Provider | None:
+         if prov is None:
+             return None
+         if not isinstance(prov, Provider):
+@@ -530,6 +542,10 @@
              except BaseException as e:
                  raise ValueError("不合法的 session 字符串: " + str(e))
  
@@ -2590,3 +2683,22 @@ diff --git a/official/astrbot/core/astr_agent_run_util.py b/expected/astrbot/cor
  
  
  async def _watch_agent_stop_signal(agent_runner: AgentRunner, astr_event) -> None:
+diff --git a/official/astrbot/core/provider/func_tool_manager.py b/expected/astrbot/core/provider/func_tool_manager.py
+--- a/official/astrbot/core/provider/func_tool_manager.py
++++ b/expected/astrbot/core/provider/func_tool_manager.py
+@@ -507,9 +507,14 @@
+         every invocation checks the per-tool permission configured via the
+         dashboard.
+         """
++        return self.get_guarded_tool_set(None)
++
++    def get_guarded_tool_set(self, names: set[str] | None) -> ToolSet:
++        """Wrap current registrations in order, keeping per-call permission checks."""
+         tool_set = ToolSet()
+         for tool in self.func_list:
+-            tool_set.add_tool(_PermissionGuardedTool(tool, self))
++            if names is None or tool.name in names:
++                tool_set.add_tool(_PermissionGuardedTool(tool, self))
+         return tool_set
+ 
+     @staticmethod
