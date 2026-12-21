@@ -280,7 +280,7 @@ class EngineApiClient:
         original = next(
             (item for item in providers if item.get("id") == original_provider_id), None,
         )
-        if original is not None and original.get("model") == normalized.model:
+        if original is not None and not create_new:
             normalized = replace(normalized, provider_id=original_provider_id)
         normalized, source_payload = prepare_provider_save(
             normalized, sources, providers, create_new=create_new,

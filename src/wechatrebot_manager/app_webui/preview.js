@@ -704,20 +704,48 @@ window.createPreviewApi = function (helpers) {
       save_provider: (values) => {
         const preset = previewPresets.find((item) => item.id === values.preset) || previewPresets.at(-1);
         const source = values.preset === "deepseek" ? "deepseek" : values.preset === "custom" ? "custom" : String(values.preset || "custom");
-        const id = `${source}/${values.model}`;
         const original = previewProviders.find((item) => item.id === values.provider_id);
+        let id = original ? original.id : `${source}/${values.model}`;
+        if (!original && previewProviders.some((item) => item.id === id)) {
+          let suffix = 2;
+          while (previewProviders.some((item) => item.id === `${id}-${suffix}`)) suffix += 1;
+          id = `${id}-${suffix}`;
+        }
         const serviceKind = values.service_kind || preset?.service_kind || "chat";
         const makeDefault = serviceKind === "chat" && (
           !previewProviders.some((item) => item.service_kind === "chat")
           || Boolean(original?.is_default)
         );
-        previewProviders = previewProviders
-          .filter((item) => item.id !== values.provider_id && item.id !== id)
-          .map((item) => makeDefault ? {...item, is_default: false} : item);
         const modalities = inferProviderModalities(serviceKind, values.model, values.modalities);
-        const saved = {id, name: preset?.name || values.model, api_base: values.api_base, model: values.model, service_kind: serviceKind, modalities, modality_label: providerCapabilityLabel(serviceKind), configured: true, api_key_configured: true, is_default: makeDefault, is_recommended: false, thinking_supported: providerThinkingSupported(values.api_base, values.model), thinking_enabled: values.thinking_enabled !== false, apply_state: "applied"};
+        const saved = {
+          ...(original || {}),
+          id,
+          name: values.model || preset?.name || id,
+          api_base: values.api_base,
+          model: values.model,
+          service_kind: serviceKind,
+          modalities,
+          modality_label: providerCapabilityLabel(serviceKind),
+          configured: true,
+          api_key_configured: true,
+          is_default: makeDefault,
+          is_recommended: false,
+          thinking_supported: providerThinkingSupported(values.api_base, values.model),
+          thinking_enabled: values.thinking_enabled !== false,
+          last_test: null,
+          apply_state: "applied",
+        };
         if (source === "free") saved.is_free = true;
-        previewProviders.unshift(saved);
+        if (original) {
+          previewProviders = previewProviders.map((item) => item.id === original.id
+            ? saved
+            : (makeDefault ? {...item, is_default: false} : item));
+        } else {
+          previewProviders = previewProviders
+            .filter((item) => item.id !== id)
+            .map((item) => makeDefault ? {...item, is_default: false} : item);
+          previewProviders.unshift(saved);
+        }
         return ok(saved, makeDefault ? "回复模型已热更新并立即生效。" : "模型服务已保存，当前回复模型保持不变。");
       },
       set_default_provider: (id) => { previewProviders = previewProviders.map((item) => ({...item, is_default: item.id === id})); return ok({id, apply_state: "applied"}, "默认回复模型已切换并立即生效。"); },

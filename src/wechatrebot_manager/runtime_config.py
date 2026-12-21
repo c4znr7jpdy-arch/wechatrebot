@@ -18,6 +18,7 @@ from .provider import (
     PROVIDER_REQUEST_MAX_ATTEMPTS,
     PROVIDER_INHERITED_FIELDS,
     prepare_provider_save,
+    without_thinking_mode,
     with_thinking_mode,
 )
 from .retired_plugins import purge_retired_plugins
@@ -283,8 +284,26 @@ def _apply_provider_to_astrbot(
     normalized, source_payload = prepare_provider_save(
         profile, payload.get("provider_sources"), payload.get("provider"), create_new=create_new,
     )
+    existing_sources = payload.get("provider_sources")
+    existing_models = payload.get("provider")
+    existing_model = next(
+        (
+            item for item in existing_models
+            if isinstance(item, dict) and item.get("id") == normalized.model_id
+        ),
+        None,
+    ) if isinstance(existing_models, list) else None
+    previous_source = next(
+        (
+            item for item in existing_sources
+            if isinstance(existing_model, dict)
+            and isinstance(item, dict)
+            and item.get("id") == existing_model.get("provider_source_id")
+        ),
+        None,
+    ) if isinstance(existing_sources, list) else None
     payload["provider_sources"] = _upsert_by_id(
-        payload.get("provider_sources"),
+        existing_sources,
         source_payload,
         # Keep vendor-specific extras, but never inherit an old unbounded/very
         # long request timeout: it can make a simple @ reply appear frozen for
@@ -305,16 +324,15 @@ def _apply_provider_to_astrbot(
     if normalized.service_kind == "embedding":
         updated_model_fields += ("embedding_model",)
     if normalized.thinking_enabled is not None:
-        existing_models = payload.get("provider")
-        existing_model = next(
-            (
-                item for item in existing_models
-                if isinstance(item, dict) and item.get("id") == normalized.model_id
-            ),
-            None,
-        ) if isinstance(existing_models, list) else None
+        extra_body = existing_model.get("custom_extra_body") if isinstance(existing_model, dict) else None
+        if isinstance(previous_source, dict) and isinstance(existing_model, dict):
+            extra_body = without_thinking_mode(
+                extra_body,
+                api_base=str(previous_source.get("api_base") or ""),
+                model=str(existing_model.get("model") or ""),
+            )
         model_payload["custom_extra_body"] = with_thinking_mode(
-            existing_model.get("custom_extra_body") if isinstance(existing_model, dict) else None,
+            extra_body,
             normalized.thinking_enabled,
             api_base=normalized.api_base,
             model=normalized.model,

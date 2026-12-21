@@ -118,8 +118,7 @@ class ModelApiMixin:
                 or (getattr(selected, "service_kind", "chat") if selected is not None else "chat")
             )
             model = str(values.get("model") or "").strip()
-            if (selected is not None and selected.is_default and selected.model == model
-                    and service_kind != "chat"):
+            if selected is not None and selected.is_default and service_kind != "chat":
                 raise ProviderTestError(
                     "此模型正在用于回复，请先切换默认回复模型，再更改用途。", code="15001"
                 )
@@ -139,6 +138,13 @@ class ModelApiMixin:
                 getattr(selected, "is_default_embedding", False) or selected.reference_modules
             ):
                 raise ValueError("此向量模型仍在使用中，请先切换默认向量模型及相关功能，再更改用途。")
+            if (
+                selected is not None
+                and not editing_embedding
+                and service_kind != getattr(selected, "service_kind", "chat")
+                and getattr(selected, "reference_modules", ())
+            ):
+                raise ValueError("此模型仍被功能使用，请先在对应功能中切换模型，再更改用途。")
             current = load_provider_profile(self._install_root)
             api_key = _provider_api_key(values, selected)
             api_base = normalize_api_base(str(values.get("api_base") or ""))
@@ -146,7 +152,7 @@ class ModelApiMixin:
                 api_key=api_key,
                 api_base=api_base,
                 model=model,
-                provider_id=(original_id if selected is not None and selected.model == model else ""),
+                provider_id=(original_id if selected is not None else ""),
                 source_id=(
                     selected.source_id
                     if (
@@ -174,14 +180,9 @@ class ModelApiMixin:
             if hot_applied:
                 saved = client.save_provider(
                     profile,
-                    original_provider_id=(
-                        original_id
-                        if selected is not None and selected.model == model
-                        and not (editing_embedding and original_id != profile.normalized().model_id)
-                        else None
-                    ),
+                    original_provider_id=(original_id if selected is not None else None),
                     make_default=make_default,
-                    create_new=selected is None or selected.model != model,
+                    create_new=selected is None,
                 )
                 if saved.thinking_enabled is not None:
                     save_provider_thinking_preference(
@@ -192,7 +193,7 @@ class ModelApiMixin:
                     self._install_root,
                     profile,
                     make_default=make_default,
-                    create_new=selected is None or selected.model != model,
+                    create_new=selected is None,
                 )
             if editing_embedding and service_kind == "embedding" and original_id != saved.model_id:
                 migrated = self.delete_provider(original_id, saved.model_id)
@@ -208,25 +209,25 @@ class ModelApiMixin:
                     hot_applied,
                     previous_model_id=current.model_id if current is not None else "",
                 )
+            refreshed = next(
+                (
+                    item
+                    for item in load_provider_services(self._install_root)
+                    if item.provider_id == saved.model_id
+                ),
+                None,
+            )
             return self._ok(
                 {
                     "id": saved.model_id,
-                    "name": next(
-                        (
-                            item.display_name
-                            for item in load_provider_services(self._install_root)
-                            if item.provider_id == saved.model_id
-                        ),
-                        saved.model,
-                    ),
+                    "name": getattr(refreshed, "display_name", saved.model),
                     "configured": True,
                     "api_base": saved.api_base,
                     "model": saved.model,
                     "api_key_configured": bool(saved.api_key),
                     "is_default": make_default,
-                    "is_default_embedding": any(
-                        item.provider_id == saved.model_id and item.is_default_embedding
-                        for item in load_provider_services(self._install_root)
+                    "is_default_embedding": bool(
+                        getattr(refreshed, "is_default_embedding", False)
                     ),
                     "is_recommended": (
                         saved.source_id == DEFAULT_PROVIDER_SOURCE_ID
