@@ -294,3 +294,33 @@ def test_guard_accepts_shipped_runtime_alerts_preview_mock(tmp_path: Path) -> No
     target.write_bytes(source.read_bytes())
 
     assert _load_guard()(tmp_path) == []
+
+
+def test_guard_ignores_6199_inside_sha256_digests_in_release_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "release-manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "files": [
+                    {
+                        "path": "manager/src/wechatrebot_manager/licensing/runtime_guard.py",
+                        "sha256": "2AFFE7992C4083C0E04C681D49FA547E2F750B6199E1F16478671E14A9C7173A",
+                    },
+                    {
+                        "path": "app/a.py",
+                        "sha256": "6199ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF012345",
+                    },
+                    {
+                        "path": "app/b.py",
+                        "sha256": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456199",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _load_guard()(tmp_path) == []
+
+    manifest.write_text(json.dumps({"endpoint": "http://127.0.0.1:6199"}), encoding="utf-8")
+    findings = _load_guard()(tmp_path)
+    assert {item["reason"] for item in findings} == {"legacy-port"}
