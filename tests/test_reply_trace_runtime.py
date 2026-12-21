@@ -596,3 +596,106 @@ def test_event_bus_bounds_pipeline_work_and_drains_on_shutdown(patched_engine, m
         await asyncio.wait_for(queue.join(), 2)
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("selection,expected,reads", [
+    ({"selected_provider": "chosen", "_wechatrebot_direct_mention": True}, "chosen", 0),
+    ({"selected_provider": "missing"}, None, 0),
+    ({"_wechatrebot_direct_mention": True}, "fast", 0),
+    ({"_wechatrebot_direct_mention": True, "selected_model": "fixed"}, "room", 1),
+    ({"_wechatrebot_direct_mention": True, "provider_request": NS(model="fixed")}, "room", 1),
+    ({}, "room", 1),
+])
+def test_reply_provider_reads_only_needed_preferences_asynchronously(
+    patched_engine, selection, expected, reads,
+):
+    from types import MethodType
+    from unittest.mock import AsyncMock, Mock
+
+    class Provider:
+        provider_config = {"modalities": ["tool_use"]}
+
+    providers = {name: Provider() for name in ("room", "chosen", "fast", "default")}
+    preferences = NS(get=Mock(side_effect=AssertionError("blocking read")),
+                     get_async=AsyncMock(return_value="room"))
+    kind = NS(CHAT_COMPLETION=NS(value="chat_completion"))
+    namespace = {"Provider": Provider, "ProviderType": kind, "sp": preferences,
+                 "logger": logging.getLogger("test.provider"), "_set_llm_error_message": Mock()}
+    core = patched_engine / "astrbot/core"
+    manager_source = (core / "provider/manager.py").read_text("utf-8")
+    context_source = (core / "star/context.py").read_text("utf-8")
+    agent = (core / "astr_main_agent.py").read_text("utf-8")
+    config = {"provider_settings": {"mention_fast_provider_id": "fast", "default_provider_id": "default"}}
+    manager = NS(inst_map=providers, acm=NS(get_conf=lambda umo: config), provider_insts=[])
+    for name in ("_resolve_provider", "get_using_provider_async"):
+        setattr(manager, name, MethodType(_runtime_function(manager_source, name, namespace), manager))
+    context = NS(provider_manager=manager, get_provider_by_id=providers.get, get_config=lambda umo: config)
+    context._validate_chat_provider = _runtime_function(context_source, "_validate_chat_provider", namespace)
+    context.get_using_provider_async = MethodType(
+        _runtime_function(context_source, "get_using_provider_async", namespace), context)
+    _runtime_function(agent, "_select_provider", namespace)
+    select = _runtime_function(agent, "_select_provider_async", namespace)
+    current = NS(get_extra=selection.get, unified_msg_origin="group")
+    assert "await _select_provider_async(event, plugin_context)" in agent
+    assert asyncio.run(select(current, context)) is providers.get(expected)
+    assert preferences.get_async.await_count == reads
+    if reads:
+        preferences.get_async.assert_awaited_once_with(
+            scope="umo", scope_id="group", key="provider_perf_chat_completion", default=None)
+        preferences.get_async.return_value = "deleted"
+        assert asyncio.run(select(current, context)) is providers["default"]
+        providers["room"] = object()
+        preferences.get_async.return_value = "room"
+        assert asyncio.run(select(current, context)) is None
+        namespace["_set_llm_error_message"].assert_called_once()
+    elif expected is None:
+        namespace["_set_llm_error_message"].assert_called_once()
+
+
+def test_scoped_tools_keep_dynamic_guards_and_duplicate_resolution(patched_engine):
+    from unittest.mock import Mock
+
+    core = patched_engine / "astrbot/core"
+    source = (core / "provider/func_tool_manager.py").read_text("utf-8")
+    add = _runtime_function((core / "agent/tool.py").read_text("utf-8"), "add_tool", {})
+    call = _runtime_function(source, "call", {"Any": object})
+    wrapped = []
+
+    class Tools:
+        add_tool = add
+
+        def __init__(self):
+            self.tools = []
+
+    def wrap(tool, manager):
+        wrapped.append(tool.name)
+        return NS(_wrapped=tool, _mgr=manager, name=tool.name, active=tool.active)
+
+    select = _runtime_function(source, "get_guarded_tool_set",
+                               {"ToolSet": Tools, "_PermissionGuardedTool": wrap})
+    first = NS(name="file", active=True, handler=lambda event: "first")
+    second = NS(name="file", active=True, handler=lambda event: "second")
+    manager = NS(func_list=[first, NS(name="other"), second, NS(name="file", active=False)],
+                 _check_tool_permission=Mock(side_effect=[None, "denied"]))
+    result = select(manager, {"file", "unregistered"})
+    assert wrapped == ["file"] * 3
+    tool, = result.tools
+    context = NS(context=NS(event=object()))
+    assert asyncio.run(call(tool, context)) == "second"
+    assert asyncio.run(call(tool, context)) == "denied"
+    second.active = False
+    assert select(manager, {"file"}).tools[0]._wrapped is first
+    assert select(manager, set()).tools == []
+
+
+def test_context_send_keeps_account_scope(patched_engine, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    account_send = AsyncMock(return_value=True)
+    monkeypatch.setitem(sys.modules, "astrbot.core.cron.wechat_accounts",
+                        NS(send_scoped_message=account_send))
+    source = (patched_engine / "astrbot/core/star/context.py").read_text("utf-8")
+    send = _runtime_function(source, "send_message", {})
+    owner, session, message = NS(), NS(), NS()
+    assert asyncio.run(send(owner, session, message)) is True
+    account_send.assert_awaited_once_with(owner, session, message)
