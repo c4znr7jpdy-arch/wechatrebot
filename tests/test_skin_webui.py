@@ -534,3 +534,152 @@ def test_palette_skins_preserve_layout_and_readable_controls(browser, manager_ur
         assert not failures, failures
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_codex_black_feature_quick_reference_and_controls_are_readable(browser, manager_url, tmp_path, theme):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors, failures = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    page.on("response", lambda response: failures.append(response.url) if response.status >= 400 else None)
+    try:
+        open_skin_settings(page, manager_url)
+        page.locator('[data-skin-option][value="codex-black"]').check()
+        expect(page.locator("#skinStatus")).to_contain_text("已应用")
+        if page.locator("html").get_attribute("data-theme") != theme:
+            page.locator("#themeToggle").click()
+        expect(page.locator("html")).to_have_attribute("data-skin", "codex-black")
+        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+        wait_for_finite_animations(page)
+
+        page.evaluate("""() => {
+          const api = window.pywebview.api, readFeature = api.get_feature;
+          api.get_feature_page = async () => ({
+            ok: true,
+            data: {url: 'about:blank', origin: window.location.origin},
+          });
+          api.get_feature = async (id, ...rest) => {
+            const result = await readFeature(id, ...rest);
+            if (id === 'feature-group-analysis' && result?.ok && result.data) {
+              result.data.guide = {
+                ...(result.data.guide || {}),
+                commands: [{
+                  title: '使用方式',
+                  items: [
+                    ['生成 Word 周报', '用自然语言描述内容，生成后发回文件'],
+                    ['/doc list', '查看当前会话上传的文件'],
+                    ['/fileinfo', '查看文件功能状态'],
+                  ],
+                }],
+              };
+            }
+            return result;
+          };
+        }""")
+
+        page.locator('.nav-item[data-page="features"]').click()
+        feature = page.locator('.feature-item[data-feature-id="feature-group-analysis"]')
+        expect(feature).to_be_visible()
+        feature.click()
+        expect(page.locator("#featureQuickReference .feature-command-item")).to_have_count(3)
+        wait_for_finite_animations(page)
+
+        quick_ref = page.evaluate("""() => {
+          const renderedBg = el => {
+            let cursor = el;
+            while (cursor) {
+              const bg = getComputedStyle(cursor).backgroundColor;
+              if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return bg;
+              cursor = cursor.parentElement;
+            }
+            return getComputedStyle(document.documentElement).backgroundColor;
+          };
+          const box = document.querySelector('#featureQuickReference');
+          const groups = box.querySelector('.feature-command-groups');
+          const onlyGroup = box.querySelector('.feature-command-group');
+          const items = [...box.querySelectorAll('.feature-command-item')];
+          const firstCode = items[0].querySelector('code');
+          const firstDesc = items[0].querySelector('span');
+          const activeSub = document.querySelector('.feature-item.active small');
+          const ghostButtons = ['#refreshFeatures', '#openFeatureHelp', '#refreshFeature'].map(sel => {
+            const btn = document.querySelector(sel);
+            const css = getComputedStyle(btn);
+            return {
+              selector: sel,
+              color: css.color,
+              bg: renderedBg(btn),
+              borderWidth: css.borderTopWidth,
+              borderColor: css.borderTopColor,
+            };
+          });
+          return {
+            boxBg: renderedBg(box),
+            groupsWidth: groups.getBoundingClientRect().width,
+            onlyGroupWidth: onlyGroup.getBoundingClientRect().width,
+            codeColor: getComputedStyle(firstCode).color,
+            descColor: getComputedStyle(firstDesc).color,
+            firstBorderWidth: getComputedStyle(items[0]).borderTopWidth,
+            secondBorderWidth: getComputedStyle(items[1]).borderTopWidth,
+            secondBorderColor: getComputedStyle(items[1]).borderTopColor,
+            activeSubColor: getComputedStyle(activeSub).color,
+            activeSubBg: renderedBg(activeSub),
+            ghostButtons,
+          };
+        }""")
+
+        assert abs(quick_ref["groupsWidth"] - quick_ref["onlyGroupWidth"]) <= 2, quick_ref
+        assert quick_ref["firstBorderWidth"] == "0px", quick_ref
+        assert quick_ref["secondBorderWidth"] == "1px", quick_ref
+        border_rgb = [int(c) for c in re.findall(r"\d+", quick_ref["secondBorderColor"])[:3]]
+        assert max(border_rgb) <= 100, (theme, quick_ref["secondBorderColor"])
+        assert contrast_ratio(quick_ref["codeColor"], quick_ref["boxBg"]) >= 7.0, quick_ref
+        assert contrast_ratio(quick_ref["descColor"], quick_ref["boxBg"]) >= 7.0, quick_ref
+        assert contrast_ratio(quick_ref["activeSubColor"], quick_ref["activeSubBg"]) >= 4.5, quick_ref
+        for btn in quick_ref["ghostButtons"]:
+            assert btn["borderWidth"] != "0px", btn
+            assert btn["borderColor"] != "rgba(0, 0, 0, 0)", btn
+            assert contrast_ratio(btn["color"], btn["bg"]) >= 4.5, btn
+        page.screenshot(path=str(tmp_path / f"codex-black-{theme}-features-1440.png"), animations="disabled")
+
+        for nav_page, ready_selector in (
+            ("home", "#page-home .home-entry"),
+            ("groups", "#groupRows .group-row"),
+            ("schedules", "#newScheduledTask, #page-schedules .schedule-empty-cta"),
+        ):
+            page.locator(f'.nav-item[data-page="{nav_page}"]').click()
+            expect(page.locator(ready_selector).first).to_be_visible()
+            if nav_page == "groups":
+                page.locator("#groupRows .group-row").first.click()
+                expect(page.locator("#groupInspector .inspector-id")).to_be_visible()
+            wait_for_finite_animations(page)
+            page_colors = page.evaluate("""pageId => {
+              const renderedBg = el => {
+                let cursor = el;
+                while (cursor) {
+                  const bg = getComputedStyle(cursor).backgroundColor;
+                  if (bg && bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent') return bg;
+                  cursor = cursor.parentElement;
+                }
+                return getComputedStyle(document.documentElement).backgroundColor;
+              };
+              const selectors = pageId === 'groups'
+                ? ['#groupInspector .inspector-id', '#groupInspector .policy-summary']
+                : pageId === 'schedules'
+                  ? ['.schedule-stat-pills article:nth-child(3) strong', '.schedule-empty-state p']
+                  : ['#page-home .control-copy p', '#page-home .home-entry strong'];
+              return selectors.flatMap(sel => {
+                const el = document.querySelector(sel);
+                if (!el || !el.getClientRects().length) return [];
+                return [[sel, getComputedStyle(el).color, renderedBg(el)]];
+              });
+            }""", nav_page)
+            for sel, fg, bg in page_colors:
+                assert contrast_ratio(fg, bg) >= 4.5, (theme, nav_page, sel, fg, bg)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.screenshot(path=str(tmp_path / f"codex-black-{theme}-{nav_page}-1440.png"), animations="disabled")
+
+        assert not errors, errors
+        assert not failures, failures
+    finally:
+        page.close()
