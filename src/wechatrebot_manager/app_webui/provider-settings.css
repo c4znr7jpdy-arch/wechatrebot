@@ -143,6 +143,9 @@ html[data-theme="dark"] #providerServiceList {
 }
 
 #page-settings #providerServiceList .provider-toolbar-summary strong {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 13px;
   font-weight: 700;
   color: var(--ink);
@@ -439,7 +442,13 @@ html[data-theme="dark"] #providerServiceList {
   background: var(--blue-100);
 }
 
+/* Reserve the switch slot so changing the default cannot reflow the action row. */
+.provider-card-action svg,
+#page-settings #providerServiceList .provider-card-host:empty { display: none; }
+.provider-service.active .provider-card-action.primary { visibility: hidden; }
+
 #page-settings #providerServiceList .provider-card-action.primary {
+  min-width: 84px;
   color: var(--blue-700);
   background: var(--blue-100);
 }

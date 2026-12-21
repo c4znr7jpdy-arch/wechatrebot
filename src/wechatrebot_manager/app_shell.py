@@ -31,7 +31,7 @@ from .customer_config import (
     load_provider_profile,
     load_provider_services,
     load_robot_settings,
-    load_ui_theme,
+    load_ui_theme as load_ui_theme,
     save_ui_theme,
 )
 from .customer_maintenance import CustomerMaintenanceService, MaintenanceBusyError, MaintenanceError
@@ -52,6 +52,7 @@ from .plugin_center import (
     _handler as plugin_center_handler,
     launch_plugin_center,
 )
+from .plugin_center_web import _window_background
 from .provider import DEFAULT_PROVIDER_API_BASE, DEFAULT_PROVIDER_MODEL, MODEL_PROVIDER_PRESETS
 from .response_trace import ResponseTraceService
 from .retired_plugins import purge_retired_plugins
@@ -1221,7 +1222,9 @@ def run_application(install_root: str | Path, *, development: bool = False) -> i
                 width=1520,
                 height=900,
                 min_size=(1080, 680),
-                background_color="#111827" if load_ui_theme(install_root) == "dark" else "#F3F6FA",
+                background_color=_window_background(
+                    install_root, _asset_root(), light="#F3F6FA", dark="#111827",
+                ),
                 text_select=True,
             )
             tray = None

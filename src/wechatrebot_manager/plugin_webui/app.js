@@ -21,17 +21,53 @@ document.documentElement.classList.toggle("embedded", Boolean(requestedFeatureId
   && new URLSearchParams(window.location.search).get("embedded") === "1");
 const themeChannel = "wechatrebot-theme";
 
-function applyTheme(theme) {
-  const normalized = theme === "dark" ? "dark" : "light";
-  document.documentElement.dataset.theme = normalized;
-  document.documentElement.style.colorScheme = normalized === "dark" ? "dark" : "light";
+function availableSkin(id) {
+  if (id === "default") return true;
+  const link = Array.from(document.querySelectorAll("link[data-manager-skin]"))
+    .find((node) => node.dataset.managerSkin === id);
+  try { return Boolean(link?.sheet?.cssRules.length); }
+  catch (_error) { return false; }
+}
+
+function applyTheme(value) {
+  const root = document.documentElement;
+  const appearance = typeof value === "string" ? {theme: value} : value;
+  const skin = appearance.skin || root.dataset.skin || "default";
+  const preference = (appearance.preferenceTheme ?? appearance.theme) === "dark" ? "dark" : "light";
+  if (skin !== "default" && availableSkin(skin)) root.dataset.skin = skin;
+  else delete root.dataset.skin;
+  root.dataset.theme = preference;
+  const scheme = root.dataset.skin === "codex-black" ? "dark" : preference;
+  root.style.colorScheme = scheme;
   const colorScheme = document.querySelector('meta[name="color-scheme"]');
-  if (colorScheme) colorScheme.content = normalized === "dark" ? "dark light" : "light dark";
-  window.syncFeaturePageTheme(document.getElementById("plugin-frame"), normalized);
+  if (colorScheme) colorScheme.content = scheme === "dark" ? "dark light" : "light dark";
+  window.syncFeaturePageTheme(document.getElementById("plugin-frame"), preference);
+}
+
+function initialAppearance() {
+  const {savedSkin, savedTheme, skin, theme} = document.documentElement.dataset;
+  const appearance = {skin: savedSkin || skin, theme: savedTheme || theme};
+  try {
+    appearance.skin ||= window.localStorage.getItem("wxrebot-skin");
+    appearance.theme ||= window.localStorage.getItem("wechatrebot-theme");
+  } catch (_error) { /* Storage can be disabled in WebView2. */ }
+  return appearance;
+}
+
+let appearanceRequest = 0;
+async function refreshAppearance() {
+  const request = ++appearanceRequest;
+  try {
+    const result = await api("/control/appearance", {cache: "no-store"});
+    if (request !== appearanceRequest || !availableSkin(result?.skin)
+        || !["light", "dark", ""].includes(result.theme)) return;
+    applyTheme(result);
+  } catch (_error) { /* Keep the open editor and current palette on a failed read. */ }
 }
 
 window.addEventListener("message", (event) => {
-  if (event.data?.channel === themeChannel) applyTheme(event.data.theme);
+  if (window.parent === window || event.source !== window.parent || event.origin !== window.location.origin) return;
+  if (event.data?.channel === themeChannel) applyTheme(event.data);
 });
 
 const el = (id) => document.getElementById(id);
@@ -1185,9 +1221,6 @@ window.addEventListener("focus", () => { refreshCurrentPluginState(); });
   el(id).disabled = false;
 });
 
-try {
-  applyTheme(window.localStorage.getItem("wechatrebot-theme"));
-} catch (_error) {
-  applyTheme(document.documentElement.dataset.theme);
-}
+applyTheme(initialAppearance());
+if (window.parent === window) window.addEventListener("focus", refreshAppearance);
 loadCatalog();

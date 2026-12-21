@@ -176,7 +176,7 @@ html.embedded .workspace { grid-template-rows: minmax(0, 1fr); }
 .field-hint { margin: 6px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .text-input, .select-input, .json-input { width: 100%; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--control-surface); color: var(--text); }
 .text-input, .select-input { height: 40px; padding: 0 11px; }
-.text-input:disabled, .select-input:disabled, .json-input:disabled { background: var(--surface-muted); color: #7c8795; }
+.text-input:disabled, .select-input:disabled, .json-input:disabled { background: var(--surface-muted); color: var(--muted); }
 .json-input { min-height: 104px; padding: 10px 11px; resize: vertical; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; line-height: 1.55; }
 .secret-wrap { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
 .secret-toggle { min-width: 66px; border: 1px solid var(--border); border-radius: 6px; background: var(--control-surface); color: var(--ink); cursor: pointer; }
@@ -301,14 +301,14 @@ html[data-theme="dark"] .full-config-callout span,
 html[data-theme="dark"] .model-callout span { color: var(--muted); }
 html[data-theme="dark"] .text-input,
 html[data-theme="dark"] .select-input,
-html[data-theme="dark"] .json-input { color: var(--text); background: #111b27; border-color: #43566e; }
+html[data-theme="dark"] .json-input { color: var(--text); background: var(--control-surface); border-color: var(--line-strong); }
 html[data-theme="dark"] .text-input:disabled,
 html[data-theme="dark"] .select-input:disabled,
-html[data-theme="dark"] .json-input:disabled { color: var(--muted); background: #1b2939; }
+html[data-theme="dark"] .json-input:disabled { color: var(--muted); background: var(--surface-2); }
 html[data-theme="dark"] .multi-choice label:hover,
 html[data-theme="dark"] .inline-add:hover { background: #1d3048; border-color: var(--primary); }
 html[data-theme="dark"] .inline-add { color: var(--primary); background: #172638; border-color: #4b6787; }
-html[data-theme="dark"] .template-card-header { background: #1b2939; border-bottom-color: var(--border); }
+html[data-theme="dark"] .template-card-header { background: var(--surface-2); border-bottom-color: var(--border); }
 html[data-theme="dark"] .template-card-header span { color: #c0ccda; background: #2a394b; }
 html[data-theme="dark"] .page-button.active { color: var(--primary); background: #1a304b; }
 html[data-theme="dark"] #plugin-frame { background: var(--surface); border-color: var(--border); }
@@ -339,3 +339,30 @@ html[data-theme="dark"] .plugin-item.active { background: linear-gradient(90deg,
 .detail-pane.native-page #plugin-frame { display: block; min-height: 0; height: 0; flex: 1; border: 0; border-radius: 0; }
 .detail-pane.native-page #plugin-frame[hidden] { display: none; }
 .detail-pane.native-page .notice:not(:empty) { margin: 8px 16px; }
+
+@media (max-width: 720px) {
+  html[data-skin="codex-black"]:not(.embedded) .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  html[data-skin="codex-black"] .plugin-rail {
+    grid-template-rows: auto auto minmax(0, auto) auto;
+    max-height: 30vh;
+    border: 0;
+    border-bottom: 1px solid var(--line);
+    overflow: auto;
+  }
+  html[data-skin="codex-black"] .brand-block { min-height: 0; padding: 10px 14px; }
+  html[data-skin="codex-black"] .brand-block h1 { font-size: 20px; }
+  html[data-skin="codex-black"] .brand-block p,
+  html[data-skin="codex-black"] .rail-heading > div,
+  html[data-skin="codex-black"] .window-heading { display: none; }
+  html[data-skin="codex-black"] .rail-heading { padding: 8px 14px; }
+  html[data-skin="codex-black"] .plugin-list { display: flex; gap: 6px; padding: 0 14px 8px; }
+  html[data-skin="codex-black"] .plugin-item { flex: 0 0 auto; min-width: 140px; width: auto; }
+  html[data-skin="codex-black"] .topbar { padding: 0 14px; }
+  html[data-skin="codex-black"] .detail-pane:not(.native-page) { padding: 14px; }
+  html[data-skin="codex-black"] :is(.detail-header, .save-bar, .detail-actions, .tabs) { gap: 8px; flex-wrap: wrap; }
+  html[data-skin="codex-black"] .save-bar { bottom: -14px; }
+  html[data-skin="codex-black"] .config-section { min-width: 0; padding: 12px; }
+}

@@ -130,7 +130,6 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
   const THEME_STORAGE_KEY = "wechatrebot-theme";
-  const THEME_CHANNEL = "wechatrebot-theme";
   const HOME_SETUP_DISMISSALS_STORAGE_KEY = "wechatrebot-home-setup-dismissals";
   const GROUP_MEMBER_COUNTS_STORAGE_PREFIX = "wechatrebot-group-member-counts:";
   const CONTACT_PAGE_SIZE = 100;
@@ -161,6 +160,10 @@
     }
   }
 
+  function effectiveTheme() {
+    return document.documentElement.dataset.skin === "codex-black" ? "dark" : state.theme;
+  }
+
   function syncEmbeddedTheme(frame = $("#featurePageFrame"), onStylesReady = null) {
     window.syncFeaturePageTheme(frame, state.theme, onStylesReady);
   }
@@ -170,7 +173,7 @@
     if (typeof window.pywebview?.api?.sync_window_theme !== "function") return;
     const palette = getComputedStyle(document.documentElement);
     try {
-      await api("sync_window_theme", state.theme,
+      await api("sync_window_theme", effectiveTheme(),
         palette.getPropertyValue("--surface").trim(), palette.getPropertyValue("--ink").trim());
     } catch (error) {
       window.managerErrorReporter?.capture(error, state.activePage);
@@ -181,16 +184,20 @@
     const theme = normalizeTheme(value);
     state.theme = theme;
     document.documentElement.dataset.theme = theme;
-    document.documentElement.style.colorScheme = theme === "dark" ? "dark" : "light";
+    const scheme = effectiveTheme();
+    document.documentElement.style.colorScheme = scheme;
     const colorScheme = document.querySelector('meta[name="color-scheme"]');
-    if (colorScheme) colorScheme.content = theme === "dark" ? "dark light" : "light dark";
+    if (colorScheme) colorScheme.content = scheme === "dark" ? "dark light" : "light dark";
     if (persist) {
       try { window.localStorage.setItem(THEME_STORAGE_KEY, theme); } catch (_error) { /* storage is optional in WebView2 */ }
     }
     const button = $("#themeToggle");
     const iconNode = $("#themeToggleIcon");
     const textNode = $("#themeToggleText");
-    const nextLabel = theme === "dark" ? "切换到浅色模式" : "切换到深色模式";
+    const nextMode = document.documentElement.dataset.skin === "codex-black"
+      ? (theme === "dark" ? "标准曜石黑" : "极致纯黑")
+      : (theme === "dark" ? "浅色模式" : "深色模式");
+    const nextLabel = "切换到" + nextMode;
     if (button) {
       button.setAttribute("aria-pressed", String(theme === "dark"));
       button.setAttribute("aria-label", nextLabel);
@@ -198,7 +205,7 @@
       button.classList.toggle("is-dark", theme === "dark");
     }
     if (iconNode) iconNode.setAttribute("href", theme === "dark" ? "#i-sun" : "#i-moon");
-    if (textNode) textNode.textContent = theme === "dark" ? "浅色模式" : "深色模式";
+    if (textNode) textNode.textContent = nextMode;
     syncEmbeddedTheme();
     void syncWindowTheme();
   }
@@ -277,11 +284,18 @@
   }
 
   function toast(message, type = "success") {
-    const item = document.createElement("div");
-    item.className = `toast ${type === "error" ? "error" : ""}`;
-    item.textContent = message;
-    $("#toastRegion").append(item);
-    window.setTimeout(() => item.remove(), 3600);
+    const region = $("#toastRegion");
+    // Rapid repeated actions should extend one receipt, not stack it over the editor.
+    const previous = region.lastElementChild;
+    const repeat = type === "success" && previous?.matches(".toast:not(.error)") && previous.textContent === message;
+    const item = repeat ? previous : document.createElement("div");
+    if (!repeat) {
+      item.className = `toast ${type === "error" ? "error" : ""}`;
+      item.textContent = message;
+      region.append(item);
+    }
+    window.clearTimeout(item.dismissTimer);
+    item.dismissTimer = window.setTimeout(() => item.remove(), 3600);
   }
 
   async function api(method, ...args) {
@@ -1053,6 +1067,7 @@
     const services = state.bootstrap?.providers;
     if (!Array.isArray(services)) {
       container.replaceChildren();
+      delete container.dataset.reminders;
       container.hidden = true;
       return;
     }
@@ -1089,6 +1104,9 @@
         message: "向量检索相关功能需要单独配置向量模型。",
       },
     ].filter((item) => item && !state.dismissedHomeSetupAlerts.has(item.id));
+    const signature = reminders.map((item) => item.id).join(",");
+    if (container.dataset.reminders === signature) return;
+    container.dataset.reminders = signature;
     container.innerHTML = reminders.map((item) => `
       <article class="home-setup-alert" data-priority="${item.priority}">
         <span class="home-setup-alert-icon" aria-hidden="true">!</span>
@@ -1149,7 +1167,7 @@
 
   function bindEvents() {
     initializeTheme();
-    window.addEventListener("manager-skin-change", syncWindowTheme);
+    window.addEventListener("manager-skin-change", () => applyTheme(state.theme));
     window.initializePanelLayout();
     window.initializeHistoryDateRange(() => loadConversations({latest: true}));
     // Keep the browser-native calendar/clock as the single source of truth,

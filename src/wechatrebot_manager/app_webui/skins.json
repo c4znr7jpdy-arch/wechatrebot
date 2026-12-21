@@ -22,5 +22,11 @@
     "name": "暖杏色",
     "description": "温暖米杏底色，搭配克制的陶棕重点色。",
     "stylesheet": "apricot-theme.css"
+  },
+  {
+    "id": "codex-black",
+    "name": "曜石黑",
+    "description": "保留管理器原有扁平布局与克制质感，采用 rCodex 纯黑配色与无框线性图标。",
+    "stylesheet": "codex-black-theme.css"
   }
 ]

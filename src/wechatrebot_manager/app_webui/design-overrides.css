@@ -625,11 +625,11 @@ html[data-theme="dark"] .modal input,
 html[data-theme="dark"] .modal select,
 html[data-theme="dark"] .schedule-filters select,
 html[data-theme="dark"] .schedule-command input,
-html[data-theme="dark"] .private-feature-policy input:not([type="checkbox"]) { color: var(--ink); background: #111b27; border-color: var(--line-strong); }
+html[data-theme="dark"] .private-feature-policy input:not([type="checkbox"]) { color: var(--ink); background: var(--control-surface); border-color: var(--line-strong); }
 html[data-theme="dark"] .form-field input::placeholder,
 html[data-theme="dark"] .form-field textarea::placeholder { color: var(--subtle); }
 html[data-theme="dark"] .form-field.tinted-list { color: var(--muted); background: #172a43; border-color: #304b6c; }
-html[data-theme="dark"] .form-field.tinted-list textarea { background: #111b27; }
+html[data-theme="dark"] .form-field.tinted-list textarea { background: var(--control-surface); }
 html[data-theme="dark"] .advanced-details summary { color: var(--blue-700); }
 html[data-theme="dark"] .advanced-details[open] summary { border-bottom-color: var(--line); }
 
