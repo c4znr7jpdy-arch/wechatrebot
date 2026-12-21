@@ -141,6 +141,20 @@ def test_duplicate_of_isolated_model_reuses_its_existing_connection() -> None:
     assert source["proxy"] == "http://127.0.0.1:9000"
 
 
+def test_creating_new_model_with_former_name_does_not_overwrite_renamed_card() -> None:
+    profile, sources, providers = _provider_save_records()
+    providers[0]["model"] = "renamed-model"
+    original = copy.deepcopy((sources, providers))
+
+    saved, source = prepare_provider_save(profile, sources, providers, create_new=True)
+
+    assert saved.model_id != profile.model_id
+    assert saved.source_id != profile.source_id
+    assert saved.model == "first"
+    assert source["id"] == saved.source_id
+    assert (sources, providers) == original
+
+
 @pytest.mark.parametrize("sources,providers", [(None, None), ({}, {}), ([], [None]), ([None], [])])
 def test_provider_save_accepts_missing_or_legacy_record_lists(sources, providers) -> None:
     profile = OpenAIProviderProfile("secret", "https://example.test/v1", "model")

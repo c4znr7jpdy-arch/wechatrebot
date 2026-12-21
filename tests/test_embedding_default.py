@@ -152,9 +152,11 @@ def test_editing_default_embedding_migrates_id_without_duplicate(monkeypatch, tm
     services = load_provider_services(tmp_path)
     vectors = [item for item in services if item.service_kind == "embedding"]
     assert len(vectors) == 2
-    assert first.model_id not in {item.provider_id for item in vectors}
+    assert result["data"]["id"] == first.model_id
+    assert result["data"]["model"] == "renamed-vector"
+    assert {item.model for item in vectors} == {"renamed-vector", "a-vector"}
     assert result["data"]["is_default_embedding"] is True
-    assert read_embedding_config(tmp_path)["provider_settings"]["embedding_provider_id"] == result["data"]["id"]
+    assert read_embedding_config(tmp_path)["provider_settings"]["embedding_provider_id"] == first.model_id
     assert second.model_id in {item.provider_id for item in vectors}
 
 

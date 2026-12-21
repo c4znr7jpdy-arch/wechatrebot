@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from test_manager_startup import browser, manager_url  # noqa: F401
+from test_skin_webui import contrast_ratio
 
 
 @pytest.mark.parametrize("change", ["preset", "kind", "endpoint", "key", "editor", "page", "section"])
@@ -193,6 +194,82 @@ def test_provider_save_preserves_newer_draft(browser, manager_url, tmp_path, cha
         expect(page.locator("#providerEditorPage")).to_be_visible()
         expect(page.locator("#providerEditorStatus")).to_have_text("已保存")
         assert page.evaluate("window.providerSaveCalls.length") == 2
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("skin", ["default", "soft"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_model_discovery_avoids_page_jump_and_keeps_dropdown_readable_in_dark_mode(
+    browser, manager_url, tmp_path, skin, theme,
+):
+    page = browser.new_page(viewport={"width": 1380, "height": 860}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.add_init_script(f"localStorage.setItem('wechatrebot-theme', '{theme}')")
+        page.goto(f"{manager_url}&style={skin}")
+        expect(page.locator("#versionText")).not_to_have_text("v0.0.0")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+        page.locator('.nav-item[data-page="settings"]').click()
+        page.locator("[data-provider-create]").click()
+        page.locator("#providerApiKey").fill("preview-only-discovery")
+        page.evaluate("""() => {
+          window.discoveryLayout = [];
+          window.recordDiscoveryLayout = label => {
+            const box = sel => {
+              const r = document.querySelector(sel).getBoundingClientRect();
+              return {top: r.top, left: r.left, width: r.width};
+            };
+            window.discoveryLayout.push({
+              label,
+              scrollTop: document.querySelector('.content-scroll').scrollTop,
+              form: box('#providerForm'),
+              model: box('#providerModelInput'),
+              key: box('#providerApiKey'),
+              save: box('#saveProvider'),
+            });
+          };
+          window.pywebview.api.discover_provider_models = () =>
+            new Promise(resolve => { window.finishDiscovery = resolve; });
+        }""")
+        page.evaluate("window.recordDiscoveryLayout('before')")
+        page.locator("#discoverProviderModels").click()
+        expect(page.locator("#discoverProviderModels")).to_be_disabled()
+        page.evaluate("window.recordDiscoveryLayout('loading')")
+        page.evaluate("""() => window.finishDiscovery({ok: true, data: {
+          items: ['deepseek-chat', 'deepseek-reasoner', 'qwen-plus', 'glm-4.6v', 'gemini-3.8-flash', 'gpt-image-2']
+        }})""")
+        expect(page.locator("#providerModelOptions")).to_be_visible()
+        page.evaluate("window.recordDiscoveryLayout('open')")
+
+        option_colors = page.locator("#providerModelOptions").evaluate("""box => {
+          const opt = box.querySelector('.model-option');
+          return {
+            bg: getComputedStyle(box).backgroundColor,
+            fg: getComputedStyle(opt).color,
+          };
+        }""")
+        assert contrast_ratio(option_colors["fg"], option_colors["bg"]) >= 4.5, option_colors
+        page.screenshot(path=str(tmp_path / f"editor-dropdown-{skin}-{theme}.png"), animations="disabled")
+
+        page.locator('#providerModelOptions [role="option"]').filter(has_text="deepseek-reasoner").click()
+        expect(page.locator("#providerModelOptions")).to_be_hidden()
+        expect(page.locator("#providerModelInput")).to_have_value("deepseek-reasoner")
+        page.evaluate("window.recordDiscoveryLayout('selected')")
+
+        snaps = page.evaluate("window.discoveryLayout")
+        base = snaps[0]
+        for snap in snaps:
+            assert abs(snap["scrollTop"] - base["scrollTop"]) <= 1.0, (base, snap)
+            for key in ("form", "model", "key", "save"):
+                assert abs(snap[key]["top"] - base[key]["top"]) <= 1.0, (key, base, snap)
+                assert abs(snap[key]["left"] - base[key]["left"]) <= 1.0, (key, base, snap)
+                assert abs(snap[key]["width"] - base[key]["width"]) <= 1.0, (key, base, snap)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
     finally:
         page.close()
