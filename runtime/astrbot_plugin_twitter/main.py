@@ -491,6 +491,7 @@ class TwitterPlugin(Star):
             await self.polling_service.flush_pending_collective()
         if self.message_service.avatar_cache is not None:
             await self.message_service.avatar_cache.close()
+        await self.network_settings.cancel_managed_check()
         await self.twitter_api.close()
         logger.info("Twitter 推文转发插件已停止")
 
@@ -653,9 +654,7 @@ class TwitterPlugin(Star):
                 try:
                     active = await self.subscription_service.has_active_subscriptions()
                     if not active:
-                        # 仅在用户刚保存设置触发检查时探活一次；平时 0 订阅保持静默。
-                        if self.network_settings.checking:
-                            await self.network_settings.check()
+                        # 页面与保存设置自行触发检查，零订阅时不做定时探测。
                         managed_warned = False
                     else:
                         if self._provider_ready or await self.network_settings.check():

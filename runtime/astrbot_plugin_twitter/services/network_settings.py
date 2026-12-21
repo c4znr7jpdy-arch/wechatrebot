@@ -37,6 +37,7 @@ class NetworkSettings:
         self.checking = False
         self.error = ""
         self.timeout = 20.0
+        self._managed_check: asyncio.Task[bool] | None = None
 
     def settings(self):
         p = self.plugin
@@ -57,8 +58,11 @@ class NetworkSettings:
 
     def status(self):
         p = self.plugin
+        error = self.error
         if p.data_provider == "managed":
             route = "官方免代理通道（仅月付/年付）"
+            if not self.checking and not p._provider_ready:
+                error = error or getattr(p.twitter_api, "managed_error", "")
         else:
             route = "直连（未配置代理）"
             if p.proxy:
@@ -69,11 +73,49 @@ class NetworkSettings:
                 except ValueError:
                     route = "已配置代理（地址无效）"
         return {"provider": {"name": p.data_provider, "ready": p._provider_ready,
-                             "checking": self.checking, "error": self.error,
+                             "checking": self.checking, "error": error,
                              "route": route},
                 "polling": {"running": p._running}}
 
+    def _start_managed_check(self):
+        if self._managed_check is None or self._managed_check.done():
+            self.checking, self.error = True, ""
+            self._managed_check = asyncio.create_task(self._run_check())
+        return self._managed_check
+
+    async def check_on_open(self):
+        """打开或重新读取设置时按需检查，状态轮询只读取结果。"""
+        p = self.plugin
+        async with p._config_lock:
+            if p._running and p.data_provider == "managed":
+                self._start_managed_check()
+
+    async def cancel_managed_check(self):
+        task = self._managed_check
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self.checking = False
+        self._managed_check = None
+
     async def check(self):
+        p = self.plugin
+        if p.data_provider != "managed":
+            return await self._run_check()
+        # 切换数据源时不能在旧连接上启动新检查。网络请求本身不持有配置锁。
+        async with p._config_lock:
+            if p.data_provider != "managed":
+                return False
+            task = self._start_managed_check()
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            # 保存设置或停用插件取消了共享检查，调用方仍可正常结束。
+            return False
+
+    async def _run_check(self):
         p = self.plugin
         self.checking, self.error = True, ""
         try:
@@ -179,6 +221,7 @@ class NetworkSettings:
                     pass
                 except Exception as exc:
                     logger.warning(f"停止旧 Twitter 检查任务失败（{type(exc).__name__}）")
+            await self.cancel_managed_check()
             try:
                 await asyncio.wait_for(p.twitter_api.close(), timeout=5)
             except Exception as exc:
@@ -209,6 +252,8 @@ class NetworkSettings:
                 custom_nitter_url=nitter, website_list=tuple(p.website_list))
             self.error, self.checking = "", True
             if p._running:
+                if provider == "managed":
+                    self._start_managed_check()
                 p._poll_task = asyncio.create_task(p._poll_tweets())
             else:
                 self.checking = False

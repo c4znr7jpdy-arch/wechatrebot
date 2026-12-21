@@ -412,6 +412,7 @@ class TwitterWebUIController:
 
     async def network_settings(self):
         service = self.plugin.network_settings
+        await service.check_on_open()
         return json_response({"settings": service.settings(), **service.status()})
 
     async def network_status(self):
