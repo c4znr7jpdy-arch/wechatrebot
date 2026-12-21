@@ -34,6 +34,28 @@ def _assets(tmp_path: Path) -> tuple[Path, list[dict[str, str]]]:
     return assets, catalog
 
 
+@pytest.mark.parametrize("theme", [None, "light", "dark"])
+def test_codex_black_preserves_theme_and_rejects_invalid_skin_changes(tmp_path, theme):
+    from test_app_shell import _api
+
+    catalog = {entry["id"]: entry for entry in ui_skins.load_skin_catalog()}
+    assert {"default", "soft", "sea-salt", "apricot", "codex-black"} <= catalog.keys()
+    assert catalog["codex-black"]["stylesheet"] == "codex-black-theme.css"
+    path = tmp_path / "data/manager/ui-preferences.json"
+    original = {"other": "keep"}
+    if theme:
+        original["theme"] = theme
+    write_json_atomic(path, original)
+    api = _api(tmp_path)
+    for skin in ("codex-black", "apricot"):
+        assert api.save_skin(skin)["ok"] is True
+        rejected = api.save_skin("not-registered")
+        assert rejected["ok"] is False
+        assert rejected["error"]["code"] == "15001"
+        assert ui_skins.load_ui_skin(tmp_path) == skin
+        assert json.loads(path.read_bytes()) == {**original, "skin": skin}
+
+
 @pytest.mark.parametrize("saved", [None, "", "unknown", [], {}])
 def test_unknown_saved_skin_has_no_effect(tmp_path, saved):
     write_json_atomic(tmp_path / "data/manager/ui-preferences.json", {"skin": saved})
@@ -130,7 +152,7 @@ def test_new_catalog_skin_is_persisted_and_served_across_ports(tmp_path):
             thread.join(timeout=2)
 
 
-@pytest.mark.parametrize("missing", ["skins.json", "soft-theme.css"])
+@pytest.mark.parametrize("missing", ["skins.json", "soft-theme.css", "codex-black-theme.css"])
 def test_asset_self_test_requires_catalog_and_registered_stylesheets(tmp_path, missing):
     assets, _ = _assets(tmp_path)
     assert _app_assets_ready(assets) is True
