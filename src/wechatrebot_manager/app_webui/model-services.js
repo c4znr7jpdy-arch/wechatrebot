@@ -84,7 +84,7 @@ window.createModelServices = function (helpers) {
     state.providerDirty = false;
     $("#providerOverview").hidden = false;
     $("#providerEditorPage").hidden = true;
-    if (focus) $("#providerOverviewTitle")?.focus();
+    if (focus) $("#providerOverviewTitle")?.focus({preventScroll: true});
   }
 
   function showProviderEditor(focus = true) {
@@ -93,7 +93,7 @@ window.createModelServices = function (helpers) {
     state.providerScreen = "editor";
     $("#providerOverview").hidden = true;
     $("#providerEditorPage").hidden = false;
-    if (focus) $("#providerEditorTitle")?.focus();
+    if (focus) $("#providerEditorTitle")?.focus({preventScroll: true});
   }
 
   function guardProviderDraft(next) {
@@ -125,11 +125,20 @@ window.createModelServices = function (helpers) {
 
   function acceptSavedProvider(data, submitted, generation) {
     const services = state.bootstrap.providers || [];
-    const existing = services.find((item) => item.id === data.id);
+    const matchId = submitted.provider_id && services.some((item) => item.id === submitted.provider_id)
+      ? submitted.provider_id
+      : data.id;
+    let replaced = false;
     const updated = services
-      .filter((item) => item.id !== data.id)
-      .map((item) => data.is_default ? {...item, is_default: false} : item);
-    updated.push({...existing, ...data, last_test: data.last_test ?? null});
+      .filter((item) => item.id !== data.id || item.id === matchId)
+      .map((item) => {
+        if (item.id === matchId) {
+          replaced = true;
+          return {...item, ...data, last_test: data.last_test ?? null};
+        }
+        return data.is_default ? {...item, is_default: false} : item;
+      });
+    if (!replaced) updated.push({...data, last_test: data.last_test ?? null});
     providerTests.invalidate(submitted.provider_id);
     providerTests.invalidate(data.id);
     applyProviderServices(updated);
@@ -169,15 +178,17 @@ window.createModelServices = function (helpers) {
     $("#reloadProviderServices").disabled = providerReadBusy || providerSaveBusy;
   }
 
-  async function refreshProviderServices(confirmedResult = providerReadbackResult) {
+  async function refreshProviderServices(confirmedResult = providerReadbackResult, {showPending = false} = {}) {
     const request = ++providerReadGeneration;
     const feedback = $("#providerReadbackFeedback");
     const button = $("#reloadProviderServices");
     providerReadBusy = true;
     providerReadbackResult = confirmedResult;
-    feedback.hidden = false;
+    if (showPending || !feedback.hidden) {
+      feedback.hidden = false;
+      $("#providerReadbackMessage").textContent = `${confirmedResult}，正在重新读取模型列表…`;
+    }
     button.disabled = true;
-    $("#providerReadbackMessage").textContent = `${confirmedResult}，正在重新读取模型列表…`;
     try {
       const providers = await api("get_providers");
       if (request !== providerReadGeneration) return false;
@@ -186,6 +197,7 @@ window.createModelServices = function (helpers) {
       return true;
     } catch (error) {
       if (request !== providerReadGeneration) return false;
+      feedback.hidden = false;
       $("#providerReadbackMessage").textContent = `${confirmedResult}，但列表暂时未能刷新。请重新读取模型列表，已完成的操作无需再次执行。`;
       const readError = new Error(`${confirmedResult}，列表刷新失败：${error.message}`, {cause: error});
       if (error.product) readError.product = {...error.product, title: `${confirmedResult}，列表刷新失败`};
@@ -201,7 +213,7 @@ window.createModelServices = function (helpers) {
 
   async function reloadProviderServices() {
     if (providerReadBusy || providerSaveBusy || providerMutationBusy) return;
-    if (await refreshProviderServices()) toast("模型列表已重新读取。");
+    if (await refreshProviderServices(providerReadbackResult, {showPending: true})) toast("模型列表已重新读取。");
   }
 
   async function addFreeModel() {
@@ -512,13 +524,14 @@ window.createModelServices = function (helpers) {
     status.className = `status-badge ${defaultProvider ? "success" : "checking"}`;
     status.textContent = `${items.length} 项服务`;
     list.innerHTML = items.length ? `
-      <div class="provider-list-toolbar"><div><strong>${escapeHtml(defaultProvider ? `${defaultProvider.model || defaultProvider.name} 正在回复` : "请选择回复模型")}</strong></div><div class="provider-batch-actions"><button class="button secondary small" type="button" data-action-bound disabled data-provider-test-all>测试所有模型</button><span class="provider-batch-status" role="status"></span></div></div>
+      <div class="provider-list-toolbar"><div class="provider-toolbar-summary"><span class="provider-toolbar-dot ${defaultProvider ? "active" : ""}" aria-hidden="true"></span><strong>${escapeHtml(defaultProvider ? `${defaultProvider.model || defaultProvider.name} 正在回复` : "请选择回复模型")}</strong></div><div class="provider-batch-actions"><button class="button secondary small" type="button" data-action-bound disabled data-provider-test-all>测试所有模型</button><span class="provider-batch-status" role="status"></span></div></div>
       <div class="provider-service-cards">${displayItems.map((item) => {
         const identity = providerCardIdentity(item);
         const active = item.is_default || item.is_default_embedding;
         const statusText = active ? (item.is_default_embedding ? "默认向量" : "使用中")
           : !item.configured ? "待完善" : "备用";
         const kind = item.service_kind || "chat";
+        const host = item.is_free ? "" : providerEndpointHost(item.api_base);
         const switchAction = !active && ["chat", "embedding"].includes(kind)
           ? `<button class="provider-card-action primary" type="button" data-action-bound disabled data-provider-${kind === "embedding" ? "embedding-default" : "default"}="${escapeHtml(item.id)}">${kind === "embedding" ? "设为默认" : "切换使用"}</button>` : "";
         return `
@@ -526,7 +539,7 @@ window.createModelServices = function (helpers) {
           <header class="provider-card-header">
             <div class="provider-card-title">
               <span class="provider-logo ${identity.className}" aria-hidden="true">${identity.mark}</span>
-              <div class="provider-service-copy"><strong>${escapeHtml(item.model || item.name)}</strong></div>
+              <div class="provider-service-copy"><strong>${escapeHtml(item.model || item.name)}</strong>${host ? `<span class="provider-card-host" title="${escapeHtml(host)}">${escapeHtml(host)}</span>` : ""}</div>
             </div>
             <div class="provider-card-status-row">
               <details class="provider-card-menu">
@@ -688,19 +701,28 @@ window.createModelServices = function (helpers) {
       <button type="button" role="option" aria-selected="${input.value === model}" class="model-option ${state.providerModelFocus === index ? "focused" : ""}" data-model="${escapeHtml(model)}">${escapeHtml(model)}</button>
     `).join("") : '<span class="model-option-empty">没有匹配的模型，可继续手动填写</span>';
     const expanded = open && state.providerModels.length > 0;
-    options.hidden = !expanded;
     input.setAttribute("aria-expanded", String(expanded));
     if (!expanded) {
+      options.hidden = true;
+      options.style.maxHeight = "";
       combobox?.classList.remove("open-above");
-    } else if (!wasExpanded && combobox) {
+    } else if (combobox) {
       const triggerRect = input.getBoundingClientRect();
       const scrollOwnerRect = input.closest(".content-scroll")?.getBoundingClientRect();
       const boundaryTop = Math.max(0, scrollOwnerRect?.top ?? 0);
       const boundaryBottom = Math.min(window.innerHeight, scrollOwnerRect?.bottom ?? window.innerHeight);
-      const listHeight = Math.min(options.scrollHeight, 252);
-      const spaceAbove = triggerRect.top - boundaryTop - 6;
-      const spaceBelow = boundaryBottom - triggerRect.bottom - 6;
-      combobox.classList.toggle("open-above", spaceBelow < listHeight && spaceAbove > spaceBelow);
+      const spaceAbove = Math.max(0, triggerRect.top - boundaryTop - 8);
+      const spaceBelow = Math.max(0, boundaryBottom - triggerRect.bottom - 8);
+      const openAbove = !wasExpanded
+        ? (spaceBelow < 220 && spaceAbove > spaceBelow)
+        : combobox.classList.contains("open-above");
+      const available = openAbove ? spaceAbove : spaceBelow;
+      const clamped = Math.max(108, Math.min(248, Math.floor(available)));
+      combobox.classList.toggle("open-above", openAbove);
+      options.style.maxHeight = `${clamped}px`;
+      options.hidden = false;
+    } else {
+      options.hidden = false;
     }
     if (expanded && state.providerModelFocus >= 0) {
       $(".model-option.focused", options)?.scrollIntoView({block: "nearest"});
@@ -715,7 +737,7 @@ window.createModelServices = function (helpers) {
     state.providerModelFiltering = false;
     state.providerModelFocus = -1;
     renderProviderModelOptions(false);
-    input.focus();
+    input.focus({preventScroll: true});
   }
 
   function bindProviderModelCombobox() {

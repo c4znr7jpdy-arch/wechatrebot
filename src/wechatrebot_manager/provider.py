@@ -788,6 +788,7 @@ def prepare_provider_save(
     creating_duplicate = create_new and existing_model is not None
     new_identity = creating_duplicate and (
         not _provider_source_matches(previous_source, normalized)
+        or str(existing_model.get("model") or "").strip() != normalized.model
         or normalize_service_kind(
             existing_model.get("service_kind") or existing_model.get("type")
             or existing_model.get("provider_type")
