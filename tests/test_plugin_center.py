@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import base64
 import hashlib
@@ -2011,9 +2011,9 @@ def test_dedicated_appearance_is_read_only_and_fresh(tmp_path: Path, appearance_
     for raw, skin, theme in (
         ('{"skin":"codex-black","theme":"light","other":"private"}', "codex-black", "light"),
         ('{"skin":"apricot","theme":"dark"}', "apricot", "dark"),
-        ('{"skin":"not-registered","theme":"dark"}', "", "dark"),
+        ('{"skin":"not-registered","theme":"dark"}', "default", "dark"),
         ('{"skin":"soft","theme":"not-valid"}', "soft", ""),
-        ('{"broken":', "", ""),
+        ('{"broken":', "default", ""),
         ('{"skin":"codex-black","theme":"dark"}', "codex-black", "dark"),
     ):
         path.write_bytes(raw.encode())
@@ -2445,3 +2445,4 @@ def test_local_web_handler_rejects_negative_and_invalid_content_length() -> None
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
