@@ -52,7 +52,7 @@ html[data-manager-feature-page="mimo"] {
   color-scheme: light;
 }
 
-html[data-manager-feature-page="mimo"][data-theme="dark"] {
+html[data-manager-feature-page="mimo"]:is([data-theme="dark"], [data-skin="codex-black"]) {
   color-scheme: dark;
 }
 

@@ -3,25 +3,26 @@
 /* Both tones use dark controls. The raw theme retains the user's preference for other skins. */
 html[data-skin="codex-black"] {
   --skin-color-scheme: dark;
-  --sidebar-surface: #0A0A0C;
-  --sidebar-line: #202026;
+  --sidebar-surface: #0B0B0E;
+  --sidebar-line: #2C2C35;
   --canvas: #0F0F12;
-  --surface: #16161A;
-  --surface-2: #1C1C21;
-  --surface-muted: #1E1E24;
-  --surface-inset: #111114;
-  --control-surface: #111114;
-  --surface-hover: #222228;
-  --surface-selected: #27272E;
-  --topbar-surface: #141418;
-  --line: #26262C;
-  --line-strong: #383842;
-  --ink: #F3F4F6;
-  --ink-2: #D4D4D8;
-  --muted: #9CA3AF;
-  --subtle: #888E99;
-  --nav-hover: #1B1B20;
-  --nav-active: #24242A;
+  --surface: #18181E;
+  --surface-2: #212129;
+  --surface-muted: #24242D;
+  --surface-inset: #131318;
+  --control-surface: #131318;
+  --surface-hover: #2A2A34;
+  --surface-selected: #30303C;
+  --topbar-surface: #15151B;
+  --line: #32323D;
+  --line-strong: #4A4A58;
+  --ink: #F8FAFC;
+  --ink-2: #E4E6EC;
+  --muted: #B8C0CC;
+  --subtle: #A3ABB8;
+  --code-ink: #A9CAFF;
+  --nav-hover: #1E1E26;
+  --nav-active: #2A2A34;
   --focus-outline: #E5E7EB;
   --green-600: #22C55E;
   --green-700: #4ADE80;
@@ -34,9 +35,9 @@ html[data-skin="codex-black"] {
   --red-100: #2C1619;
   --red-line: #57282E;
   --red-solid: #DC2626;
-  --brand-slot-bg: #232328;
-  --brand-slot-line: #35353D;
-  --brand-slot-ink: #E4E4E7;
+  --brand-slot-bg: #26262E;
+  --brand-slot-line: #3D3D4A;
+  --brand-slot-ink: #F1F5F9;
   --navy-950: var(--sidebar-surface);
   --navy-900: var(--surface);
   --navy-800: var(--surface-selected);
@@ -48,9 +49,9 @@ html[data-skin="codex-black"] {
   --blue-50: var(--surface-hover);
   --primary-ink: var(--canvas);
   --primary-hover: #FFFFFF;
-  --secondary-line: #32323A;
-  --secondary-hover: #24242B;
-  --secondary-hover-line: #4B4B56;
+  --secondary-line: #464654;
+  --secondary-hover: #2C2C36;
+  --secondary-hover-line: #606072;
   --message-canvas: var(--surface-inset);
   --chart-surface: var(--surface);
   --chart-summary: var(--surface-2);
@@ -74,18 +75,23 @@ html[data-skin="codex-black"] {
 
 html[data-skin="codex-black"][data-theme="dark"] {
   --sidebar-surface: #060608;
-  --sidebar-line: #1B1B20;
+  --sidebar-line: #272730;
   --canvas: #0A0A0C;
-  --surface: #121215;
-  --surface-2: #18181D;
-  --surface-muted: #1B1B20;
-  --surface-inset: #0D0D10;
-  --control-surface: #0D0D10;
-  --surface-hover: #1D1D22;
-  --surface-selected: #232329;
-  --topbar-surface: #101013;
-  --line: #222228;
-  --line-strong: #34343C;
+  --surface: #141418;
+  --surface-2: #1C1C22;
+  --surface-muted: #202027;
+  --surface-inset: #0E0E12;
+  --control-surface: #0E0E12;
+  --surface-hover: #24242C;
+  --surface-selected: #2B2B35;
+  --topbar-surface: #111115;
+  --line: #2D2D37;
+  --line-strong: #454552;
+  --nav-hover: #191920;
+  --nav-active: #25252E;
+  --secondary-line: #3F3F4C;
+  --secondary-hover: #272730;
+  --secondary-hover-line: #5A5A6B;
 }
 
 /* Navigation, page surfaces and feedback. Keep the native manager grid and typography. */
@@ -145,13 +151,96 @@ html[data-skin="codex-black"] :is(table th, .schedule-timezone-chip, .schedule-n
 html[data-skin="codex-black"] :is(.full-config-callout, .model-callout) strong { color: var(--ink); }
 html[data-skin="codex-black"] :is(.full-config-callout, .model-callout) span { color: var(--muted); }
 html[data-skin="codex-black"] .feature-form .form-field.tinted-list { background-image: none; }
+html[data-skin="codex-black"] .form-field.tinted-list textarea { background: var(--control-surface); }
 html[data-skin="codex-black"] .modal-backdrop { background: rgba(0, 0, 0, .65); }
 html[data-skin="codex-black"] .status-badge { color: var(--ink-2); background: var(--surface-muted); }
 html[data-skin="codex-black"] :is(.status-badge.online, .status-badge.success, .notice.success) { color: var(--green-700); background: var(--green-100); }
 html[data-skin="codex-black"] :is(.status-badge.warning, .notice, .help-prerequisite) { color: var(--amber-700); background: var(--amber-100); border-color: var(--amber-line); }
 html[data-skin="codex-black"] :is(.status-badge.error, .toast.error, .notice.error) { color: var(--red-700); background: var(--red-100); }
 
+/* Feature center, quick reference, tables and shared controls under both obsidian tones. */
+html[data-skin="codex-black"] .feature-quick-reference {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] .feature-quick-reference > summary { color: var(--ink); }
+html[data-skin="codex-black"] .reference-toggle-label { color: var(--muted); }
+html[data-skin="codex-black"] .feature-command-group > strong { color: var(--ink); }
+html[data-skin="codex-black"] .feature-command-item { border-top-color: var(--line); }
+html[data-skin="codex-black"] .feature-command-item code { color: var(--code-ink); }
+html[data-skin="codex-black"] .feature-command-item span { color: var(--ink-2); }
+html[data-skin="codex-black"] .command-schedule-status.supported { color: var(--green-700); background: var(--green-100); border: 1px solid var(--green-line); }
+html[data-skin="codex-black"] .command-schedule-status.needs-condition { color: var(--amber-700); background: var(--amber-100); border: 1px solid var(--amber-line); }
+html[data-skin="codex-black"] .command-schedule-status.unsupported { color: var(--muted); background: var(--surface-muted); border: 1px solid var(--line); }
+html[data-skin="codex-black"] .feature-item small { color: var(--muted); }
+html[data-skin="codex-black"] #page-features .feature-item.active {
+  color: var(--ink);
+  background: var(--surface-selected);
+  box-shadow: inset 3px 0 var(--focus-outline);
+}
+html[data-skin="codex-black"] #page-features .feature-item.active small { color: var(--ink-2); }
+html[data-skin="codex-black"] :is(.feature-assessment, .feature-guide, .advanced-details) {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] .feature-guide { border-left-color: var(--line-strong); }
+html[data-skin="codex-black"] :is(.feature-guide strong, .feature-guide ol, .config-section.grouped > h3) { color: var(--ink); }
+html[data-skin="codex-black"] .secret-clear { color: var(--red-700); }
+html[data-skin="codex-black"] .config-tabs button:hover:not(:disabled) { color: var(--ink); background: var(--surface-hover); }
+html[data-skin="codex-black"] .config-tabs button.active { color: var(--ink); border-bottom-color: var(--focus-outline); }
+html[data-skin="codex-black"] .toggle-track { background: var(--line-strong); }
+html[data-skin="codex-black"] :is(table td, .group-table td, .contact-table td, .member-list article, .activity-item) { border-color: var(--line); }
+html[data-skin="codex-black"] :is(.group-table th, .contact-table th, table th) {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] :is(.group-table tbody tr, .contact-table tbody tr, tbody tr):hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+html[data-skin="codex-black"] .empty-symbol {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+
 /* Conversation bubbles and sender tools have light-specific defaults in the base sheet. */
+html[data-skin="codex-black"] #page-history .message-pane { color: var(--ink); background: var(--surface-2); }
+html[data-skin="codex-black"] #page-history :is(.conversation-list, #conversationHeader, .conversation-inspector) {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] #page-history .conversation-item { color: var(--ink); border-bottom-color: var(--line); }
+html[data-skin="codex-black"] #page-history .conversation-item:hover { background: var(--surface-hover); }
+html[data-skin="codex-black"] #page-history .message-bubble { color: var(--ink); background: var(--surface); border-color: var(--line); }
+html[data-skin="codex-black"] #page-history .older-messages-status {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  box-shadow: none;
+}
+html[data-skin="codex-black"] #page-history .sender-card {
+  color: var(--ink);
+  background: var(--surface-selected);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-history :is(.sender-card, .current-sender) button {
+  color: var(--ink);
+  background: var(--control-surface);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-history .message-author-id { color: var(--subtle); }
+html[data-skin="codex-black"] #page-history .message-bubble-notice strong { color: var(--ink); }
+html[data-skin="codex-black"] #page-history .message-bubble-quote blockquote {
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border-left-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-history .message-bubble-quote blockquote strong { color: var(--ink); }
 html[data-skin="codex-black"] #page-history :is(.message.assistant .message-bubble, .message.mine .message-bubble,
   .message-bubble-notice, .current-sender > div, .new-message-button) {
   color: var(--ink);
@@ -175,16 +264,115 @@ html[data-skin="codex-black"] #page-history .conversation-item[data-type="group"
   color: var(--green-700);
   background: var(--green-100);
 }
-html[data-skin="codex-black"] #page-features .feature-item.active,
 html[data-skin="codex-black"] #page-history .conversation-item.active {
   color: var(--ink);
   background: var(--surface-selected);
   box-shadow: none;
 }
 
+/* Chat directory, schedules, activity, help, onboarding and plugin center surfaces. */
+html[data-skin="codex-black"] :is(.group-table-panel, .group-inspector, .contact-table-panel, .contact-inspector) { border-color: var(--line); }
+html[data-skin="codex-black"] #page-groups :is(.group-table, .contact-table) { color: var(--ink); background: var(--surface); }
+html[data-skin="codex-black"] #page-groups :is(.group-row.selected, .contact-row.selected) {
+  color: var(--ink);
+  background: var(--surface-selected);
+  box-shadow: inset 3px 0 var(--focus-outline);
+}
+html[data-skin="codex-black"] #page-groups :is(.inspector-footer, .contact-pagination) { background: var(--surface-inset); border-color: var(--line); }
+html[data-skin="codex-black"] #page-groups .directory-status.success {
+  color: var(--ink);
+  background: var(--green-100);
+  border-color: var(--green-line);
+  border-left-color: var(--green-600);
+}
+html[data-skin="codex-black"] #page-groups .directory-status.warning {
+  color: var(--ink);
+  background: var(--amber-100);
+  border-color: var(--amber-line);
+  border-left-color: var(--amber-700);
+}
+html[data-skin="codex-black"] :is(.group-id, .inspector-id, .contact-account, .contact-facts code) { color: var(--ink-2); }
+html[data-skin="codex-black"] .member-empty { color: var(--muted); background: var(--surface-2); }
+html[data-skin="codex-black"] .member-empty.error { color: var(--red-700); background: var(--red-100); }
+html[data-skin="codex-black"] #page-groups .advanced-details { background: var(--surface-2); border-color: var(--line); }
+html[data-skin="codex-black"] #page-groups .advanced-details > summary { color: var(--ink); }
+html[data-skin="codex-black"] #page-groups .advanced-details > summary:hover { color: var(--ink); background: var(--surface-hover); }
+
+html[data-skin="codex-black"] #page-schedules :is(.schedule-stat-pills article:nth-child(3) strong, .schedule-task-count strong) { color: var(--ink-2); }
+html[data-skin="codex-black"] #page-schedules :is(#scheduledTaskRows td small, .scheduled-form-section .subtle,
+  .schedule-summary .subtle, .schedule-summary > small, .schedule-next-times ol, .scheduled-target-option small,
+  .schedule-command > small, .schedule-command-catalog, .schedule-runs-heading p, .schedule-empty-state p) { color: var(--muted); }
+html[data-skin="codex-black"] #page-schedules :is(.scheduled-selected, .scheduled-preview, .schedule-next-times,
+  .scheduled-analysis-intro, .scheduled-link-card) {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] #page-schedules :is(.scheduled-selected > strong, .scheduled-link-card b) { color: var(--ink); }
+html[data-skin="codex-black"] #page-schedules .scheduled-link-card p { color: var(--muted); }
+html[data-skin="codex-black"] #page-schedules .scheduled-link-card span { color: var(--code-ink); }
+html[data-skin="codex-black"] #page-schedules .schedule-notice {
+  color: var(--ink-2);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-schedules .schedule-notice.warning {
+  color: var(--amber-700);
+  background: var(--amber-100);
+  border-color: var(--amber-line);
+}
+html[data-skin="codex-black"] #page-schedules .schedule-target-chip {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-schedules .schedule-target-chip:hover {
+  color: var(--ink);
+  background: var(--surface-hover);
+  border-color: var(--focus-outline);
+}
+html[data-skin="codex-black"] #page-schedules .schedule-empty-icon {
+  color: var(--ink);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+html[data-skin="codex-black"] #page-schedules .group-analysis-time-remove { color: var(--red-700); border-color: var(--red-line); }
+
+html[data-skin="codex-black"] #page-activity .activity-node { background: var(--surface-2); border-color: var(--line-strong); }
+html[data-skin="codex-black"] #page-activity .gantt-legend .skipped::before { background: var(--surface-muted); border-color: var(--subtle); }
+html[data-skin="codex-black"] #page-activity .gantt-bar.skipped { background: var(--line-strong); border-color: var(--subtle); }
+html[data-skin="codex-black"] #page-activity .gantt-label > span { color: var(--primary-ink); }
+html[data-skin="codex-black"] #page-activity :is(.gantt-row.skipped, .gantt-row.pending, .gantt-row.failed) .gantt-label > span { color: var(--primary-hover); }
+
+html[data-skin="codex-black"] #page-help .help-shot-grid img { filter: brightness(.78) saturate(.84) contrast(1.06); }
+html[data-skin="codex-black"] .onboarding-backdrop { background: rgba(0, 0, 0, .72); }
+html[data-skin="codex-black"] .onboarding-dialog {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: none;
+}
+html[data-skin="codex-black"] :is(.onboarding-steps article, .readiness-checklist li) {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] .onboarding-steps article > span { color: var(--primary-ink); background: var(--blue-600); }
+html[data-skin="codex-black"] .onboarding-note {
+  color: var(--ink-2);
+  background: var(--surface-selected);
+  border: 1px solid var(--line-strong);
+}
+html[data-skin="codex-black"] .spinner { border-color: var(--line-strong); border-top-color: var(--ink); }
+html[data-skin="codex-black"] :is(.multi-choice label, .inline-add):hover { background: var(--surface-hover); border-color: var(--line-strong); }
+html[data-skin="codex-black"] .section-fields .config-section { background: var(--surface-2); border-color: var(--line); }
+html[data-skin="codex-black"] :is(.search-box button, .config-search button) { color: var(--muted); }
+
 /* Runtime status retains the original circle, action and three readiness columns. */
 html[data-skin="codex-black"] #page-home .status-orbit > svg { display: none; }
 html[data-skin="codex-black"] #page-home .control-copy h2 { color: var(--ink); }
+html[data-skin="codex-black"] #page-home .alert-code { border-right-color: var(--amber-line); }
+html[data-skin="codex-black"] #page-home :is(.alert-copy p, .alert-copy ol) { color: var(--ink-2); }
 html[data-skin="codex-black"] #page-home :is(.home-status-icon, .stage-index) {
   color: var(--green-700);
   background: var(--green-100);
@@ -195,6 +383,21 @@ html[data-skin="codex-black"] #page-home :is(.home-status-icon.checking, .home-s
   color: var(--muted);
   background: var(--surface-muted);
   border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-home .stage-list li.current .stage-index {
+  color: var(--primary-ink);
+  background: var(--blue-600);
+  border-color: var(--blue-600);
+}
+html[data-skin="codex-black"] #page-home .stage-list li.problem .stage-index {
+  color: var(--primary-hover);
+  background: var(--red-solid);
+  border-color: var(--red-solid);
+}
+html[data-skin="codex-black"] #page-home .signal-strip {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
 }
 html[data-skin="codex-black"] #page-home :is(.home-status-icon.problem, .home-status-icon.waiting,
   .error-panel, .environment-alert) { color: var(--amber-700); background: var(--amber-100); border-color: var(--amber-line); }
@@ -247,7 +450,19 @@ html[data-skin="codex-black"] .button.secondary:hover:not(:disabled) {
 }
 html[data-skin="codex-black"] .button.danger { color: var(--primary-hover); background: var(--red-solid); border-color: var(--red-solid); }
 html[data-skin="codex-black"] .button.danger:hover:not(:disabled) { background: #B91C1C; border-color: #B91C1C; }
-html[data-skin="codex-black"] :is(.button.ghost, .row-action, .theme-toggle, .help-toggle, .clear-search, .runtime-reminder-close,
+html[data-skin="codex-black"] .button.ghost {
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-btn);
+  box-shadow: none;
+}
+html[data-skin="codex-black"] .button.ghost:hover:not(:disabled) {
+  color: var(--primary-hover);
+  background: var(--surface-hover);
+  border-color: var(--secondary-hover-line);
+}
+html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .clear-search, .runtime-reminder-close,
   .provider-back-button, #page-groups .inspector-detail-actions .row-action, #page-settings #providerServiceList .provider-card-action,
   #page-settings #providerServiceList .provider-card-menu summary) {
   min-width: 32px;
@@ -258,13 +473,13 @@ html[data-skin="codex-black"] :is(.button.ghost, .row-action, .theme-toggle, .he
   border-radius: var(--radius-btn);
   box-shadow: none;
 }
-html[data-skin="codex-black"] :is(.button.ghost, .row-action, .theme-toggle, .help-toggle, .clear-search, .runtime-reminder-close,
+html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .clear-search, .runtime-reminder-close,
   .provider-back-button, #page-settings #providerServiceList .provider-card-action, .provider-card-menu summary):hover:not(:disabled) {
   color: var(--primary-hover);
   background: var(--surface-hover);
 }
-html[data-skin="codex-black"] :is(.button, .power-button):disabled { opacity: .42; cursor: not-allowed; }
-html[data-skin="codex-black"] :is(.button.ghost, .row-action, .theme-toggle, .help-toggle, .provider-back-button):disabled { opacity: .36; }
+html[data-skin="codex-black"] :is(.button, .power-button):disabled { opacity: .55; cursor: not-allowed; }
+html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .provider-back-button):disabled { opacity: .5; }
 html[data-skin="codex-black"] :is(.danger-ghost, [data-provider-delete]):focus-visible { outline-color: var(--red-700) !important; }
 
 /* Model overview, editor and native preset picker. */
@@ -314,6 +529,38 @@ html[data-skin="codex-black"] #page-settings #providerServiceList [data-provider
 html[data-skin="codex-black"] #page-settings #providerServiceList [data-provider-delete]:hover:not(:disabled),
 html[data-skin="codex-black"] .danger-ghost:hover:not(:disabled) { color: var(--red-700); background: var(--red-100); }
 html[data-skin="codex-black"] #page-settings #providerForm :is(input:not([type="checkbox"]), select) { border-radius: var(--radius-btn); box-shadow: none; }
+html[data-skin="codex-black"] #page-settings :is(.settings-help-card, .settings-help-list article, .settings-preview-card) {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] #page-settings :is(.preview-summary, .preview-note) { color: var(--muted); background: var(--surface-inset); }
+html[data-skin="codex-black"] #page-settings .preview-message p { color: var(--ink); background: var(--surface); border-color: var(--line); }
+html[data-skin="codex-black"] #page-settings .preview-message.mine p {
+  color: var(--ink);
+  background: var(--surface-selected);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-settings .provider-empty-visual :is(span, i) {
+  border-color: var(--surface);
+  box-shadow: 0 0 0 1px var(--line-strong);
+}
+html[data-skin="codex-black"] #page-settings .provider-empty-visual::before { background: var(--line-strong); }
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-status {
+  color: var(--muted);
+  background: var(--surface-muted);
+  border-color: var(--line);
+}
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-tags span {
+  color: var(--ink-2);
+  background: var(--surface-muted);
+}
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-service.active .provider-card-tags span {
+  color: var(--ink);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-service:hover { border-color: var(--line-strong); box-shadow: none; }
 html[data-skin="codex-black"] #page-settings #providerModelCombobox .model-options { box-shadow: none; background: var(--control-surface); }
 html[data-skin="codex-black"] #page-settings #providerModelCombobox .model-option.focused { outline: 2px solid var(--focus-outline); outline-offset: -2px; }
 
