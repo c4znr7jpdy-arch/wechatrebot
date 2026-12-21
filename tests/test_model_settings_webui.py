@@ -349,9 +349,11 @@ def test_provider_saved_identity_survives_list_failure(browser, manager_url, tmp
         expect(page.locator("#providerOverview")).to_be_hidden()
         expect(page.locator("#providerEditorStatus")).to_have_text("已保存")
         updated_id = page.evaluate("window.lastSavedProvider.id")
+        assert updated_id == saved_id
         expect(page.locator('#providerForm [name="provider_id"]')).to_have_value(updated_id)
         expect(page.locator("#providerModelInput")).to_have_value("retry-model")
-        expect(saved).to_have_count(0)
+        expect(saved).to_have_count(1)
+        expect(saved).to_contain_text("retry-model")
         expect(page.locator(f'footer [data-provider-edit="{updated_id}"]')).to_have_count(1)
         expect(page.locator(".provider-service")).to_have_count(1 if first_chat else 2)
         assert page.evaluate("window.providerSaveCalls[1].provider_id") == saved_id
@@ -697,6 +699,83 @@ def test_model_test_shows_real_answer_failure_and_ignores_stale_result(browser, 
         expect(page.locator("#providerTestResult")).to_be_hidden()
         assert page.url == manager_url and page.title().startswith("机器人总设置")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("skin", ["default", "soft"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_editing_model_name_updates_card_in_place_and_avoids_page_jump(browser, manager_url, tmp_path, skin, theme):
+    page = browser.new_page(viewport={"width": 1380, "height": 860}, reduced_motion="reduce")
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.add_init_script(f"localStorage.setItem('wechatrebot-theme', '{theme}')")
+        page.goto(f"{manager_url}&style={skin}")
+        expect(page.locator("#versionText")).not_to_have_text("v0.0.0")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+        page.locator('.nav-item[data-page="settings"]').click()
+        page.locator("[data-provider-create]").click()
+        page.locator("#providerApiKey").fill("preview-only-initial")
+        page.locator("#saveProvider").click()
+        expect(page.locator("#saveProvider")).to_be_enabled()
+        page.locator("#closeProviderEditor").click()
+        expect(page.locator("#providerOverview")).to_be_visible()
+        expect(page.locator(".provider-service")).to_have_count(1)
+        page.screenshot(path=str(tmp_path / f"overview-{skin}-{theme}.png"), animations="disabled")
+
+        page.locator(".provider-service footer [data-provider-edit]").first.click()
+        expect(page.locator("#providerEditorPage")).to_be_visible()
+        page.locator("#providerModelInput").fill("edited-in-place")
+        page.evaluate("""() => {
+          const api = window.pywebview.api, save = api.save_provider;
+          window.savePositions = [];
+          const measure = label => {
+            const box = sel => {
+              const r = document.querySelector(sel).getBoundingClientRect();
+              return {top: r.top, left: r.left, width: r.width};
+            };
+            window.savePositions.push({
+              label,
+              scrollTop: document.querySelector('.content-scroll').scrollTop,
+              readbackVisible: !document.querySelector('#providerReadbackFeedback').hidden,
+              form: box('#providerForm'),
+              model: box('#providerModelInput'),
+              save: box('#saveProvider'),
+            });
+          };
+          window.measureSave = measure;
+          api.save_provider = async values => {
+            const result = await save(values);
+            return new Promise(resolve => { window.finishSave = () => resolve(result); });
+          };
+        }""")
+        page.evaluate("window.measureSave('before')")
+        page.locator("#saveProvider").click()
+        expect(page.locator("#saveProvider")).to_be_disabled()
+        page.evaluate("window.measureSave('saving')")
+        page.evaluate("window.finishSave()")
+        expect(page.locator("#saveProvider")).to_be_enabled()
+        expect(page.locator("#providerEditorStatus")).to_have_text("已保存")
+        page.evaluate("window.measureSave('after')")
+
+        snapshots = page.evaluate("window.savePositions")
+        base = snapshots[0]
+        for snap in snapshots:
+            assert snap["readbackVisible"] is False, snap
+            assert abs(snap["scrollTop"] - base["scrollTop"]) <= 1.0, (base, snap)
+            for key in ("form", "model", "save"):
+                assert abs(snap[key]["top"] - base[key]["top"]) <= 1.0, (key, base, snap)
+                assert abs(snap[key]["left"] - base[key]["left"]) <= 1.0, (key, base, snap)
+        page.screenshot(path=str(tmp_path / f"editor-{skin}-{theme}.png"), animations="disabled")
+
+        page.locator("#closeProviderEditor").click()
+        expect(page.locator("#providerOverview")).to_be_visible()
+        expect(page.locator(".provider-service")).to_have_count(1)
+        expect(page.locator(".provider-service-copy strong")).to_have_text("edited-in-place")
         assert not errors, errors
     finally:
         page.close()

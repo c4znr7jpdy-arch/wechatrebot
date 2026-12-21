@@ -275,3 +275,112 @@ def test_hot_save_rejects_runtime_that_ignores_new_key_or_source_binding(
     assert result["ok"] is False
     assert result["error"]["code"] == "15001"
     assert NEW_KEY not in json.dumps(result)
+
+
+@pytest.mark.parametrize("online", [False, True], ids=["cold", "hot"])
+@pytest.mark.parametrize("kind", ["chat", "embedding", "image", "voice"])
+def test_editing_model_name_updates_in_place_without_creating_duplicate(
+    monkeypatch, tmp_path, online, kind,
+):
+    api, _client, profiles = _setup(monkeypatch, tmp_path, online)
+    if kind in {"image", "voice"}:
+        created = _save(api, f"initial-{kind}", NEW_KEY, kind=kind)
+        assert created["ok"] is True, created
+        target_id = created["data"]["id"]
+    else:
+        target_id = profiles[0].model_id if kind == "chat" else profiles[2].model_id
+
+    before = _effective_models(tmp_path)
+
+    new_model = f"renamed-{kind}-model"
+    new_base = "https://other-relay.example.test/v1" if kind == "chat" else BASE
+    new_key = NEW_KEY if kind == "chat" else ""
+    result = api.save_provider({
+        "provider_id": target_id,
+        "api_base": new_base,
+        "model": new_model,
+        "api_key": new_key,
+        "service_kind": kind,
+        **({"thinking_enabled": False} if kind == "chat" else {}),
+    })
+    assert result["ok"] is True, result
+    assert result["data"]["id"] == target_id
+    assert result["data"]["model"] == new_model
+
+    after = _effective_models(tmp_path)
+    assert set(after) == set(before)
+    assert len(after) == len(before)
+    model_entry, source_entry = after[target_id]
+    assert model_entry["model"] == new_model
+    assert source_entry["api_base"] == new_base
+    if kind == "embedding":
+        assert model_entry["embedding_model"] == new_model
+        assert _read(embedding_config_path(tmp_path))["provider_settings"]["embedding_provider_id"] == target_id
+    elif kind == "chat":
+        assert _read(_engine_path(tmp_path))["provider_settings"]["default_provider_id"] == target_id
+        assert _read(tmp_path / "app/astrbot/data/config/astrbot_plugin_angel_heart_config.json")["analyzer_model"] == target_id
+
+
+def test_offline_edit_to_unknown_protocol_strips_prior_thinking_field(
+    monkeypatch, tmp_path,
+):
+    api, _client, _profiles = _setup(monkeypatch, tmp_path, False)
+    created = api.save_provider({
+        "api_base": "https://api.xiaomimimo.com/v1",
+        "model": "mimo-v2.5",
+        "api_key": NEW_KEY,
+        "service_kind": "chat",
+        "thinking_enabled": True,
+    })
+    assert created["ok"] is True, created
+    target_id = created["data"]["id"]
+
+    cfg = _read(_engine_path(tmp_path))
+    for item in cfg["provider"]:
+        if item["id"] == target_id:
+            item["custom_extra_body"] = {"thinking": {"type": "enabled"}, "safe": 1}
+    write_json_atomic(_engine_path(tmp_path), cfg)
+
+    updated = api.save_provider({
+        "provider_id": target_id,
+        "api_base": "https://other-relay.example.test/v1",
+        "model": "renamed-chat",
+        "api_key": NEW_KEY,
+        "service_kind": "chat",
+        "thinking_enabled": False,
+    })
+    assert updated["ok"] is True, updated
+    assert updated["data"]["id"] == target_id
+    model_entry, _ = _effective_models(tmp_path)[target_id]
+    assert model_entry["model"] == "renamed-chat"
+    assert model_entry["custom_extra_body"] == {"safe": 1}
+
+
+@pytest.mark.parametrize("online", [False, True], ids=["cold", "hot"])
+def test_creating_new_card_with_old_model_name_does_not_overwrite_renamed_card(
+    monkeypatch, tmp_path, online,
+):
+    api, _client, profiles = _setup(monkeypatch, tmp_path, online)
+    target_id = profiles[0].model_id
+    renamed = _save(api, "chat-renamed", "", target_id, "chat")
+    assert renamed["ok"] is True, renamed
+    assert renamed["data"]["id"] == target_id
+
+    created = _save(api, profiles[0].model, OLD_KEY, kind="chat")
+    assert created["ok"] is True, created
+    assert created["data"]["id"] != target_id
+
+    after = _effective_models(tmp_path)
+    assert after[target_id][0]["model"] == "chat-renamed"
+    assert after[created["data"]["id"]][0]["model"] == profiles[0].model
+
+
+def test_editing_default_reply_model_with_new_name_still_rejects_purpose_change(
+    monkeypatch, tmp_path,
+):
+    api, _client, profiles = _setup(monkeypatch, tmp_path, False)
+    before = _read(_engine_path(tmp_path))
+    rejected = _save(api, "renamed-chat", "", profiles[0].model_id, "embedding")
+    assert rejected["ok"] is False
+    assert "先切换默认回复模型" in rejected["error"]["message"]
+    assert _read(_engine_path(tmp_path)) == before
