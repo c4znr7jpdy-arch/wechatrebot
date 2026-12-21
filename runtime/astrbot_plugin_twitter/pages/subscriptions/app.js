@@ -23,6 +23,7 @@ const bridge = pluginApi && {
 };
 const deliveryModes = [["text", "文字"], ["card", "微信卡片"], ["screenshot", "截图图片"]];
 let defaultDeliveryMode = "text";
+let refreshNetworkStatus;
 
 function modeSelect(attributes, value = defaultDeliveryMode) {
   return el("select", attributes, ...deliveryModes.map(([mode, label]) =>
@@ -330,7 +331,10 @@ async function loadOverview({ announce = false } = {}) {
     }
     state.overview = overview;
     render();
-    if (announce) showToast("订阅数据已刷新");
+    if (announce) {
+      refreshNetworkStatus?.();
+      showToast("订阅数据已刷新");
+    }
     return true;
   } catch (error) {
     setError(error?.message || "读取订阅数据失败");
@@ -718,7 +722,7 @@ async function start() {
     const current = nextContext || bridge.getContext?.();
     document.documentElement.dataset.theme = current?.isDark ? "dark" : "light";
   });
-  await initNetworkSettings(bridge, (settings) => {
+  refreshNetworkStatus = await initNetworkSettings(bridge, (settings) => {
     defaultDeliveryMode = settings.delivery_mode;
     if (state.overview && !drafts.has("add-form")) renderDetail();
   });

@@ -1,9 +1,9 @@
 // 一个页面只有一个查询循环；概览刷新不取消网络状态查询。
 export function createStatusWatcher(read, render, { schedule = setTimeout, cancel = clearTimeout } = {}) {
   let active = false, timer = null, generation = 0;
-  async function poll(current) {
+  async function poll(current, readOnce = read) {
     try {
-      const status = await read();
+      const status = await readOnce();
       if (!active || current !== generation) return;
       render(status);
     } catch (error) {
@@ -13,13 +13,13 @@ export function createStatusWatcher(read, render, { schedule = setTimeout, cance
     if (active && current === generation) timer = schedule(() => poll(current), 3000);
   }
   return {
-    start() {
+    start(readOnce) {
       if (active) return;
       active = true;
-      poll(++generation);
+      poll(++generation, readOnce);
     },
     stop() { active = false; ++generation; cancel(timer); },
-    refresh() { this.stop(); this.start(); },
+    refresh(readOnce) { this.stop(); this.start(readOnce); },
   };
 }
 
@@ -69,26 +69,34 @@ export async function initNetworkSettings(bridge, onSettings) {
   const names = { managed: "官方免代理通道", fxtwitter: "FxTwitter", nitter: "Nitter" };
   let lastStatus;
   const render = (data) => {
+    const runtime = document.getElementById("runtime-status");
+    if (data.error) {
+      runtime.classList.remove("is-ready", "is-error");
+      runtime.lastElementChild.textContent = "状态读取失败";
+      status.textContent = data.error;
+      status.dataset.state = "error";
+      return;
+    }
     lastStatus = data;
-    if (data.error) { status.textContent = data.error; status.dataset.state = "error"; return; }
     const p = data.provider;
     const name = names[p.name] || "未知数据源";
     const selected = form.elements.data_provider.value;
     const switching = loaded && selected !== p.name;
-    const runtime = document.getElementById("runtime-status");
-    runtime.classList.toggle("is-ready", p.ready);
-    runtime.classList.toggle("is-error", !p.ready && !p.checking);
-    runtime.lastElementChild.textContent = `${switching ? "当前 " : ""}${name} · ${p.checking ? "检查中" : p.ready ? "已连接" : "不可用"}`;
+    const state = p.checking ? "checking" : p.ready ? "ready" : p.error ? "error" : "idle";
+    const label = { checking: "检查中", ready: "已连接", error: "不可用", idle: "尚未检查" }[state];
+    runtime.classList.toggle("is-ready", state === "ready");
+    runtime.classList.toggle("is-error", state === "error");
+    runtime.lastElementChild.textContent = `${switching ? "当前 " : ""}${name} · ${label}`;
     if (switching) {
       status.dataset.state = "unsaved";
       status.textContent = `已选择${names[selected]}，点击「保存并检查」后生效。`;
       route.textContent = `当前仍使用 ${name}，${p.route || "线路未读取"}。`;
       return;
     }
-    status.dataset.state = p.checking ? "checking" : p.ready ? "ready" : "error";
-    status.textContent = p.checking ? `正在检查 ${name}（最长 20 秒）`
-      : p.ready ? `${name} 已连接` : p.error || `${name} 不可用`;
-    route.textContent = `本次检查使用：${p.route || "未读取"}`;
+    status.dataset.state = state;
+    status.textContent = state === "checking" ? `正在检查 ${name}（最长 20 秒）`
+      : state === "error" ? p.error : `${name} ${label}`;
+    route.textContent = `${state === "idle" ? "当前线路" : "本次检查使用"}：${p.route || "未读取"}`;
   };
   const watch = createStatusWatcher(() => bridge.apiGet("settings/network/status"), render);
   const read = async () => {
@@ -185,4 +193,10 @@ export async function initNetworkSettings(bridge, onSettings) {
   window.addEventListener("pagehide", () => watch.stop());
   window.addEventListener("pageshow", () => watch.start());
   await read();
+  return () => {
+    // 顶部刷新仅更新连接状态，保留表单中未保存的推送设置。
+    if (!pending && loaded && lastStatus?.provider?.name === "managed") {
+      watch.refresh(() => bridge.apiGet("settings/network"));
+    }
+  };
 }
