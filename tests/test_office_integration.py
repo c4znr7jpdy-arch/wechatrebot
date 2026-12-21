@@ -248,3 +248,34 @@ def test_office_guide_projects_usable_settings():
     visible = common_schema(MODULE, schema)
     assert "permission_settings" in visible
     assert "allow_local_excel_script" not in visible["trigger_settings"]["items"]
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_office_uses_only_registered_active_guards(office_plugin, legacy):
+    apply = _runtime_function(
+        (office_plugin / "services/llm_request_policy.py").read_text("utf-8"), "apply",
+        {"MessageType": NS(GROUP_MESSAGE=1, FRIEND_MESSAGE=2), "ToolExposureContext": NS,
+         "NoticeBuildContext": NS, "EXPLICIT_FILE_TOOL_EVENT_KEY": "explicit"},
+    )
+    names = {"open", "disabled", "removed"}
+    tools = NS(tools=[NS(name=name) for name in names])
+    active = NS(name="open", active=True)
+    registry = NS(get_tool={"open": active, "disabled": NS(name="disabled", active=False)}.get)
+    manager = NS(get_full_tool_set=Mock(return_value=registry))
+    if not legacy:
+        manager.get_guarded_tool_set = Mock(return_value=registry)
+    decision = NS(should_expose=True, can_process_upload=True, explicit_tool_name="")
+    policy = NS(
+        _structured_toolsets=[tools], _tool_manager=manager, _set_event_extra=Mock(),
+        _is_group_feature_enabled=lambda event: True, _resolve_exposure_decision=Mock(return_value=decision),
+        _run_before_expose_tools=AsyncMock(), _run_before_build_notices=AsyncMock(return_value=Mock()),
+        _merge_notice_sections=Mock(),
+    )
+    request = NS(func_tool=Mock())
+    asyncio.run(apply(policy, NS(message_obj=NS(type=1)), request))
+    request.func_tool.add_tool.assert_called_once_with(active)
+    if legacy:
+        manager.get_full_tool_set.assert_called_once_with()
+    else:
+        manager.get_full_tool_set.assert_not_called()
+        manager.get_guarded_tool_set.assert_called_once_with(names)
