@@ -37,7 +37,7 @@ FORBIDDEN_TEXT = (
             r"(?i)(?<![A-Za-z0-9])[A-Z]:\\(?:Users|Documents and Settings|Projects?|workspace|wechatrebot)(?:\\(?!<[^>\r\n]+>)|$)"
         ),
     ),
-    ("legacy-port", re.compile(r"(?<!\d)6199(?!\d)")),
+    ("legacy-port", re.compile(r"(?<![0-9A-Fa-f])6199(?![0-9A-Fa-f])")),
     ("legacy-loader", re.compile(r"Nove(?:Loader|Helper)", re.IGNORECASE)),
     ("secret-key", re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b")),
     (
