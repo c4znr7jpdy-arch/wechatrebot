@@ -170,16 +170,17 @@
 全量回归测试与测试夹具独立存放在 `regression-tests` 分支，主干产品提交通过 `.github/regression-tests.sha` 精确锁定配套测试版本：
 
 - **恢复测试目录**：在新建工作树运行定向测试前，先执行 `python scripts/quality_ci.py restore`（仅检出锁定的 `tests/` 与中继自测脚本，不会覆盖本地已修改的测试文件）。
-- **更新回归用例**：先在独立的 `regression-tests` 分支提交并推送测试改动，再在对应产品 PR 中更新 `.github/regression-tests.sha`。管理器内置自检（`self_test.py`）和模型连通性测试随产品源码维护。
+- **更新回归用例**：先在独立的 `regression-tests` 分支提交并推送测试改动，再在 `master` 的产品提交中更新 `.github/regression-tests.sha`。管理器内置自检（`self_test.py`）和模型连通性测试随产品源码维护。
 - **固定源码校验**：构建与测试前由 `scripts/source_inputs.py` 核对 `vendor/manifest.json` 的逐文件哈希、额外文件与路径边界；严禁引用 `E:\Project`。
 
 ### 2. 本地测试环境与基准验证
 
-日常开发遵循 [AGENTS.md](AGENTS.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)：从最新 `origin/master` 创建独立 worktree 与 `codex/<type>-<slug>-YYYYMMDD` 短期分支，本地仅运行与改动直接相关的定向检查（不启动真实机器人，全量矩阵由 GitHub Actions `quality` 工作流并行执行）：
+按[个人开发流程](CONTRIBUTING.md)同步最新 `master`，在本地完成定向检查并审阅差异后直接推送到 `origin/master`，无需创建 PR。GitHub Actions [quality](.github/workflows/quality.yml) 在每次主干推送或手动触发时执行全量检查。自动化代理遵守 [AGENTS.md](AGENTS.md)，本地检查不启动机器人。
+
+在仓库根目录准备测试环境，将下方路径换成本次要运行的测试文件。
 
 ```powershell
-cd E:\worktree\<task-worktree>\wechatrebot
-C:\Program Files\Python313\python.exe -m venv .venv
+& "C:\Program Files\Python313\python.exe" -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[test]"
 .\.venv\Scripts\python.exe scripts\quality_ci.py restore
 $env:PYTHONPATH = "src"
@@ -197,7 +198,7 @@ $env:PYTHONPATH = "src"
 
 ### 3. 开发机本地增量更新与离线完整打包
 
-- **本地增量更新**（面向本机已有完整安装的日常快速验证）：代码合入并同步最新 `master` 后，使用 `scripts/update-local-incremental.ps1`（仅改管理器时可传 `-ManagerOnly`，预检用 `-Plan`）。脚本比对安装清单，仅事务替换变化文件并清理已登记废弃文件，不重建 Python 或 FFmpeg。兼容边界见 [本地增量更新](docs/incremental-updates.md)。
+- **本地增量更新**（面向本机已有完整安装的日常快速验证）：改动推送到 `master` 并同步到本地后，使用 `scripts/update-local-incremental.ps1`（仅改管理器时可传 `-ManagerOnly`，预检用 `-Plan`）。脚本比对安装清单，仅事务替换变化文件并清理已登记废弃文件，不重建 Python 或 FFmpeg。兼容边界见 [本地增量更新](docs/incremental-updates.md)。
 - **本地一键打包完整载荷**：桌面“本地打包完整载荷”快捷方式调用 `scripts/build-local-package.ps1`，依次构建管理器、便携 Python 运行时、完整 staging 与 Inno Setup 离线安装器，输出至 `artifacts/local-full-版本-时间/` 并生成 SHA-256 校验文件。自动复用同仓库其他工作树中通过锁定指纹校验的 wheelhouse 与运行时缓存；缺少锁定缓存或校验失败时立即停止，不会重新编译替代 wheel，也不上传线上或启动机器人。
 
 ---
@@ -285,4 +286,4 @@ $env:PYTHONPATH = "src"
 - **更新与分发架构**：[分层 A/B 版本槽位更新](docs/ab-layered-updates.md) ｜ [应用与运行环境分离](docs/runtime-distribution.md) ｜ [商业版远程更新发布](docs/remote-updates.md) ｜ [本地增量更新（历史/开发机）](docs/incremental-updates.md)
 - **商业授权与运维后台**：[微信群激活码授权服务](services/activation_service/README.md) ｜ [维护者网页后台](docs/admin-console.md) ｜ [授权服务部署与备份](deploy/activation-service/README.md)
 - **功能验收与诊断**：[功能热更新验收](docs/plugin-hot-config-acceptance.md) ｜ [回复链路诊断](docs/reply-trace-diagnostics.md) ｜ [运行记录与故障诊断](docs/activity-diagnostics.md) ｜ [统一定时任务与群聊分析迁移](docs/requirements/requirements-unified-scheduled-tasks.md)
-- **工程协作规范**：[Agent 强制执行边界](AGENTS.md) ｜ [开发与合并流程](CONTRIBUTING.md) ｜ [发布核对清单](release/RELEASE-CHECKLIST.md)
+- **工程协作规范**：[Agent 强制执行边界](AGENTS.md) ｜ [个人开发流程](CONTRIBUTING.md) ｜ [发布核对清单](release/RELEASE-CHECKLIST.md)

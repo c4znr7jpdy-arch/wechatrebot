@@ -1,49 +1,50 @@
-# 开发与合并流程
+# 个人开发流程
 
-适用于本仓库的 Bug 修复、功能、文档、依赖、配置和构建流程改动。目标是让每次改动可追溯、可验证，同时适配单人维护：PR 用于审查和留痕，CI 提供自动检查，不要求第二人审批。
+维护者在本地直接修改并推送 `master`，无需创建任务分支或 PR。推送后 GitHub Actions 自动运行全量检查。发布需要单独授权。
 
-## 1. 建立任务分支
+## 1. 同步主干
 
-开始前确认任务工作区、当前分支和工作区状态。获取 `origin/master` 最新提交后，从它创建专用短期分支：
+在仓库根目录检查 `git status -sb`。工作区干净且没有无关的本地提交时，运行以下命令。
 
-| 改动类型 | 分支前缀 | 示例 |
-| --- | --- | --- |
-| 新功能 | `codex/feat-` | `codex/feat-provider-filter-20260923` |
-| Bug 修复 | `codex/fix-` | `codex/fix-avatar-cache-20260923` |
-| 文档 | `codex/docs-` | `codex/docs-release-flow-20260923` |
-| 构建/维护 | `codex/chore-` | `codex/chore-ci-cache-20260923` |
+```powershell
+git switch master
+git pull --ff-only origin master
+```
 
-不要基于本地可能过期的 `master` 创建分支。不要在 `master` 上修改或直接推送。并行任务分别使用独立 worktree；先检查状态，保留已有修改，不通过 stash、重置或清理来腾出工作区。分支保持短期、范围单一；若 PR 开发期间主干前进，先把分支更新到最新主干再合并。
+若工作区有其他任务的改动，保留原状，在独立工作区处理本次任务。若无法快进，先核对双方提交，禁止强推或重置他人的工作。
 
-## 2. 修改与验证
+## 2. 本地自检并直接推送
 
-先做能直接覆盖本次改动的定向验证。Agent 不启动机器人，不在本地执行全量测试；本地需要真实微信、安装环境或人工判断的项目列为待用户验证，不能写成已通过。推送 PR 后由 `quality` 工作流在 Windows 上执行编译、全量 pytest、发布元数据校验和冻结管理器自测。
+1. 在本地编辑器或 Codex 中完成改动，运行[定向检查](README.md#开发测试与本地更新)。自动化代理不启动机器人，不在本地跑全量测试。
+2. 审阅差异，确认配置、数据兼容性、权限和隐私影响。用 `git add -- <文件路径>` 逐项暂存，检查暂存区只包含本次改动。
+3. 在提交信息中写明目标版本与改动。下例中的版本号和说明按本次任务替换。
 
-`quality` 在 PR 和主干 push 上运行，同一 PR 的新提交会取消过时运行。管理器普通测试、两组管理器浏览器测试、播放器浏览器检查和冻结管理器构建并行执行，最后由 `test` 汇总全部结果，任何失败或取消都不能通过。`scripts/quality_ci.py` 统一测试分组及改动分类：纯文档 PR 可跳过无关重型任务，只有独立播放器测试的 PR 可仅运行播放器；未知改动、跨模块改动和主干 push 仍执行全部检查。汇总任务核对计划与实际结果，只接受分类器明确允许的跳过。Python 下载缓存按 `pyproject.toml` 或构建锁文件失效，不复用旧构建产物。插件测试通过现有独立子进程入口自动发现各文件，避免 AstrBot 测试替身污染管理器。
+```powershell
+git diff --cached --check
+git diff --cached
+git commit -m "fix: 1.0.48 修复设置保存后页面跳动"
+git fetch origin master
+git log --oneline --left-right origin/master...HEAD
+```
+
+确认当前分支为 `master`，上面只有 `>` 标记的本次提交，再执行 `git push origin master`。若有 `<` 标记的远端提交，先在最新主干上整合本次改动，再次验证后推送。若推送被拒绝，重新检查远端进度，不要强推。
+
+独立回归用例仍由 `regression-tests` 分支维护。改动测试时先提交并推送该分支，再将新的 `.github/regression-tests.sha` 随产品改动提交到 `master`。
+
+## 3. 检查本次提交
+
+在 [Actions → quality](https://github.com/c4znr7jpdy-arch/wechatrebot/actions/workflows/quality.yml) 核对提交 SHA 和运行结果。每次推送到 `master` 都会触发全量检查，纯文档改动也一样。需要重新验证时，可选择 **Run workflow** 和目标分支，手动运行同一套检查。
+
+管理器、两组管理器浏览器测试、播放器浏览器测试和冻结构建并行运行。`test` 汇总结果，任一计划内任务失败、取消或跳过都不能通过。检查失败时，查看失败任务日志，提交修复或用 `git revert` 撤销有问题的提交，再推送并检查新 SHA。未通过的提交不得发布。
 
 离线启动基准复用 `scripts/benchmark_manager_bootstrap.py`，CI 保存 `manager-bootstrap-performance` 报告。`tests/fixtures/manager_bootstrap_budget.json` 固定合成数据规模，只限制配置读取和状态探测次数；共享 CI 机器上的时间波动不作为失败条件。调整预算前须说明新增工作是否必要，不通过抬高预算掩盖重复读取。它不代表已安装客户端或真实微信的启动耗时。
 
-PR 创建后检查 GitHub Actions 检查结果。任一必需检查失败，修复并重新推送；不得在失败时合并。只有服务故障等明确例外才考虑绕过，且须由维护者针对本次风险明确授权并在 PR 记录原因。
-
-## 3. 创建 PR 与单人自检
-
-所有改动都通过 PR 合入 `master`，包括文档和 CI 配置变更。维护者本人完成模板中的自检项，不需要虚构第二位审批人。PR 应保持一个清晰主题，说明用户可见影响、测试范围和尚需真实环境验证的内容。
-
-CI 通过后，维护者再次查看完整 diff、目标分支、版本影响、测试证据和发布类型；确认无误后使用 squash merge，保留 PR 作为讨论、验证和合并记录。合并后删除短期分支。用户没有明确授权时，Agent 只创建/更新 PR 并报告状态，不替用户合并。
-
 ## 4. 发布与回滚
 
-代码合并和客户发布是两个决定。版本、增量/完整载荷分类、完整载荷确认、GitHub Release 公网校验及发布证据按 [AGENTS.md](AGENTS.md) 和 [发布核对清单](release/RELEASE-CHECKLIST.md) 执行。每次候选应绑定已合入提交；发布前确认更新/安装验证和回滚目标，发布后保留产物哈希、线上验证与回滚记录。任何公网校验失败都不得切换稳定清单。
+只有明确要求发布时，才为已通过 `quality` 的 `master` 候选提交打版本标签，并在本地使用 `scripts/publish-github-release.ps1`。签名私钥仅保存在发布机和离线备份中。推送主干不会自动打标签、发布或更新客户端。
 
-## 5. GitHub 仓库设置与限制
+发布前按 [AGENTS.md](AGENTS.md) 和[发布核对清单](release/RELEASE-CHECKLIST.md)确认版本、更新类型和回滚目标。全部资产公网校验通过后才切换稳定清单。切换或冒烟失败时恢复上一份签名稳定清单，保留验证和回滚记录。
 
-2026-09-23 已将仓库默认分支从 `codex/commercial-bootstrap` 对齐到 `master`。之前的默认分支是 `master` 的祖先。仓库仍为私有，GitHub API 返回当前套餐不支持为私有仓库启用 branch protection 或 rulesets；因此下面的保护规则当前尚未生效，不能把 PR 流程描述成 GitHub 强制门禁。
+## 外部贡献
 
-私有仓库需要 GitHub Pro、Team 或 Enterprise 才支持这些保护；当前 API 提示需升级 Pro 或公开仓库。若以后升级套餐，在 `master` 启用：
-
-- 所有改动必须经 PR 合并；审批数为 0，不配置强制审批人。
-- 必需状态检查为 `quality` 工作流的 `test` job；要求分支与主干保持最新。
-- 禁止强推和删除 `master`，并对仓库管理员启用同样的保护。
-- 不配置 CODEOWNERS 审批门禁。单人维护者可自行检查并合并 CI 通过的 PR。
-
-当前保持仓库私有，不为启用保护而公开源码。套餐升级前，靠 PR 模板、CI 和维护者自检执行流程；允许有仓库写权限的人绕过这些约定是当前 GitHub 套餐的限制。
+外部贡献者可通过 fork 提交 PR。PR 本身不会触发 `quality`。维护者先审查差异并验证外部改动。手动运行只检查所选仓库分支的代码，不能用 `master` 的结果代替对未合入改动的验证。

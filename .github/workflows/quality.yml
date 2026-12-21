@@ -1,9 +1,11 @@
 name: quality
 
 on:
+  # 个人开发者流程：直接 push master 触发 CI，不走 PR。
+  # 手动触发用于直推后想再验一遍、或排查 CI 本身问题。
   push:
     branches: [master]
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
