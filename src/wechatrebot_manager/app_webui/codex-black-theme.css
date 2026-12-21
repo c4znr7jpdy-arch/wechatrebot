@@ -546,16 +546,16 @@ html[data-skin="codex-black"] #page-settings .provider-empty-visual :is(span, i)
   box-shadow: 0 0 0 1px var(--line-strong);
 }
 html[data-skin="codex-black"] #page-settings .provider-empty-visual::before { background: var(--line-strong); }
-html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-status {
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-status:not(.active):not(.incomplete) {
   color: var(--muted);
   background: var(--surface-muted);
   border-color: var(--line);
 }
-html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-tags span {
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-card-tags span:not(.provider-kind-tag):not(.provider-card-status) {
   color: var(--ink-2);
   background: var(--surface-muted);
 }
-html[data-skin="codex-black"] #page-settings #providerServiceList .provider-service.active .provider-card-tags span {
+html[data-skin="codex-black"] #page-settings #providerServiceList .provider-service.active .provider-card-tags span:not(.provider-kind-tag):not(.provider-card-status) {
   color: var(--ink);
   background: var(--surface-2);
   border-color: var(--line-strong);
