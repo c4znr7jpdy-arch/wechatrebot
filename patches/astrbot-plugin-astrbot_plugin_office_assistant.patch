@@ -130,3 +130,27 @@ index b92ff2a..2238241 100644
          if not sent:
              logger.warning(
                  f"[plugin-error-hook] target session not found: {target_session}"
+diff --git a/services/llm_request_policy.py b/services/llm_request_policy.py
+index 9eac8e7..6c6a180 100644
+--- a/services/llm_request_policy.py
++++ b/services/llm_request_policy.py
+@@ -305,11 +305,14 @@ class LLMRequestPolicy:
+             return
+ 
+         if decision.should_expose and req.func_tool is not None:
+-            registered_tools = (
+-                self._tool_manager.get_full_tool_set()
+-                if self._tool_manager is not None
+-                else None
+-            )
++            registered_tools = None
++            if self._tool_manager is not None:
++                select_tools = getattr(self._tool_manager, "get_guarded_tool_set", None)
++                if callable(select_tools):
++                    registered_tools = select_tools(structured_names)
++                else:
++                    # Older engines only provide the full guarded registry.
++                    registered_tools = self._tool_manager.get_full_tool_set()
+             for toolset in self._structured_toolsets:
+                 for tool in getattr(toolset, "tools", []):
+                     if registered_tools is not None:

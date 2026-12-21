@@ -305,14 +305,11 @@ class LLMRequestPolicy:
             return
 
         if decision.should_expose and req.func_tool is not None:
-            registered_tools = None
-            if self._tool_manager is not None:
-                select_tools = getattr(self._tool_manager, "get_guarded_tool_set", None)
-                if callable(select_tools):
-                    registered_tools = select_tools(structured_names)
-                else:
-                    # Older engines only provide the full guarded registry.
-                    registered_tools = self._tool_manager.get_full_tool_set()
+            registered_tools = (
+                self._tool_manager.get_full_tool_set()
+                if self._tool_manager is not None
+                else None
+            )
             for toolset in self._structured_toolsets:
                 for tool in getattr(toolset, "tools", []):
                     if registered_tools is not None:
