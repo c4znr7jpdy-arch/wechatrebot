@@ -1,0 +1,408 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/inbound_card.py b/hook_41827_astrbot_bridge/src/hook_bridge/inbound_card.py
+new file mode 100644
+index 0000000..656e733
+--- /dev/null
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/inbound_card.py
+@@ -0,0 +1,377 @@
++"""Decode inbound WeChat AppMsg share and mini-program cards into OneBot JSON."""
++from __future__ import annotations
++
++from collections.abc import Mapping
++from dataclasses import dataclass
++from html import unescape
++import json
++import re
++from typing import Any
++from urllib.parse import parse_qs, unquote, urlsplit
++import xml.etree.ElementTree as ET
++
++from .event_normalizer import integer, scalar
++from .models import NormalizedEvent
++
++
++_MAX_XML_BYTES = 1_048_576
++_MAX_URL_LENGTH = 4096
++# WeChat AppMsg subtypes that represent link, video, music, or mini-program
++# share cards. File attachments (6), merged chat records (19), quoted replies
++# (57), transfers (2000), and red packets (2001) are deliberately excluded.
++_SHARE_CARD_TYPES = frozenset({3, 4, 5, 7, 33, 36, 76, 92})
++_MINI_PROGRAM_TYPES = frozenset({33, 36})
++_BILIBILI_WEAPP_APPIDS = frozenset({"wx7564fd5313d24844"})
++_BILIBILI_WEAPP_USERNAMES = frozenset({"gh_cb5e5529f950@app", "gh_cb5e5529f950"})
++
++_CDATA_SPLIT_RE = re.compile(r"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
++_BARE_AMPERSAND_RE = re.compile(
++    r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)",
++    re.IGNORECASE,
++)
++_XML_START_RE = re.compile(
++    r"(?:<\?xml\b|<msg\b|<appmsg\b|&lt;\?xml\b|&lt;msg\b|&lt;appmsg\b)",
++    re.IGNORECASE,
++)
++_URL_IN_TEXT_RE = re.compile(r"https?://[^\s\"'<>\\]+", re.IGNORECASE)
++_BVID_RE = re.compile(r"\b(BV[0-9A-Za-z]{10})\b")
++_EXACT_BVID_RE = re.compile(r"^BV[0-9A-Za-z]{10}$")
++_AVID_RE = re.compile(r"^(?:av)?([1-9]\d{5,19})$", re.IGNORECASE)
++_CVID_RE = re.compile(r"^(?:cv)?([1-9]\d{0,19})$", re.IGNORECASE)
++_DIGITS_RE = re.compile(r"^[1-9]\d{0,19}$")
++
++
++@dataclass(frozen=True, slots=True)
++class ShareCard:
++    app_type: int
++    url: str
++    title: str = ""
++    description: str = ""
++    app_name: str = ""
++
++    def to_onebot_json(self) -> str:
++        payload = {
++            "app": "wechat.appmsg",
++            "prompt": self.title or "[卡片消息]",
++            "url": self.url,
++            "meta": {
++                "news": {
++                    "title": self.title,
++                    "desc": self.description,
++                    "jumpUrl": self.url,
++                    "tag": self.app_name,
++                }
++            },
++        }
++        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
++
++
++def _local_name(value: Any) -> str:
++    return re.sub(r"[_-]", "", str(value).rsplit("}", 1)[-1]).lower()
++
++
++def _decode_layers(value: str, max_depth: int = 5) -> str:
++    decoded = value.strip()
++    for _ in range(max_depth):
++        next_value = unescape(decoded)
++        if next_value == decoded:
++            break
++        decoded = next_value
++    return decoded
++
++
++def _has_unsafe_xml(value: str) -> bool:
++    folded = value.casefold()
++    return "<!doctype" in folded or "<!entity" in folded
++
++
++def _escape_bare_ampersands(xml: str) -> str:
++    parts = _CDATA_SPLIT_RE.split(xml)
++    for index in range(0, len(parts), 2):
++        parts[index] = _BARE_AMPERSAND_RE.sub("&amp;", parts[index])
++    return "".join(parts)
++
++
++def _trim_xml_prefix(value: str) -> str:
++    stripped = value.strip()
++    if not stripped:
++        return ""
++    if stripped.startswith(("<", "&lt;", "&#")):
++        return stripped
++    match = _XML_START_RE.search(stripped)
++    return stripped[match.start() :] if match is not None else ""
++
++
++def _direct_child(parent: ET.Element, name: str) -> ET.Element | None:
++    wanted = _local_name(name)
++    return next((child for child in parent if _local_name(child.tag) == wanted), None)
++
++
++def _direct_text(parent: ET.Element, name: str) -> str:
++    child = _direct_child(parent, name)
++    return (child.text or "").strip() if child is not None else ""
++
++
++def _parse_appmsg_xml(raw: str) -> tuple[ET.Element, ET.Element] | None:
++    if not raw or len(raw) > _MAX_XML_BYTES:
++        return None
++    candidate = _trim_xml_prefix(raw)
++    if not candidate or _has_unsafe_xml(candidate):
++        return None
++    for _ in range(6):
++        if len(candidate) > _MAX_XML_BYTES or _has_unsafe_xml(candidate):
++            return None
++        root: ET.Element | None = None
++        try:
++            root = ET.fromstring(candidate)
++        except ET.ParseError:
++            if "<appmsg" in candidate.casefold():
++                sanitized = _escape_bare_ampersands(candidate)
++                if sanitized != candidate:
++                    try:
++                        root = ET.fromstring(sanitized)
++                    except ET.ParseError:
++                        root = None
++        if root is not None:
++            tag = _local_name(root.tag)
++            if tag == "appmsg":
++                return root, root
++            if tag == "msg":
++                appmsg = _direct_child(root, "appmsg")
++                if appmsg is not None:
++                    return root, appmsg
++            return None
++        next_value = unescape(candidate)
++        if next_value == candidate:
++            return None
++        candidate = _trim_xml_prefix(next_value) or next_value.strip()
++    return None
++
++
++def _clean_url(value: str) -> str:
++    cleaned = _decode_layers(value).strip()
++    if not cleaned or len(cleaned) > _MAX_URL_LENGTH:
++        return ""
++    if any(ord(ch) < 32 for ch in cleaned):
++        return ""
++    try:
++        parts = urlsplit(cleaned)
++    except ValueError:
++        return ""
++    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
++        return ""
++    if any(ch.isspace() for ch in parts.netloc):
++        return ""
++    if any(ch.isspace() for ch in cleaned):
++        cleaned = cleaned.replace(" ", "%20")
++        if any(ch.isspace() for ch in cleaned):
++            return ""
++    host = parts.hostname.lower()
++    if host == "mp.weixin.qq.com" and parts.path.lower().startswith("/mp/waerrpage"):
++        return ""
++    return cleaned
++
++
++def _bilibili_url_from_pagepath(pagepath: str, *, is_bilibili_app: bool) -> str:
++    decoded = _decode_layers(pagepath).strip()
++    if not decoded:
++        return ""
++    try:
++        parts = urlsplit(decoded)
++    except ValueError:
++        return ""
++    path_lower = parts.path.lower()
++    query: dict[str, list[str]] = {}
++    for key, values in parse_qs(parts.query, keep_blank_values=False).items():
++        cleaned_values = [item.strip() for item in values if item.strip()]
++        if cleaned_values:
++            query.setdefault(key.lower(), []).extend(cleaned_values)
++
++    def first(*keys: str) -> str:
++        for key in keys:
++            values = query.get(key)
++            if values:
++                return values[0]
++        return ""
++
++    page_num = integer(first("p", "page"), default=1)
++    page_suffix = f"?p={page_num}" if 2 <= page_num <= 999 else ""
++
++    bvid = first("bvid", "bv")
++    if _EXACT_BVID_RE.fullmatch(bvid):
++        return f"https://www.bilibili.com/video/{bvid}{page_suffix}"
++    if is_bilibili_app:
++        path_bvid = _BVID_RE.search(parts.path)
++        if path_bvid is not None:
++            return f"https://www.bilibili.com/video/{path_bvid.group(1)}{page_suffix}"
++
++    if not is_bilibili_app:
++        return ""
++
++    avid_match = _AVID_RE.fullmatch(first("avid", "aid", "av"))
++    if avid_match is not None:
++        return f"https://www.bilibili.com/video/av{avid_match.group(1)}{page_suffix}"
++
++    if "live" in path_lower:
++        room_id = first("roomid", "room_id", "id")
++        if _DIGITS_RE.fullmatch(room_id):
++            return f"https://live.bilibili.com/{room_id}"
++
++    if "opus" in path_lower:
++        opus_id = first("id", "opus_id", "opusid")
++        if _DIGITS_RE.fullmatch(opus_id):
++            return f"https://www.bilibili.com/opus/{opus_id}"
++
++    if "dynamic" in path_lower:
++        dynamic_id = first("id", "dynamic_id", "dynamicid")
++        if _DIGITS_RE.fullmatch(dynamic_id):
++            return f"https://t.bilibili.com/{dynamic_id}"
++
++    if "article" in path_lower or "read" in path_lower or first("cv"):
++        cv_match = _CVID_RE.fullmatch(first("cv", "id", "article_id"))
++        if cv_match is not None:
++            return f"https://www.bilibili.com/read/cv{cv_match.group(1)}"
++
++    return ""
++
++
++def _embedded_url_from_pagepath(pagepath: str) -> str:
++    decoded = _decode_layers(pagepath).strip()
++    if not decoded:
++        return ""
++    try:
++        parts = urlsplit(decoded)
++    except ValueError:
++        return ""
++    parsed_query = parse_qs(parts.query, keep_blank_values=False)
++    preferred = (
++        "url",
++        "target",
++        "link",
++        "jumpurl",
++        "jump_url",
++        "shareurl",
++        "share_url",
++        "weburl",
++        "web_url",
++        "href",
++    )
++    ordered_values: list[str] = []
++    seen_keys: set[str] = set()
++    for target_key in preferred:
++        for key, values in parsed_query.items():
++            if key.lower() == target_key:
++                seen_keys.add(key)
++                ordered_values.extend(values)
++    for key, values in parsed_query.items():
++        if key not in seen_keys:
++            ordered_values.extend(values)
++    for raw_value in ordered_values:
++        for candidate in (raw_value, unquote(raw_value)):
++            url = _clean_url(candidate)
++            if url:
++                return url
++    match = _URL_IN_TEXT_RE.search(decoded)
++    return _clean_url(match.group(0)) if match is not None else ""
++
++
++def _xml_candidates(event: NormalizedEvent) -> tuple[str, ...]:
++    candidates: list[str] = []
++    raw = event.raw if isinstance(event.raw, Mapping) else {}
++    embedded = raw.get("data")
++    sources = (
++        (embedded, raw)
++        if isinstance(embedded, Mapping) and embedded is not raw
++        else (raw,)
++    )
++    for source in sources:
++        for field in ("content_xml", "real_content", "content"):
++            value = scalar(source.get(field)).strip()
++            if value and value not in candidates:
++                candidates.append(value)
++    content = scalar(event.content).strip()
++    if content and content not in candidates:
++        candidates.append(content)
++    return tuple(candidates)
++
++
++def parse_share_card(event: NormalizedEvent) -> ShareCard | None:
++    """Extract a OneBot-compatible share card from an inbound WeChat type=49 event."""
++    if event.message_type != 49:
++        return None
++    parsed: tuple[ET.Element, ET.Element] | None = None
++    for candidate in _xml_candidates(event):
++        parsed = _parse_appmsg_xml(candidate)
++        if parsed is not None:
++            break
++    if parsed is None:
++        return None
++
++    root, appmsg = parsed
++    if (
++        _direct_child(appmsg, "refermsg") is not None
++        or _direct_child(appmsg, "recorditem") is not None
++    ):
++        return None
++
++    app_type = integer(_direct_text(appmsg, "type"), default=-1)
++    if app_type not in _SHARE_CARD_TYPES:
++        return None
++
++    title = " ".join(_decode_layers(_direct_text(appmsg, "title")).split())[:240]
++    description = _decode_layers(_direct_text(appmsg, "des"))[:500]
++
++    weappinfo = _direct_child(appmsg, "weappinfo")
++    root_appinfo = _direct_child(root, "appinfo") if root is not appmsg else None
++    inner_appinfo = _direct_child(appmsg, "appinfo")
++    app_name = " ".join(
++        _decode_layers(
++            (_direct_text(root_appinfo, "appname") if root_appinfo is not None else "")
++            or (_direct_text(inner_appinfo, "appname") if inner_appinfo is not None else "")
++            or _direct_text(appmsg, "sourcedisplayname")
++            or (_direct_text(weappinfo, "sourcedisplayname") if weappinfo is not None else "")
++        ).split()
++    )[:120]
++
++    weapp_appid = (
++        (_direct_text(weappinfo, "appid") if weappinfo is not None else "")
++        or str(appmsg.attrib.get("appid", "")).strip()
++    )
++    weapp_username = (
++        (_direct_text(weappinfo, "username") if weappinfo is not None else "")
++        or _direct_text(appmsg, "sourceusername")
++    )
++    pagepath = (
++        (_direct_text(weappinfo, "pagepath") if weappinfo is not None else "")
++        or _direct_text(appmsg, "pagepath")
++    )
++    is_bilibili_app = (
++        weapp_appid.casefold() in _BILIBILI_WEAPP_APPIDS
++        or weapp_username.casefold() in _BILIBILI_WEAPP_USERNAMES
++        or "哔哩哔哩" in app_name
++        or "bilibili" in app_name.casefold()
++    )
++
++    direct_url = ""
++    for tag in ("url", "lowurl", "dataurl", "lowdataurl"):
++        direct_url = _clean_url(_direct_text(appmsg, tag))
++        if direct_url:
++            break
++
++    weapp_url = ""
++    if pagepath:
++        weapp_url = _bilibili_url_from_pagepath(
++            pagepath, is_bilibili_app=is_bilibili_app
++        ) or _embedded_url_from_pagepath(pagepath)
++
++    url = (weapp_url or direct_url) if app_type in _MINI_PROGRAM_TYPES else (direct_url or weapp_url)
++    if not url:
++        return None
++
++    return ShareCard(
++        app_type=app_type,
++        url=url,
++        title=title,
++        description=description,
++        app_name=app_name,
++    )
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py b/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
+index 745de8f..5c63051 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
+@@ -5,6 +5,7 @@ from pathlib import Path
+ import time
+ from typing import Any
+ 
++from .inbound_card import parse_share_card
+ from .models import NormalizedEvent, OutboundCommand
+ 
+ 
+@@ -191,7 +192,11 @@ def _inbound_segments(
+     elif event.message_type == 47:
+         segments.append({"type": "text", "data": {"text": "[表情]"}})
+     elif event.message_type == 49:
+-        segments.append({"type": "text", "data": {"text": "[文件或应用消息]"}})
++        card = parse_share_card(event)
++        if card is not None:
++            segments.append({"type": "json", "data": {"data": card.to_onebot_json()}})
++        else:
++            segments.append({"type": "text", "data": {"text": "[文件或应用消息]"}})
+     elif event.content:
+         segments.append({"type": "text", "data": {"text": event.content}})
+     else:
