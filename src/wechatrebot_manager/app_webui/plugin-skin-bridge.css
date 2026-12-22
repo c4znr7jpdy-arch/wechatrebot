@@ -88,7 +88,7 @@ html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .s
   box-shadow: none;
 }
 html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search) input:focus-visible {
-  outline: none !important;
+  outline: 0 !important;
 }
 html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search):has(input:focus-visible) {
   outline: 2px solid var(--focus-outline) !important;
