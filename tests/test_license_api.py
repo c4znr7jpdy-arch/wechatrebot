@@ -40,8 +40,8 @@ def make_api(client, *, account=""):
 def test_public_api_exposes_subscription_actions_without_raw_credential_helpers():
     assert {
         "get_license_status", "prepare_license_device", "preview_activation_code",
-        "redeem_activation_code", "refresh_license", "connect_license_wechat",
-        "bind_license_account", "get_license_contact",
+        "redeem_activation_code", "refresh_license", "sync_license_status",
+        "connect_license_wechat", "bind_license_account", "get_license_contact",
     } <= set(app_shell.PUBLIC_API_METHODS)
     assert not {"_license_client", "_check_license_start", "authorize_run"} & set(app_shell.PUBLIC_API_METHODS)
     assert "open_license_group" not in app_shell.PUBLIC_API_METHODS
@@ -275,3 +275,86 @@ def test_license_start_and_connect_preserve_pending_task_migration_gate(setup, m
     assert "迁移" in result["message"] and "private" not in result["message"]
     assert not api._action_lock.locked()
     assert not client.snapshot("wxid_current")["can_run"]
+
+
+def test_sync_license_status_auto_verifies_reboot_and_offline_expiry_without_error_spam(setup):
+    client, service, clock, _ = setup
+    service.plan = "year"
+    service.valid_until = clock.server + 365 * 86400
+    api, _, actions = make_api(client, account="wxid_current")
+    recorded = []
+    api._record_error = lambda *args, **kwargs: (recorded.append((args, kwargs)) or ("evt-1", True))
+
+    # Unactivated installs never call the network or create device state.
+    unactivated = api.sync_license_status(True)
+    assert unactivated["ok"] and unactivated["data"]["state"] == "unactivated"
+    assert not service.calls and not client.directory.exists()
+
+    activate(client)
+    client.bind("wxid_current")
+    calls = len(service.calls)
+
+    # Already valid subscriptions do not make redundant network calls.
+    steady = api.sync_license_status(True)
+    assert steady["ok"] and steady["data"]["authorized"]
+    assert len(service.calls) == calls
+
+    # After a Windows reboot (boot_id + monotonic reset), offline auto-sync stays quiet.
+    clock.advance(10)
+    clock.boot = "b" * 32
+    clock.mono = 10
+    service.offline = True
+    offline = api.sync_license_status(True)
+    assert offline["ok"] and offline["data"]["state"] == "clock_error"
+    assert offline["data"]["last_error"] == "service_unavailable"
+    assert not recorded and len(service.calls) == calls + 1
+
+    # Background sync (force=False) obeys exponential backoff while offline.
+    throttled = api.sync_license_status(False)
+    assert throttled["ok"] and throttled["data"]["state"] == "clock_error"
+    assert len(service.calls) == calls + 1
+
+    # Once online, startup/recovery sync (force=True) recovers immediately without auto-starting.
+    service.offline = False
+    recovered = api.sync_license_status(True)
+    assert recovered["ok"] and recovered["data"]["authorized"]
+    assert recovered["data"]["state"] == "paused" and not recovered["data"]["can_run"]
+    assert not actions and not recorded and len(service.calls) == calls + 2
+
+    # 24-hour offline lease expiry while stopped also recovers silently.
+    clock.advance(86400 + 10)
+    assert client.snapshot("wxid_current")["state"] == "offline_expired"
+    renewed = api.sync_license_status(False)
+    assert renewed["ok"] and renewed["data"]["authorized"] and not renewed["data"]["can_run"]
+
+    # Non-boolean force is rejected cleanly.
+    assert api.sync_license_status("true")["error"]["code"] == "LIC-invalid_data"
+
+
+def test_start_robot_and_connect_auto_verify_after_reboot_before_blocking(setup):
+    client, service, clock, _ = setup
+    service.plan = "year"
+    service.valid_until = clock.server + 365 * 86400
+    activate(client)
+    client.bind("wxid_current")
+    api, _, actions = make_api(client, account="wxid_current")
+    api._record_error = lambda *args, **kwargs: ("evt-1", True)
+
+    clock.advance(10)
+    clock.boot = "b" * 32
+    clock.mono = 10
+    service.offline = True
+    blocked = api.start_robot()
+    assert not blocked["ok"] and blocked["error"]["code"] == "LIC-clock_error"
+    assert not actions
+
+    service.offline = False
+    started = api.start_robot()
+    assert started["ok"] and actions == ["start"]
+    assert client.snapshot("wxid_current")["authorized"]
+
+    clock.advance(10)
+    clock.boot = "c" * 32
+    clock.mono = 10
+    connected = api.connect_license_wechat()
+    assert connected["ok"] and actions == ["start", "connect_wechat"]

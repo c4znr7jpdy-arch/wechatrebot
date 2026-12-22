@@ -15,8 +15,8 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(overrides = {}) {
   const elements = new Map(), calls = [], intervals = [], confirmations = [], routes = [], toasts = [];
-  const clock = {now: Date.now(), monotonic: 0}, timeouts = new Map(), documentListeners = {};
-  let timerId = 0;
+  const clock = {now: Date.now(), monotonic: 0}, timeouts = new Map(), documentListeners = {}, windowListeners = {};
+  let timerId = 0, runtimeRefreshes = 0;
   function element(id) {
     if (!elements.has(id)) {
       const child = {textContent: '', getAttribute: () => null};
@@ -48,7 +48,9 @@ function harness(overrides = {}) {
   const context = vm.createContext({window: {
     setInterval(fn, delay) { fn.delay = delay; intervals.push(fn); },
     setTimeout(fn, delay) { timeouts.set(++timerId, {fn, at: clock.monotonic + delay}); return timerId; },
-    clearTimeout: id => timeouts.delete(id)},
+    clearTimeout: id => timeouts.delete(id),
+    addEventListener: (name, fn) => { windowListeners[name] = fn; },
+    removeEventListener: (name, fn) => { if (windowListeners[name] === fn) delete windowListeners[name]; }},
     document: {querySelector: element, querySelectorAll: () => [], visibilityState: 'visible',
       addEventListener: (name, fn) => { documentListeners[name] = fn; }},
     Intl, Date: class extends Date { static now() { return clock.now; } }, Set,
@@ -58,7 +60,7 @@ function harness(overrides = {}) {
     api: async (method, ...args) => {
       calls.push([method, ...args]);
       if (handlers[method]) return handlers[method](...args);
-      if (method === 'get_license_status') return structuredClone(snapshot);
+      if (method === 'get_license_status' || method === 'sync_license_status') return structuredClone(snapshot);
       if (method === 'check_environment' || method === 'get_status') return {state: 'STOPPED', environment: {ready: true}};
       if (method === 'get_license_contact') return structuredClone(contact);
       if (method === 'get_license_binding_status') {
@@ -128,10 +130,10 @@ function harness(overrides = {}) {
     copyText: async (text, label) => calls.push(['copy', text, label]),
     navigate: async page => routes.push(page),
     toast: (message, type) => toasts.push({message, type}),
-    openMaintenance: async () => routes.push('maintenance'), refreshRuntime: async () => {},
+    openMaintenance: async () => routes.push('maintenance'), refreshRuntime: async () => { runtimeRefreshes += 1; },
   });
   return {ui, snapshot, contact, bindingStatus, handlers, calls, element, intervals, confirmations, routes, toasts, clock,
-    documentListeners,
+    documentListeners, windowListeners, getRuntimeRefreshes: () => runtimeRefreshes,
     async advance(ms) {
       clock.now += ms;
       clock.monotonic += ms;
@@ -1678,6 +1680,65 @@ async function rebindCreditPreviewConfirmsBalanceWithoutStartingOrChangingExpiry
   assert.match(h.element('#licenseRebindSummary').title, /剩余可换绑 8 次/);
 }
 
+async function rebootAndOfflineExpiryAutoVerifySilentlyWithoutPrompt() {
+  for (const state of ['clock_error', 'offline_expired']) {
+    const h = harness({state, license_id: 'paid-year', plan: 'year', account: 'wxid_customer',
+      current_account: 'wxid_customer', authorized: false, can_connect: false, can_run: false,
+      remaining_seconds: 86400 * 300});
+    h.handlers.sync_license_status = force => {
+      assert.equal(force, true);
+      Object.assign(h.snapshot, {state: 'paused', authorized: true, can_connect: true,
+        message: '授权有效，自动化已暂停；请手动启动恢复。'});
+      return structuredClone(h.snapshot);
+    };
+    await h.ui.initialize();
+    assert.equal(h.ui.needsEntry(), false, `${state} should recover before forcing subscription entry`);
+    assert.equal(h.getRuntimeRefreshes(), 1);
+    assert.equal(h.element('#homeLicenseNotice').hidden, true);
+    assert.equal(h.element('#licenseStateTitle').textContent, '订阅已生效');
+    assert.equal(h.toasts.length, 0);
+  }
+
+  // When offline at boot, stay quiet and recover automatically once the network returns.
+  const offline = harness({state: 'clock_error', license_id: 'paid-year', plan: 'year',
+    account: 'wxid_customer', current_account: 'wxid_customer', authorized: false});
+  await offline.ui.initialize();
+  assert.equal(offline.ui.needsEntry(), true);
+  assert.equal(offline.getRuntimeRefreshes(), 0);
+  assert.equal(offline.toasts.length, 0);
+  assert.deepEqual(offline.calls.filter(([method]) => method === 'sync_license_status'), [['sync_license_status', true]]);
+
+  const poll = offline.intervals.find(fn => fn.delay === 4000);
+  poll(); await flush(); await flush();
+  assert.deepEqual(offline.calls.filter(([method]) => method === 'sync_license_status').at(-1), ['sync_license_status', false]);
+
+  offline.handlers.sync_license_status = force => {
+    assert.equal(force, true);
+    Object.assign(offline.snapshot, {state: 'paused', authorized: true, can_connect: true});
+    return structuredClone(offline.snapshot);
+  };
+  offline.windowListeners.online();
+  await flush(); await flush();
+  assert.equal(offline.ui.needsEntry(), false);
+  assert.equal(offline.getRuntimeRefreshes(), 1);
+  assert.equal(offline.element('#licenseStateTitle').textContent, '订阅已生效');
+
+  // Clicking Start after sleep/offline_expired auto-verifies before denying.
+  const start = harness({state: 'paused', license_id: 'paid-year', plan: 'year',
+    account: 'wxid_customer', current_account: 'wxid_customer', authorized: true, can_connect: true});
+  await start.ui.initialize();
+  assert.equal(start.calls.some(([method]) => method === 'sync_license_status'), false);
+  Object.assign(start.snapshot, {state: 'offline_expired', authorized: false, can_connect: false});
+  start.handlers.sync_license_status = force => {
+    assert.equal(force, true);
+    Object.assign(start.snapshot, {state: 'paused', authorized: true, can_connect: true});
+    return structuredClone(start.snapshot);
+  };
+  assert.equal(await start.ui.beforeStart(), true);
+  assert.equal(start.routes.length, 0);
+  assert.equal(start.toasts.length, 0);
+}
+
 const completionTimer = setTimeout(() => {
   console.error('Subscription UI checks did not finish; a confirmation or API promise may be unresolved.');
   process.exitCode = 1;
@@ -1720,5 +1781,6 @@ const completionTimer = setTimeout(() => {
   runCenterCanStartWithBridgeConnected();
   await runCenterStartCancellationAndFailureUnlockTheButton();
   await confirmationPromiseSettlesOnCancelAndAllowsFailureRecovery();
+  await rebootAndOfflineExpiryAutoVerifySilentlyWithoutPrompt();
   process.stdout.write('Subscription UI activation, expiry, confirmation and WeChat QR checks passed.\n');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => clearTimeout(completionTimer));

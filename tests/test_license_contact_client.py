@@ -3,9 +3,12 @@ from http.client import IncompleteRead
 import io
 import json
 from types import SimpleNamespace
+from urllib.error import URLError
+from urllib.request import ProxyHandler
 
 import pytest
 
+from wechatrebot_manager.licensing import client as client_module
 from wechatrebot_manager.licensing import config as channel_config
 from wechatrebot_manager.licensing import contact_client as module
 from wechatrebot_manager.licensing.client import _NoRedirect
@@ -231,7 +234,8 @@ def test_http_request_is_bounded_anonymous_get_with_shared_redirect_guard(monkey
     observed = []
 
     def opener(*handlers):
-        assert len(handlers) == 1 and isinstance(handlers[0], _NoRedirect)
+        assert len(handlers) == 2 and isinstance(handlers[0], _NoRedirect)
+        assert isinstance(handlers[1], ProxyHandler) and handlers[1].proxies == {}
 
         def open_request(request, *, timeout):
             observed.append((request.full_url, request.get_method(), request.data, request.headers, timeout))
@@ -239,12 +243,41 @@ def test_http_request_is_bounded_anonymous_get_with_shared_redirect_guard(monkey
 
         return SimpleNamespace(open=open_request)
 
+    monkeypatch.setattr(client_module, "getproxies", lambda: {})
     monkeypatch.setattr(module, "build_opener", opener)
     assert http_contact_transport("https://example.test/base/v1/contact")["data"] is None
     url, method, body, headers, timeout = observed[0]
     assert url == "https://example.test/base/v1/contact" and method == "GET" and body is None
     assert not {"Authorization", "Cookie"} & headers.keys() and timeout == 5
     assert response.closed
+
+
+def test_http_contact_transport_prefers_direct_and_falls_back_only_on_transport_error(monkeypatch):
+    attempts = []
+
+    def opener(*handlers):
+        direct = any(isinstance(h, ProxyHandler) and h.proxies == {} for h in handlers)
+
+        def open_request(request, *, timeout):
+            attempts.append((direct, timeout))
+            if direct and fail_direct:
+                raise URLError("direct blocked")
+            return io.BytesIO(b'{"ok":true,"data":null,"server_time":1800000000}')
+
+        return SimpleNamespace(open=open_request)
+
+    monkeypatch.setattr(client_module, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(client_module, "getproxies", lambda: {"https": "http://127.0.0.1:7892"})
+    monkeypatch.setattr(module, "build_opener", opener)
+
+    fail_direct = False
+    assert http_contact_transport("https://example.test/v1/contact")["ok"] is True
+    assert attempts == [(True, 3.0)]
+
+    attempts.clear()
+    fail_direct = True
+    assert http_contact_transport("https://example.test/v1/contact")["ok"] is True
+    assert attempts == [(True, 3.0), (False, 2.0)]
 
 
 def test_http_redirect_is_refused_without_opening_another_origin(monkeypatch):
