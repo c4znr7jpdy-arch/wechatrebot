@@ -77,6 +77,24 @@ html[data-skin="codex-black"] :is(button, a, summary, select, input, textarea, [
   outline-offset: 2px;
 }
 
+/* Composite search boxes keep a single outer border and focus ring instead of nesting a second box on the input. */
+html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search) {
+  background-color: var(--control-surface);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search) input:not([type="checkbox"]):not(:disabled) {
+  background-color: transparent !important;
+  border-radius: 0;
+  box-shadow: none;
+}
+html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search) input:focus-visible {
+  outline: none !important;
+}
+html[data-skin="codex-black"] :is(.search-box, .config-search, .scope-search, .settings-search):has(input:focus-visible) {
+  outline: 2px solid var(--focus-outline) !important;
+  outline-offset: 1px;
+}
+
 @media (forced-colors: active) {
   html[data-skin="codex-black"] select:not([multiple]):is(:not([size]), [size="1"]) {
     appearance: auto;
