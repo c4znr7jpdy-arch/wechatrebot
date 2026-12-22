@@ -6,7 +6,7 @@
     const {api, escapeHtml: esc, confirmAction, copyText, navigate, openMaintenance, refreshRuntime, toast} = helpers;
     const $ = (selector) => document.querySelector(selector);
     const state = {snapshot: null, preview: null, runtime: null, busy: false, loading: false, preparing: false, authorizedView: null,
-      epoch: 0, activePage: "home", plansKey: "", readError: "", initialized: false,
+      epoch: 0, activePage: "home", plansKey: "", readError: "", initialized: false, autoVerifyPromise: null,
       contact: null, contactLoading: false, contactReadAt: 0, contactExpanded: false, contactExpiryTimer: null,
       binding: null, bindingPromise: null, bindingError: "", bindingEpoch: 0,
       trial: null, trialAccount: null, trialLoading: false, trialPromise: null, trialEpoch: 0, trialError: ""};
@@ -20,6 +20,7 @@
       ? performance.now() : Date.now();
     const pausedStates = new Set(["expired", "subscription_expired", "revoked", "license_revoked", "license_unavailable",
       "suspended", "offline_expired", "lease_expired", "account_mismatch", "clock_error", "invalid"]);
+    const autoVerifyStates = new Set(["clock_error", "offline_expired", "lease_expired"]);
     const labels = {
       disabled: ["尚未启用商业授权", "未启用", "neutral"],
       unconfigured: ["授权服务待配置", "待配置", "warning"],
@@ -423,8 +424,38 @@
       if (accountChanged && state.activePage === "subscription") void loadFreeTrial();
     }
 
+    function needsAutoVerify(data = state.snapshot) {
+      return Boolean(data?.enabled && data?.configured && data?.license_id && autoVerifyStates.has(data.state));
+    }
+
+    async function autoVerify({force = false} = {}) {
+      if (!needsAutoVerify() || state.busy) return false;
+      if (state.autoVerifyPromise) return state.autoVerifyPromise;
+      const epoch = state.epoch;
+      const wasAuthorized = hasValidAuthorization();
+      const task = (async () => {
+        try {
+          const data = await api("sync_license_status", force);
+          if (epoch !== state.epoch) return false;
+          updateSnapshot(data);
+          const recovered = !wasAuthorized && hasValidAuthorization();
+          if (recovered) {
+            feedback("", "neutral");
+            try { await refreshRuntime(); } catch (_error) { /* runtime poll retries */ }
+          }
+          return recovered;
+        } catch (_error) {
+          return false;
+        } finally {
+          if (state.autoVerifyPromise === task) state.autoVerifyPromise = null;
+        }
+      })();
+      state.autoVerifyPromise = task;
+      return task;
+    }
+
     async function load({silent = false} = {}) {
-      if (state.loading || state.busy || state.preparing) return state.snapshot;
+      if (state.loading || state.busy || state.preparing || state.autoVerifyPromise) return state.snapshot;
       state.loading = true;
       const epoch = state.epoch;
       try {
@@ -894,8 +925,11 @@
       if (state.initialized) return load();
       state.initialized = true;
       $("#homeLicenseAction").addEventListener("click", () => navigate("subscription"));
-      $("#licenseRefresh").addEventListener("click", () => state.snapshot?.enabled && state.snapshot?.configured
-        ? execute(() => api("refresh_license"), "已重新验证授权状态。") : load());
+      $("#licenseRefresh").addEventListener("click", async () => {
+        if (state.autoVerifyPromise) await state.autoVerifyPromise;
+        return state.snapshot?.enabled && state.snapshot?.configured
+          ? execute(() => api("refresh_license"), "已重新验证授权状态。") : load();
+      });
       $("#licenseCodeForm").addEventListener("submit", (event) => { event.preventDefault(); void previewCode(); });
       $("#licenseCode").addEventListener("input", () => { clearPreview(); feedback("", "neutral", true); });
       $("#licenseConfirmRedeem").addEventListener("click", redeemCode);
@@ -937,16 +971,30 @@
       $("#licenseOpenMaintenance").addEventListener("click", openMaintenance);
       window.setInterval(() => {
         if ((["subscription", "home"].includes(state.activePage) || state.snapshot?.plan === "trial")
-            && document.visibilityState !== "hidden") void load({silent: true});
+            && document.visibilityState !== "hidden") {
+          void load({silent: true}).then(() => {
+            if (needsAutoVerify()) void autoVerify({force: false});
+          });
+        }
       }, 4000);
       window.setInterval(() => {
         if (state.activePage === "subscription" && document.visibilityState !== "hidden") void loadContact(true);
       }, contactRefreshMs);
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState !== "hidden" && state.activePage === "subscription") refreshContactIfNeeded();
+        if (document.visibilityState !== "hidden") {
+          if (state.activePage === "subscription") refreshContactIfNeeded();
+          if (needsAutoVerify()) void autoVerify({force: false});
+        }
       });
+      if (typeof window.addEventListener === "function") {
+        window.addEventListener("online", () => {
+          if (needsAutoVerify()) void autoVerify({force: true});
+        });
+      }
       void loadContact();
-      return load();
+      await load();
+      if (needsAutoVerify()) await autoVerify({force: true});
+      return state.snapshot;
     }
 
     return {
@@ -955,7 +1003,12 @@
       async onNavigate(page) {
         state.activePage = page;
         $("#licenseModelCheck").hidden = true;
-        if (page === "subscription") { refreshContactIfNeeded(); await load(); await Promise.all([loadFreeTrial(), loadBindingStatus()]); }
+        if (page === "subscription") {
+          refreshContactIfNeeded();
+          await load();
+          if (needsAutoVerify()) await autoVerify({force: false});
+          await Promise.all([loadFreeTrial(), loadBindingStatus()]);
+        }
       },
       updateRuntime(runtime) {
         state.runtime = runtime;
@@ -974,7 +1027,12 @@
         if (state.busy || state.preparing) return false;
         state.preparing = true; renderControls();
         try {
+          if (state.autoVerifyPromise) await state.autoVerifyPromise;
           await readForAction();
+          if (needsAutoVerify()) {
+            await autoVerify({force: true});
+            await readForAction();
+          }
           if (!state.snapshot || state.readError || (state.snapshot.enabled && !hasValidAuthorization())) {
             const data = state.snapshot;
             const current = accountId(data?.current_account);

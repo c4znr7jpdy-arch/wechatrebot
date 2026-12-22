@@ -5,9 +5,10 @@ from http.client import HTTPException
 from pathlib import Path
 import threading
 import time
+from urllib.error import URLError
 from urllib.request import Request, build_opener
 
-from .client import _NoRedirect
+from .client import _NoRedirect, _open_direct_first
 from .config import load_channel
 from .contact import (
     CONTACT_ENDPOINT, MAX_CONTACT_RESPONSE_BYTES, contact_snapshot, load_contact, parse_contact,
@@ -20,16 +21,15 @@ CONTACT_CACHE_SECONDS = 60
 
 
 def http_contact_transport(url: str) -> dict:
-    request = Request(url, method="GET", headers={
-        "Accept": "application/json", "Cache-Control": "no-cache",
-    })
+    headers = {"Accept": "application/json", "Cache-Control": "no-cache"}
+    make_request = lambda: Request(url, method="GET", headers=dict(headers))
     try:
-        with build_opener(_NoRedirect()).open(request, timeout=5) as response:
+        with _open_direct_first(url, make_request, timeout=5, opener_factory=build_opener) as response:
             raw = response.read(MAX_CONTACT_RESPONSE_BYTES + 1)
         if len(raw) > MAX_CONTACT_RESPONSE_BYTES:
             raise ValueError()
         return parse_json(raw)
-    except (OSError, ValueError, HTTPException) as exc:
+    except (OSError, URLError, HTTPException, ValueError) as exc:
         raise LicenseError("contact_unavailable", "微信群二维码刷新失败，请稍后重试。") from exc
 
 

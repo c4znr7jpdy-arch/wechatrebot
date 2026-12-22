@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import hashlib
+from http.client import HTTPException
 import math
 from pathlib import Path
 import re
 import secrets
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, getproxies, proxy_bypass
 
 from ..single_instance import SingleInstanceLock
 from .cache import LeaseCache, empty_state
@@ -64,13 +66,52 @@ class _NoRedirect(HTTPRedirectHandler):
         raise LicenseError("service_unavailable", _ERROR_MESSAGES["service_unavailable"])
 
 
+def _proxy_fallback_available(url: str) -> bool:
+    parsed = urlsplit(url)
+    hostname = parsed.hostname or ""
+    if not hostname:
+        return False
+    try:
+        if proxy_bypass(hostname):
+            return False
+    except OSError:
+        pass
+    proxies = getproxies()
+    if not proxies:
+        return False
+    scheme = parsed.scheme.casefold()
+    candidate = str(proxies.get(scheme) or proxies.get("all") or "").strip()
+    if not candidate:
+        return False
+    if "://" in candidate:
+        return candidate.split("://", 1)[0].casefold() in {"http", "https"}
+    return True
+
+
+def _open_direct_first(url: str, make_request, *, timeout: float, opener_factory=build_opener):
+    """Connect directly over public internet first; fall back to system HTTP proxy only on transport error."""
+    fallback = _proxy_fallback_available(url)
+    direct_timeout = max(1.0, round(timeout * 0.6, 2)) if fallback else timeout
+    try:
+        return opener_factory(_NoRedirect(), ProxyHandler({})).open(
+            make_request(), timeout=direct_timeout,
+        )
+    except HTTPError:
+        raise
+    except (OSError, URLError, HTTPException):
+        if not fallback:
+            raise
+    proxy_timeout = max(1.0, round(timeout - direct_timeout, 2))
+    return opener_factory(_NoRedirect()).open(make_request(), timeout=proxy_timeout)
+
+
 def http_transport(url: str, payload: dict) -> dict:
-    request = Request(url, data=canonical(payload), method="POST", headers={
-        "Content-Type": "application/json", "Accept": "application/json",
-    })
+    body = canonical(payload)
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    make_request = lambda: Request(url, data=body, method="POST", headers=dict(headers))
     try:
         try:
-            response = build_opener(_NoRedirect()).open(request, timeout=10)
+            response = _open_direct_first(url, make_request, timeout=10, opener_factory=build_opener)
         except HTTPError as exc:
             response = exc
         with response:
@@ -78,7 +119,7 @@ def http_transport(url: str, payload: dict) -> dict:
         if len(raw) > 1_000_000:
             raise ValueError()
         return parse_json(raw)
-    except (OSError, URLError, ValueError) as exc:
+    except (OSError, URLError, HTTPException, ValueError) as exc:
         raise LicenseError("service_unavailable", _ERROR_MESSAGES["service_unavailable"]) from exc
 
 

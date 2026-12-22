@@ -8,6 +8,9 @@ from .contact_client import ContactClient
 from .protocol import LicenseError
 
 
+_AUTO_REFRESH_STATES = frozenset({"clock_error", "offline_expired", "lease_expired"})
+
+
 class LicensingApiMixin:
     def _license_client(self) -> LicenseClient:
         client = getattr(self._lifecycle, "licenses", None)
@@ -89,6 +92,36 @@ class LicensingApiMixin:
             return self._license_status()
         return self._license_operation(refresh)
 
+    def _try_auto_refresh(self, status: dict, *, force: bool) -> bool:
+        if not (
+            status.get("enabled")
+            and status.get("configured")
+            and status.get("license_id")
+            and status.get("state") in _AUTO_REFRESH_STATES
+        ):
+            return False
+        client = self._license_client()
+        try:
+            if force:
+                client.refresh()
+            else:
+                client.refresh_if_due()
+        except LicenseError:
+            pass
+        return True
+
+    def sync_license_status(self, force: bool = False) -> dict:
+        if type(force) is not bool:
+            return self._license_failed(LicenseError("invalid_data", "授权验证参数无效，请重试。"))
+
+        def sync() -> dict:
+            status = self._license_status()
+            if self._try_auto_refresh(status, force=force):
+                return self._license_status()
+            return status
+
+        return self._license_operation(sync)
+
     def bind_license_account(self, expected_account: str) -> dict:
         def bind() -> dict:
             actual = self._license_account(required=True)
@@ -126,6 +159,8 @@ class LicensingApiMixin:
             return
         actual = self._license_account()
         status = client.snapshot(actual)
+        if not status["authorized"] and self._try_auto_refresh(status, force=True):
+            status = client.snapshot(actual)
         if not status["authorized"]:
             raise LicenseError(status["state"], status["message"])
         if not status["account"] or (actual and status["account"] != actual):
@@ -135,7 +170,10 @@ class LicensingApiMixin:
         if self._mandatory_update:
             return self.start_robot()  # Reuse the existing mandatory-update response.
         try:
-            status = self._license_client().snapshot()
+            client = self._license_client()
+            status = client.snapshot()
+            if status["enabled"] and not status["can_connect"] and self._try_auto_refresh(status, force=True):
+                status = client.snapshot()
             if not status["enabled"] or not status["can_connect"]:
                 raise LicenseError(status["state"], status["message"])
         except LicenseError as exc:

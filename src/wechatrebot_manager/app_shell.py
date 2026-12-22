@@ -93,6 +93,7 @@ PUBLIC_API_METHODS = (
     "preview_activation_code",
     "redeem_activation_code",
     "refresh_license",
+    "sync_license_status",
     "connect_license_wechat",
     "bind_license_account",
     "rebind_license_account",

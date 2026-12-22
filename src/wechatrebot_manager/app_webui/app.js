@@ -1474,8 +1474,8 @@
       setSettingsSection("model");
       state.bootstrap = await api("bootstrap");
       fillSettings(state.bootstrap);
-      renderStatus(state.bootstrap.status);
       await subscription.initialize();
+      if (!state.status) renderStatus(state.bootstrap.status);
       const previewParams = new URLSearchParams(window.location.search);
       if (subscription.needsEntry() || (previewParams.has("preview") && previewParams.get("demo") === "subscription")) {
         await navigate("subscription");

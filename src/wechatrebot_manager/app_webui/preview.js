@@ -374,8 +374,8 @@ window.createPreviewApi = function (helpers) {
     let previewLicenseState = licenseDemo ? licenseParams.get("license") || "unactivated" : "disabled";
     const previewTrialMode = ["trial-active", "trial-ended", "trial-used"].includes(previewLicenseState) ? previewLicenseState : "";
     if (previewTrialMode) previewLicenseState = previewTrialMode === "trial-active" ? "active" : previewTrialMode === "trial-ended" ? "expired" : "unactivated";
-    const previewLicense = {license_id: ["pending", "active", "paused", "expired", "offline"].includes(previewLicenseState) ? "lic_preview" : "",
-      device_id: ["pending", "active", "paused", "expired", "offline"].includes(previewLicenseState) ? "a".repeat(64) : "", plan: "monthly", account: ["active", "paused", "expired", "offline"].includes(previewLicenseState) ? "wxid_demo_account" : "",
+    const previewLicense = {license_id: ["pending", "active", "paused", "expired", "offline", "clock_error", "offline_expired"].includes(previewLicenseState) ? "lic_preview" : "",
+      device_id: ["pending", "active", "paused", "expired", "offline", "clock_error", "offline_expired"].includes(previewLicenseState) ? "a".repeat(64) : "", plan: "monthly", account: ["active", "paused", "expired", "offline", "clock_error", "offline_expired"].includes(previewLicenseState) ? "wxid_demo_account" : "",
       valid_until: previewLicenseState === "expired" ? Math.floor(Date.now() / 1000) - 60 : Math.floor(Date.now() / 1000) + 30 * 86400, can_run: false};
     if (["trial-active", "trial-ended"].includes(previewTrialMode)) {
       previewLicense.plan = "trial";
@@ -395,7 +395,8 @@ window.createPreviewApi = function (helpers) {
     const licenseSnapshot = () => {
       const enabled = previewLicenseState !== "disabled";
       const configured = !["disabled", "unconfigured"].includes(previewLicenseState);
-      const validLicense = Boolean(previewLicense.license_id) && previewLicense.valid_until > Date.now() / 1000;
+      const validLicense = Boolean(previewLicense.license_id) && previewLicense.valid_until > Date.now() / 1000
+        && !["clock_error", "offline_expired"].includes(previewLicenseState);
       const canConnect = configured && (previewLicenseState === "unactivated" || validLicense);
       const authorized = validLicense;
       const messages = {
@@ -407,6 +408,8 @@ window.createPreviewApi = function (helpers) {
         paused: "授权有效，机器人未运行；请手动启动。",
         expired: "订阅已到期。可兑换续期码，微信与本机数据保留。",
         offline: "暂时无法连接授权服务，现有授权仍在离线有效期内。",
+        clock_error: "系统时间或启动会话校验异常，机器人未运行。请校准时间并联网重新验证授权。",
+        offline_expired: "离线授权已过期，机器人未运行。请联网后点击“重新验证”，验证通过后再启动机器人。",
       };
       return {...previewLicense, enabled, configured, state: previewLicenseState, authorized, can_connect: canConnect,
         current_account: status.runtime.wechat_identity || "", remaining_seconds: previewLicense.license_id ? Math.max(0, Math.floor(previewLicense.valid_until - Date.now() / 1000)) : 0,
@@ -460,7 +463,14 @@ window.createPreviewApi = function (helpers) {
         } catch { return ok(unavailable); }
       },
       prepare_license_device: () => { previewLicense.device_id = "a".repeat(64); return ok(licenseSnapshot()); },
-      refresh_license: () => { if (previewLicenseState === "offline") previewLicenseState = "active"; return ok(licenseSnapshot()); },
+      refresh_license: () => {
+        if (["offline", "clock_error", "offline_expired"].includes(previewLicenseState)) previewLicenseState = "active";
+        return ok(licenseSnapshot());
+      },
+      sync_license_status: () => {
+        if (["offline", "clock_error", "offline_expired"].includes(previewLicenseState)) previewLicenseState = "active";
+        return ok(licenseSnapshot());
+      },
       preview_activation_code: (code) => {
         if (!licenseSnapshot().configured) return licenseError("NOT_CONFIGURED", "授权服务尚未配置。");
         previewLicense.device_id = "a".repeat(64);
