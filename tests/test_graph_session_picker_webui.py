@@ -91,7 +91,7 @@ def launch_picker(workspace_page, monkeypatch, patched_plugin, skin, theme, widt
     return page, frame, modes
 
 
-@pytest.mark.parametrize("skin", ["default", "soft", "sea-salt", "apricot"])
+@pytest.mark.parametrize("skin", ["default", "soft", "sea-salt", "apricot", "codex-black"])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_graph_scopes_in_manager(workspace_page, monkeypatch, patched_plugin, skin, theme):
     page, frame, modes = launch_picker(workspace_page, monkeypatch, patched_plugin, skin, theme, 1080)
@@ -103,6 +103,23 @@ def test_graph_scopes_in_manager(workspace_page, monkeypatch, patched_plugin, sk
     rows = frame.locator("#graph-session-options [role=option]")
     button.click()
     expect(rows).to_have_count(3)
+    focus_rings = frame.locator(".scope-search").evaluate("""wrapper => {
+      const input = wrapper.querySelector("#graph-session-search");
+      const wrapCss = getComputedStyle(wrapper), inputCss = getComputedStyle(input);
+      return {
+        focused: document.activeElement === input,
+        wrapOutlineStyle: wrapCss.outlineStyle,
+        wrapOutlineWidth: parseFloat(wrapCss.outlineWidth) || 0,
+        inputOutlineStyle: inputCss.outlineStyle,
+        inputOutlineWidth: parseFloat(inputCss.outlineWidth) || 0,
+        inputBorderWidth: parseFloat(inputCss.borderTopWidth) || 0,
+        inputBackground: inputCss.backgroundColor,
+      };
+    }""")
+    assert focus_rings["focused"], focus_rings
+    assert focus_rings["wrapOutlineStyle"] != "none" and focus_rings["wrapOutlineWidth"] >= 2, (skin, theme, focus_rings)
+    assert focus_rings["inputOutlineStyle"] == "none" and focus_rings["inputOutlineWidth"] == 0, (skin, theme, focus_rings)
+    assert focus_rings["inputBorderWidth"] == 0 and focus_rings["inputBackground"] == "rgba(0, 0, 0, 0)", (skin, theme, focus_rings)
     menu = frame.locator("#graph-session-menu")
     assert menu.evaluate("""node => {
       const r = node.getBoundingClientRect(), win = node.ownerDocument.defaultView;
@@ -129,6 +146,22 @@ def test_graph_scopes_in_manager(workspace_page, monkeypatch, patched_plugin, sk
     button.click()
     frame.locator("#graph-session-all").click()
     expect(frame.locator("#graph-stat-pills .stat-pill-value")).to_have_text(["30", "48", "62", "3"])
+    if skin == "codex-black":
+        page.locator("#featureSearch").focus()
+        manager_search = page.locator("#featureSearchBox").evaluate("""wrapper => {
+          const input = wrapper.querySelector("#featureSearch");
+          const wrapCss = getComputedStyle(wrapper), inputCss = getComputedStyle(input);
+          return {
+            wrapOutlineStyle: wrapCss.outlineStyle,
+            wrapOutlineWidth: parseFloat(wrapCss.outlineWidth) || 0,
+            inputOutlineStyle: inputCss.outlineStyle,
+            inputOutlineWidth: parseFloat(inputCss.outlineWidth) || 0,
+            inputBackground: inputCss.backgroundColor,
+          };
+        }""")
+        assert manager_search["wrapOutlineStyle"] != "none" and manager_search["wrapOutlineWidth"] >= 2, (theme, manager_search)
+        assert manager_search["inputOutlineStyle"] == "none" and manager_search["inputOutlineWidth"] == 0, (theme, manager_search)
+        assert manager_search["inputBackground"] == "rgba(0, 0, 0, 0)", (theme, manager_search)
     assert not modes["errors"]
     page.close()
 
