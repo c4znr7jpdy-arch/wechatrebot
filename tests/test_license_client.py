@@ -2,10 +2,15 @@ from __future__ import annotations
 
 import base64
 from copy import deepcopy
+from http.client import IncompleteRead
+import io
 import json
 import os
 from pathlib import Path
 import threading
+from types import SimpleNamespace
+from urllib.error import HTTPError, URLError
+from urllib.request import ProxyHandler
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -13,7 +18,8 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 import pytest
 
 from wechatrebot_manager import json_io
-from wechatrebot_manager.licensing.client import CLOCK_CHECKPOINT_SECONDS, LicenseClient
+from wechatrebot_manager.licensing import client as client_module
+from wechatrebot_manager.licensing.client import CLOCK_CHECKPOINT_SECONDS, LicenseClient, _NoRedirect, http_transport
 from wechatrebot_manager.licensing import config as config_module
 from wechatrebot_manager.licensing.device import WindowsProtection, boot_session_id, load_device
 from wechatrebot_manager.licensing.protocol import (
@@ -1003,3 +1009,99 @@ def test_refresh_accept_writes_cache_once_after_checkpoint_interval(setup, monke
     result = client.refresh()
     assert writes == 1
     assert result["state"] == "running" and result["can_run"]
+
+
+def test_http_transport_connects_directly_without_requiring_proxy(monkeypatch):
+    calls = []
+
+    def fake_opener(*handlers):
+        def open_request(request, *, timeout):
+            calls.append((handlers, request.full_url, request.get_method(), timeout))
+            return io.BytesIO(b'{"ok":true,"data":{}}')
+        return SimpleNamespace(open=open_request)
+
+    monkeypatch.setattr(client_module, "build_opener", fake_opener)
+    monkeypatch.setattr(client_module, "proxy_bypass", lambda _host: False)
+
+    monkeypatch.setattr(client_module, "getproxies", lambda: {})
+    assert http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1}) == {"ok": True, "data": {}}
+    handlers, url, method, timeout = calls[-1]
+    assert len(handlers) == 2 and isinstance(handlers[0], _NoRedirect)
+    assert isinstance(handlers[1], ProxyHandler) and handlers[1].proxies == {}
+    assert url == "https://ss.yyslss.online/wechatrebot-license/v1/refresh" and method == "POST" and timeout == 10
+
+    # Even when Windows/env configures a dead or active proxy, direct public internet runs first.
+    calls.clear()
+    monkeypatch.setattr(client_module, "getproxies", lambda: {"https": "http://127.0.0.1:7892"})
+    assert http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1})["ok"] is True
+    assert len(calls) == 1
+    assert isinstance(calls[0][0][1], ProxyHandler) and calls[0][0][1].proxies == {}
+    assert calls[0][3] == 6.0
+
+
+def test_http_transport_falls_back_to_http_proxy_only_on_direct_transport_error(monkeypatch):
+    attempts = []
+
+    def fake_opener(*handlers):
+        direct = any(isinstance(h, ProxyHandler) and h.proxies == {} for h in handlers)
+
+        def open_request(request, *, timeout):
+            attempts.append((direct, timeout, handlers))
+            if direct:
+                raise URLError("direct blocked by corporate firewall")
+            return io.BytesIO(b'{"ok":true,"data":{"via":"proxy"}}')
+
+        return SimpleNamespace(open=open_request)
+
+    monkeypatch.setattr(client_module, "build_opener", fake_opener)
+    monkeypatch.setattr(client_module, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(client_module, "getproxies", lambda: {"https": "http://proxy.corp.local:8080"})
+
+    result = http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1})
+    assert result == {"ok": True, "data": {"via": "proxy"}}
+    assert [(direct, timeout) for direct, timeout, _ in attempts] == [(True, 6.0), (False, 4.0)]
+    assert len(attempts[1][2]) == 1 and isinstance(attempts[1][2][0], _NoRedirect)
+
+    # Unsupported SOCKS proxies must not trigger a fallback attempt.
+    attempts.clear()
+    monkeypatch.setattr(client_module, "getproxies", lambda: {"all": "socks5://127.0.0.1:7891"})
+    with pytest.raises(LicenseError) as error:
+        http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1})
+    assert error.value.code == "service_unavailable"
+    assert [(direct, timeout) for direct, timeout, _ in attempts] == [(True, 10)]
+
+
+@pytest.mark.parametrize("kind", ["http_error", "redirect", "truncated"])
+def test_http_transport_never_falls_back_after_server_reply_or_redirect(monkeypatch, kind):
+    attempts = 0
+
+    class TruncatedResponse(io.BytesIO):
+        def read(self, _size=-1):
+            raise IncompleteRead(b'{"ok":')
+
+    def fake_opener(*handlers):
+        def open_request(request, *, timeout):
+            nonlocal attempts
+            attempts += 1
+            if kind == "http_error":
+                raise HTTPError(
+                    request.full_url, 401, "Unauthorized", {},
+                    io.BytesIO(b'{"ok":false,"error":{"code":"invalid_request","message":"clock"}}'),
+                )
+            if kind == "redirect":
+                return handlers[0].redirect_request(request, None, 302, "Found", {}, "https://other.invalid")
+            return TruncatedResponse()
+        return SimpleNamespace(open=open_request)
+
+    monkeypatch.setattr(client_module, "build_opener", fake_opener)
+    monkeypatch.setattr(client_module, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(client_module, "getproxies", lambda: {"https": "http://127.0.0.1:7892"})
+
+    if kind == "http_error":
+        response = http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1})
+        assert response["ok"] is False and response["error"]["code"] == "invalid_request"
+    else:
+        with pytest.raises(LicenseError) as error:
+            http_transport("https://ss.yyslss.online/wechatrebot-license/v1/refresh", {"a": 1})
+        assert error.value.code == "service_unavailable"
+    assert attempts == 1

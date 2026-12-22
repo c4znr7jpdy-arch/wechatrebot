@@ -638,3 +638,25 @@ def test_self_service_rebind_requires_new_account_and_keeps_robot_stopped(browse
         save_flow_screenshot(page, f"rebind-completed-{viewport['width']}.png")
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("initial_state", ["clock_error", "offline_expired"])
+def test_reboot_clock_error_auto_verifies_on_startup_without_redirect(browser, manager_url, initial_state):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.goto(manager_url + f"&license={initial_state}")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+        expect(page.locator("#page-home")).to_be_visible()
+        expect(page.locator("#page-subscription")).to_be_hidden()
+        expect(page.locator("#homeLicenseNotice")).to_be_hidden()
+        expect(page.locator("#globalStatus")).to_have_text("等待启动")
+        page.locator('.nav-item[data-page="subscription"]').click()
+        expect(page.locator("#licenseStateTitle")).to_have_text("订阅已生效")
+        expect(page.locator("#licenseStateTag")).to_have_text("已订阅")
+        assert not errors, errors
+    finally:
+        page.close()
