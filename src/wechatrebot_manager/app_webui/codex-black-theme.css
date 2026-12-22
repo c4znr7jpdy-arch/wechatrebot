@@ -478,6 +478,9 @@ html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .cle
   color: var(--primary-hover);
   background: var(--surface-hover);
 }
+html[data-skin="codex-black"] #page-subscription :is(#licenseRebind, #licenseRebindRefresh) {
+  min-height: 24px;
+}
 html[data-skin="codex-black"] :is(.button, .power-button):disabled { opacity: .55; cursor: not-allowed; }
 html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .provider-back-button):disabled { opacity: .5; }
 html[data-skin="codex-black"] :is(.danger-ghost, [data-provider-delete]):focus-visible { outline-color: var(--red-700) !important; }

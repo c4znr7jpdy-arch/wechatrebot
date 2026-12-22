@@ -25,13 +25,14 @@
 .subscription-facts small { display: block; margin-top: 3px; color: var(--license-tone); }
 .subscription-rebind dt { display: flex; align-items: center; gap: 6px; }
 .subscription-rebind dt svg { width: 15px; height: 15px; color: var(--blue-700); }
-.subscription-rebind dd { display: flex; align-items: baseline; gap: 6px; }
+.subscription-rebind dd { display: flex; align-items: center; gap: 6px; }
 .subscription-rebind strong { color: var(--ink); font: inherit; }
 .subscription-rebind-unit { color: var(--muted); font-size: 12px; font-weight: 400; }
 #licenseRebind { min-height: 24px; margin-left: 10px; gap: 2px; padding: 0 3px; color: var(--blue-700); border-color: transparent; background: transparent; white-space: nowrap; }
 #licenseRebind svg { width: 14px; height: 14px; }
 #licenseRebind:hover:not(:disabled) { background: var(--blue-100); }
 #licenseRebindRefresh { min-width: 28px; min-height: 24px; padding: 0; border-color: transparent; color: var(--muted); background: transparent; }
+#licenseRebindRefresh svg { display: block; }
 #licenseRebindHint { color: var(--muted); font-size: 12px; }
 #licenseRebindHint[data-tone="error"] { color: var(--red-700); }
 .subscription-steps { display: flex; flex-wrap: wrap; gap: 15px 28px; margin: 0; padding: 17px 0 0; border-top: 1px solid var(--line); list-style: none; }
