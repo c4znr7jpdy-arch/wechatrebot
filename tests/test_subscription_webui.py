@@ -660,3 +660,67 @@ def test_reboot_clock_error_auto_verifies_on_startup_without_redirect(browser, m
         assert not errors, errors
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("license_state", ["active", "pending"])
+def test_rebind_refresh_button_aligns_with_quota_across_skins(browser, manager_url, license_state):
+    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.goto(manager_url + f"&demo=subscription&license={license_state}")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+        expect(page.locator("#page-subscription")).to_be_visible()
+        expect(page.locator("#licenseRebindRefresh")).to_be_visible()
+        if license_state == "active":
+            expect(page.locator("#licenseRebind")).to_be_visible()
+        else:
+            expect(page.locator("#licenseRebind")).to_be_hidden()
+        page.evaluate("document.fonts.ready")
+        for skin in ("default", "soft", "sea-salt", "apricot", "codex-black"):
+            themes = ("light", "dark") if skin == "codex-black" else ("light",)
+            for theme in themes:
+                page.evaluate("""([skin, theme]) => {
+                  if (skin === 'default') delete document.documentElement.dataset.skin;
+                  else document.documentElement.dataset.skin = skin;
+                  document.documentElement.dataset.theme = theme;
+                }""", [skin, theme])
+                if skin == "codex-black":
+                    expected_canvas = "#0a0a0c" if theme == "dark" else "#0f0f12"
+                    assert page.evaluate(
+                        "getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim().toLowerCase()"
+                    ) == expected_canvas
+                metrics = page.evaluate("""() => {
+                  const box = selector => {
+                    const el = document.querySelector(selector);
+                    if (!el || !el.getClientRects().length) return null;
+                    const rect = el.getBoundingClientRect();
+                    return {top: rect.top, bottom: rect.bottom, height: rect.height, cy: (rect.top + rect.bottom) / 2};
+                  };
+                  return {
+                    plan: box('#licensePlan'),
+                    quota: box('#licenseRebindQuota'),
+                    unit: box('.subscription-rebind-unit'),
+                    rebind: box('#licenseRebind'),
+                    rebindSvg: box('#licenseRebind svg'),
+                    refresh: box('#licenseRebindRefresh'),
+                    refreshSvg: box('#licenseRebindRefresh svg'),
+                  };
+                }""")
+                assert metrics["refresh"] is not None and metrics["refreshSvg"] is not None, (skin, theme, metrics)
+                assert metrics["refresh"]["height"] <= 26, (skin, theme, metrics)
+                assert abs(metrics["refresh"]["cy"] - metrics["quota"]["cy"]) <= 1.0, (skin, theme, metrics)
+                assert abs(metrics["refreshSvg"]["cy"] - metrics["quota"]["cy"]) <= 1.0, (skin, theme, metrics)
+                assert abs(metrics["refreshSvg"]["cy"] - metrics["unit"]["cy"]) <= 1.0, (skin, theme, metrics)
+                assert abs(metrics["quota"]["cy"] - metrics["plan"]["cy"]) <= 2.5, (skin, theme, metrics)
+                if license_state == "active":
+                    assert metrics["rebind"] is not None and metrics["rebindSvg"] is not None, (skin, theme, metrics)
+                    assert metrics["rebind"]["height"] <= 26, (skin, theme, metrics)
+                    assert abs(metrics["refreshSvg"]["cy"] - metrics["rebind"]["cy"]) <= 1.0, (skin, theme, metrics)
+                    assert abs(metrics["refreshSvg"]["cy"] - metrics["rebindSvg"]["cy"]) <= 1.0, (skin, theme, metrics)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+    finally:
+        page.close()
