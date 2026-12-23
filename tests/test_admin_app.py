@@ -107,6 +107,49 @@ async def test_private_free_models_save_rotate_and_disable(admin):
 
 
 @pytest.mark.asyncio
+async def test_private_free_image_models_save_rotate_and_disable_preserves_chat(admin):
+    from services.activation_service.free_models import CONFIG_FILENAME, FreeModelsBundle
+
+    path = admin.root / CONFIG_FILENAME
+    await login(admin)
+    chat_key = secrets.token_hex(16)
+    image_key = secrets.token_hex(16)
+    assert (await post(admin, "/models", confirm="on", action="save", key=chat_key, scope="list", models="gpt-6-luna")).status == 303
+    assert (await post(
+        admin, "/models", confirm="on", action="save_image", key=image_key, scope="list",
+        models="gpt-image-2.6", monthly_limit="30",
+    )).status == 303
+    bundle = FreeModelsBundle.load(path)
+    assert bundle.chat is not None and bundle.chat.models == ("gpt-6-luna",)
+    assert bundle.image is not None and bundle.image.models == ("gpt-image-2.6",)
+    assert bundle.image.monthly_limit == 30 and bundle.image.allow_trial is False
+    page = await (await admin.client.get("/models", cookies=admin.cookies)).text()
+    assert chat_key not in page and image_key not in page and "gpt-image-2.6" in page
+    # Blank key reuses existing image key while updating quota.
+    assert (await post(
+        admin, "/models", confirm="on", action="save_image", key="", scope="list",
+        models="gpt-image-2.6", monthly_limit="50", allow_trial="on",
+    )).status == 303
+    updated = FreeModelsBundle.load(path)
+    assert updated.image is not None and updated.image.key == image_key
+    assert updated.image.monthly_limit == 50 and updated.image.allow_trial is True
+    # Invalid monthly limit is rejected.
+    assert (await post(
+        admin, "/models", confirm="on", action="save_image", key="", scope="list",
+        models="gpt-image-2.6", monthly_limit="0",
+    )).status == 409
+    # Disabling image preserves chat config; disabling chat afterwards deletes the file.
+    assert (await post(admin, "/models", confirm="on", action="disable_image")).status == 303
+    only_chat = FreeModelsBundle.load(path)
+    assert only_chat.chat is not None and only_chat.image is None
+    assert (await post(admin, "/models", confirm="on", action="disable")).status == 303
+    assert not path.exists()
+    with admin.store.connection() as db:
+        audit_text = str([tuple(row) for row in db.execute("SELECT * FROM audit")])
+        assert chat_key not in audit_text and image_key not in audit_text
+
+
+@pytest.mark.asyncio
 async def test_support_credit_requires_confirmation_and_preserves_history(admin, env):
     env.store, env.now = admin.store, NOW
     original = redeem(env, issue(env))

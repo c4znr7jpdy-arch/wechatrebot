@@ -59,6 +59,8 @@ def test_host_support_apply_and_restore_preserve_existing_files(host_layout):
     assert host.license.read_text().count("wechatrebot-model.conf") == 1
     model_route = host.license.with_name("wechatrebot-model.conf")
     assert "location = /wechatrebot-license/free-model/v1/chat/completions" in model_route.read_text()
+    assert "location = /wechatrebot-license/free-model/v1/images/generations" in model_route.read_text()
+    assert "location = /wechatrebot-license/free-model/v1/images/edits" in model_route.read_text()
     assert "proxy_buffering off;" in model_route.read_text()
     assert "zone=wechatrebot_model " in model_route.read_text()
     assert "zone=wechatrebot_model:" in host.limits.read_text()

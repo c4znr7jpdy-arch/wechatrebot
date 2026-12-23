@@ -368,3 +368,47 @@ async def test_http_migration_replaces_cached_trial_and_recovers_after_restart(s
         assert error.value.code == "license_unavailable"
     finally:
         await server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refresh_first", [True, False])
+async def test_http_duration_card_reactivates_after_revoked_license(setup, tmp_path, refresh_first):
+    client, service, clock, _ = setup
+    store = LicenseStore(tmp_path / "server/activation.db")
+    server = TestServer(create_app(store, service.key, "test", clock=lambda: clock.server))
+    await server.start_server()
+    try:
+        client.transport = lambda url, request: http_transport(
+            str(server.make_url("/v1/" + url.rsplit("/", 1)[-1])), request,
+        )
+        first_card = store.issue_code(reference="first-month", now=clock.server, mode="duration", plan="month")
+        _, original = await exchange(client, first_card["code"])
+        await asyncio.to_thread(client.bind, "wxid_revoked_customer")
+        store.revoke(now=clock.server, license_id=original["license_id"])
+        if refresh_first:
+            assert (await asyncio.to_thread(client.refresh))["state"] == "revoked"
+        else:
+            # Stale cache still believes the license is active; preview should auto-sync revocation once.
+            assert client.snapshot()["state"] != "revoked"
+
+        clock.advance(120)
+        new_card = store.issue_code(reference="second-month", now=clock.server, mode="duration", plan="month")
+        preview = await asyncio.to_thread(client.preview, new_card["code"])
+        assert preview["mode"] == "new" and preview["plan"] == "month" and not preview["already_redeemed"]
+        assert preview["license_id"] == ""
+        assert client.snapshot()["state"] == "revoked"
+
+        reactivated = await asyncio.to_thread(client.redeem, new_card["code"], preview["preview_id"])
+        assert reactivated["authorized"] and reactivated["state"] == "active_unbound"
+        assert reactivated["license_id"] != original["license_id"]
+        assert reactivated["plan"] == "month"
+        assert reactivated["valid_until"] == extend_period(clock.server, "month")
+        assert store.inspect(license_id=original["license_id"])["licenses"][0]["status"] == "revoked"
+        assert store.inspect()["licenses"] == 2
+
+        # Old revoked card still cannot be re-redeemed.
+        with pytest.raises(LicenseError) as error:
+            await asyncio.to_thread(client.preview, first_card["code"])
+        assert error.value.code == "license_revoked"
+    finally:
+        await server.close()
