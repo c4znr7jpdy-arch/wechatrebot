@@ -14,7 +14,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from wechatrebot_manager.licensing.contact import CONTACT_ENDPOINT, load_contact
 from wechatrebot_manager.licensing.protocol import (
-    FREE_MODEL_BASE, FREE_MODEL_CHAT, PLANS, LicenseError, issue_lease, parse_json, verify_request,
+    FREE_MODEL_BASE,
+    FREE_MODEL_CHAT,
+    FREE_MODEL_IMAGE_EDIT,
+    FREE_MODEL_IMAGE_GEN,
+    PLANS,
+    LicenseError,
+    issue_lease,
+    parse_json,
+    verify_request,
 )
 from .free_models import FreeModelGateway
 from .store import LicenseStore, lease_payload
@@ -34,7 +42,12 @@ def create_app(
     if not isinstance(key, Ed25519PrivateKey) or not key_id or rate_requests < 1:
         raise ValueError("Signing key, key ID and a positive rate limit are required")
     gateway = FreeModelGateway(store, models_path, clock)
-    model_paths = {FREE_MODEL_BASE + FREE_MODEL_CHAT, "/v1/free-models"}
+    model_paths = {
+        FREE_MODEL_BASE + FREE_MODEL_CHAT,
+        FREE_MODEL_BASE + FREE_MODEL_IMAGE_GEN,
+        FREE_MODEL_BASE + FREE_MODEL_IMAGE_EDIT,
+        "/v1/free-models",
+    }
 
     @web.middleware
     async def boundary(request: web.Request, handler):
@@ -121,6 +134,8 @@ def create_app(
     app.cleanup_ctx.append(gateway.lifecycle)
     app.router.add_post("/v1/{action:preview|redeem|refresh|bind|rebind|binding-status|trial-status|trial-claim|free-models}", dispatch)
     app.router.add_post(FREE_MODEL_BASE + FREE_MODEL_CHAT, gateway.chat)
+    app.router.add_post(FREE_MODEL_BASE + FREE_MODEL_IMAGE_GEN, gateway.image_generate)
+    app.router.add_post(FREE_MODEL_BASE + FREE_MODEL_IMAGE_EDIT, gateway.image_edit)
     app.router.add_get(CONTACT_ENDPOINT, contact)
     app.router.add_get("/health", health)
     return app

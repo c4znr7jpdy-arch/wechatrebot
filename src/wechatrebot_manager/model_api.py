@@ -79,19 +79,83 @@ class ModelApiMixin:
     def get_free_models(self) -> dict:
         return self._license_operation(self._license_client().free_models)
 
-    def add_free_model(self, model: str) -> dict:
+    def _bind_missing_image_model(self, saved: dict[str, object]) -> bool:
+        """Bind newly added free image model into jiang_image only if no image API key is configured yet."""
+        data_root = self._install_root / "app" / "astrbot" / "data"
+        module = "jiang_image"
+        if not (data_root / "plugins" / module).is_dir():
+            return False
+        path = data_root / "config" / f"{module}_config.json"
+        client = EngineApiClient(self._install_root)
+        online = client.is_available()
         try:
+            if online:
+                snapshot = client.get_config(module)
+                config = dict(snapshot["config"]) if isinstance(snapshot.get("config"), dict) else {}
+            else:
+                config = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+                if not isinstance(config, dict):
+                    return False
+            if str(config.get("primary_api_key") or "").strip():
+                return False
+            config["primary_model"] = str(saved.get("model") or "")
+            config["primary_base_url"] = str(saved.get("api_base") or "").rstrip("/")
+            config["primary_api_key"] = FREE_MODEL_MARKER
+            if online:
+                client.save_config(module, config, snapshot.get("revision"))
+            else:
+                write_json_atomic(path, config)
+            return True
+        except (OSError, ValueError, PluginCenterError):
+            return False
+
+    def add_free_model(self, model: str, service_kind: str = "chat") -> dict:
+        try:
+            kind = str(service_kind or "chat").strip().casefold()
+            if kind not in {"chat", "image"}:
+                raise LicenseError("invalid_data", "不支持的免费模型类型。")
             catalog = self._license_client().free_models()
-            if not isinstance(model, str) or model not in catalog["items"]:
-                raise LicenseError("model_unavailable", "此免费模型已下线，请重新选择。")
+            if kind == "image":
+                if not isinstance(model, str) or model not in catalog.get("image_items", []):
+                    raise LicenseError("model_unavailable", "此免费生图模型已下线，请重新选择。")
+                quota = catalog.get("image_quota")
+                if isinstance(quota, dict) and quota.get("eligible") is False:
+                    raise LicenseError(
+                        "paid_plan_required",
+                        "免费生图仅对月付/年付正式订阅开放，请升级正式套餐或添加自备生图模型。",
+                    )
+            else:
+                if not isinstance(model, str) or model not in catalog["items"]:
+                    raise LicenseError("model_unavailable", "此免费模型已下线，请重新选择。")
             with CONFIG_FILE_LOCK:
-                if any(item.api_key == FREE_MODEL_MARKER and item.model == model
-                       for item in load_provider_services(self._install_root)):
-                    raise LicenseError("model_exists", "该免费模型已添加，可在模型列表中切换使用。")
-                return self._save_provider({
-                    "api_base": catalog["api_base"], "api_key": FREE_MODEL_MARKER,
-                    "model": model, "service_kind": "chat", "modalities": "text",
+                if any(
+                    item.api_key == FREE_MODEL_MARKER
+                    and item.model == model
+                    and getattr(item, "service_kind", "chat") == kind
+                    for item in load_provider_services(self._install_root)
+                ):
+                    raise LicenseError(
+                        "model_exists",
+                        "该免费生图模型已添加，可在图片生成功能中选用。"
+                        if kind == "image"
+                        else "该免费模型已添加，可在模型列表中切换使用。",
+                    )
+                response = self._save_provider({
+                    "api_base": catalog["api_base"],
+                    "api_key": FREE_MODEL_MARKER,
+                    "model": model,
+                    "service_kind": kind,
+                    "modalities": "image" if kind == "image" else "text",
                 })
+                if kind == "image" and response.get("ok") and isinstance(response.get("data"), dict):
+                    bound = self._bind_missing_image_model(response["data"])
+                    response["data"]["image_bound"] = bound
+                    response["message"] = (
+                        "免费生图模型已添加并设为图片生成主模型，对话中直接发“画一张 …”即可使用。"
+                        if bound
+                        else "免费生图模型已添加，可在“功能中心 → 图片生成”中切换选用。"
+                    )
+                return response
         except LicenseError as exc:
             return self._license_failed(exc)
         except (ValueError, OSError) as exc:

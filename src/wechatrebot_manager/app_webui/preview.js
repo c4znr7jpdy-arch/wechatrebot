@@ -706,10 +706,20 @@ window.createPreviewApi = function (helpers) {
       preview_experience: () => ok({text: "小妹：这是本机预览回复。", uses_recent_context: true, uses_long_term_memory: true, uses_emotion: true, uses_expression: false, uses_voice: false, will_send: false, message: "预览只在管理器中显示，不会发送到微信。"}),
       complete_onboarding: () => { previewExperience.onboarding_complete = true; return ok({onboarding_complete: true}, "基础设置已完成。"); },
       get_providers: () => ok(structuredClone(previewProviders)),
-      get_free_models: () => ok({items: ["demo-chat-fast", "demo-chat-pro"]}),
-      add_free_model: function (model) {
-        return this.save_provider({preset: "free", model, service_kind: "chat", modalities: "text",
-          api_base: "https://example.invalid/free-model/v1"});
+      get_free_models: () => ok({
+        items: ["demo-chat-fast", "demo-chat-pro"],
+        image_items: ["gpt-image-2.6"],
+        image_quota: {limit: 30, used: 2, remaining: 28, period: "2026-12", eligible: true, paid_only: true},
+      }),
+      add_free_model: function (model, serviceKind = "chat") {
+        const kind = serviceKind === "image" ? "image" : "chat";
+        return this.save_provider({
+          preset: "free",
+          model,
+          service_kind: kind,
+          modalities: kind === "image" ? "image" : "text",
+          api_base: "https://example.invalid/free-model/v1",
+        });
       },
       save_provider: (values) => {
         const preset = previewPresets.find((item) => item.id === values.preset) || previewPresets.at(-1);

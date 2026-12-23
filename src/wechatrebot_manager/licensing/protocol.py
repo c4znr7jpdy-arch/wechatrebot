@@ -30,9 +30,14 @@ TWITTER_RELAY_BASE = "https://tw.yyslss.online"
 TWITTER_RELAY_ACTION = "twitter-relay"
 FREE_MODEL_BASE = "/free-model/v1"
 FREE_MODEL_CHAT = "/chat/completions"
+FREE_MODEL_IMAGE_GEN = "/images/generations"
+FREE_MODEL_IMAGE_EDIT = "/images/edits"
 FREE_MODEL_ACTION = "free-model-chat"
+FREE_MODEL_IMAGE_ACTION = "free-model-image"
 FREE_MODEL_MARKER = "wechatrebot-managed-chat"  # Non-secret placeholder for the OpenAI SDK.
 FREE_MODEL_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._:/+@-]{0,127}")
+FREE_IMAGE_DEFAULT_MONTHLY_LIMIT = 30
+FREE_IMAGE_MAX_MONTHLY_LIMIT = 10000
 
 
 class LicenseError(ValueError):
@@ -173,6 +178,11 @@ def extend_period(start: int, plan: str, anchor_day: int | None = None) -> int:
     month += 1
     day = min(anchor_day or current.day, calendar.monthrange(year, month)[1])
     return int(current.replace(year=year, month=month, day=day).timestamp())
+
+
+def shanghai_month(value: int) -> str:
+    return datetime.fromtimestamp(value, timezone.utc).astimezone(
+        ZoneInfo("Asia/Shanghai")).strftime("%Y-%m")
 
 
 def display_time(value: int) -> str:

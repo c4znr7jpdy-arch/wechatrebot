@@ -197,7 +197,16 @@ def create_admin_app(store: LicenseStore, data_dir: Path, *, clock=time.time,
             async with models_lock:
                 scope = await asyncio.to_thread(update_models, data_dir, request["admin_form"])
                 await audit("free_models_update", scope=scope)
-            message = "已关闭免费模型。" if scope == "disabled" else "已保存免费模型配置，请在客户端读取列表并测试。"
+            messages = {
+                "disabled": "已关闭免费聊天模型。",
+                "image_disabled": "已关闭免费生图模型。",
+            }
+            message = messages.get(
+                scope,
+                "已保存免费生图模型配置，请在客户端读取列表并测试。"
+                if scope.startswith("image_")
+                else "已保存免费模型配置，请在客户端读取列表并测试。",
+            )
             return await redirect(request, "models", message)
         body = await asyncio.to_thread(model_settings, data_dir, request["admin_session"], _form, _field)
         return await render(request, "免费模型", body)

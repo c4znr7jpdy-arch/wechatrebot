@@ -84,6 +84,12 @@ CREATE TABLE IF NOT EXISTS service_faults (
     day INTEGER NOT NULL, category TEXT NOT NULL, total INTEGER NOT NULL,
     PRIMARY KEY(day,category)
 );
+CREATE TABLE IF NOT EXISTS free_image_usage (
+    license_id TEXT NOT NULL, period TEXT NOT NULL,
+    used INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+    PRIMARY KEY(license_id, period),
+    FOREIGN KEY(license_id) REFERENCES licenses(id)
+);
 CREATE INDEX IF NOT EXISTS rate_limits_expiry ON rate_limits(updated_at);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY, happened_at INTEGER NOT NULL,
@@ -534,6 +540,7 @@ class LicenseStore(RecordsMixin, RebindingMixin):
 
     @classmethod
     def _card_context(cls, db, code: dict, device: str, supplied_id: str, now: int):
+        mode = code["mode"]
         if supplied_id:
             target = cls._owned(db, supplied_id, device)
             cls._active(target)
@@ -542,9 +549,14 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             if len(candidates) > 1:
                 raise LicenseError("license_ambiguous", "本机有多份授权，请先恢复要充值的授权，或联系管理员核实。")
             target = candidates[0] if candidates else None
-            if target is None and db.execute("SELECT 1 FROM licenses WHERE device=?", (device,)).fetchone():
+            # Revoked authorizations cannot receive rebind-credit top-ups, while
+            # a new paid duration card opens an independent license from now.
+            if (
+                target is None
+                and mode != "duration"
+                and db.execute("SELECT 1 FROM licenses WHERE device=?", (device,)).fetchone()
+            ):
                 raise LicenseError("license_revoked", "本机原授权已停用，请联系管理员核实。")
-        mode = code["mode"]
         if mode == "rebind_credit" and (target is None or target["plan"] == "trial"):
             raise LicenseError("paid_license_required", "次数码需要已有付费授权，请先兑换月卡或年卡。")
         if mode == "duration" and target and target["account_hash"]:
@@ -756,6 +768,47 @@ class LicenseStore(RecordsMixin, RebindingMixin):
         with self.connection() as db:
             # Signed expired/revoked records let clients display the true reason.
             return dict(self._owned(db, _text(body["license_id"]), device))
+
+    def free_image_usage(self, license_id: str, period: str) -> int:
+        with self.connection() as db:
+            row = db.execute(
+                "SELECT used FROM free_image_usage WHERE license_id=? AND period=?",
+                (license_id, period),
+            ).fetchone()
+            return int(row["used"]) if row else 0
+
+    def reserve_free_image(self, license_id: str, period: str, limit: int, now: int) -> dict[str, int | str]:
+        with self.connection(write=True) as db:
+            row = db.execute(
+                "SELECT used FROM free_image_usage WHERE license_id=? AND period=?",
+                (license_id, period),
+            ).fetchone()
+            used = int(row["used"]) if row else 0
+            if limit <= 0 or used >= limit:
+                raise LicenseError(
+                    "image_quota_exhausted",
+                    f"本月免费生图额度已用完（{used}/{limit} 张），下月 1 日重置，或可配置自备生图模型。",
+                )
+            new_used = used + 1
+            db.execute(
+                "INSERT INTO free_image_usage(license_id,period,used,updated_at) VALUES(?,?,1,?) "
+                "ON CONFLICT(license_id,period) DO UPDATE SET used=used+1,updated_at=excluded.updated_at",
+                (license_id, period, now),
+            )
+            return {
+                "period": period,
+                "used": new_used,
+                "limit": limit,
+                "remaining": max(0, limit - new_used),
+            }
+
+    def refund_free_image(self, license_id: str, period: str, now: int) -> None:
+        with self.connection(write=True) as db:
+            db.execute(
+                "UPDATE free_image_usage SET used=MAX(0,used-1),updated_at=? "
+                "WHERE license_id=? AND period=? AND used>0",
+                (now, license_id, period),
+            )
 
     def bind(self, device: str, body: dict, now: int) -> dict:
         _validate_body(body, {"license_id", "account"})

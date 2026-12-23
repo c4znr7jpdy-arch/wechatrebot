@@ -18,6 +18,14 @@ if TYPE_CHECKING:
     from .context import DrawingRequestContext
 
 
+def _configure_free_image_client(client: httpx.AsyncClient, api_key: str) -> httpx.AsyncClient:
+    try:
+        from wechatrebot_manager.licensing.runtime_guard import configure_free_model_transport
+    except ImportError:
+        return client
+    return configure_free_model_transport(client, api_key)
+
+
 async def call_images_api(
     context: DrawingRequestContext,
     prompt: str,
@@ -166,8 +174,11 @@ async def call_images_api(
             f"references={len(images_data)}, reference_bytes={sum(len(image[0]) for image in images_data)})..."
         )
         api_timeout = httpx.Timeout(connect=20.0, read=timeout, write=20.0, pool=20.0)
-        async with httpx.AsyncClient(
-            timeout=api_timeout, proxy=context.get_request_proxy(provider)
+        async with _configure_free_image_client(
+            httpx.AsyncClient(
+                timeout=api_timeout, proxy=context.get_request_proxy(provider)
+            ),
+            api_key,
         ) as client:
             resp = await client.post(
                 target_url, headers=headers, data=multipart_data, files=files
@@ -177,8 +188,11 @@ async def call_images_api(
             f"[Comic] 发起 Images API 请求 -> {context.sanitize_url(target_url)} (model={model}, size={resolved_size}, aspect_ratio={ar})..."
         )
         api_timeout = httpx.Timeout(connect=20.0, read=timeout, write=20.0, pool=20.0)
-        async with httpx.AsyncClient(
-            timeout=api_timeout, proxy=context.get_request_proxy(provider)
+        async with _configure_free_image_client(
+            httpx.AsyncClient(
+                timeout=api_timeout, proxy=context.get_request_proxy(provider)
+            ),
+            api_key,
         ) as client:
             resp = await client.post(target_url, headers=headers, json=payload)
 

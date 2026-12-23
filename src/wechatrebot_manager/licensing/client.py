@@ -20,6 +20,7 @@ from .config import LicenseChannel, load_channel
 from .device import DeviceIdentity, Protection, WindowsProtection, boot_session_id, load_device, stable_machine_id
 from .protocol import (
     ACCOUNT_PATTERN, CODE_MODES, FREE_MODEL_ACTION, FREE_MODEL_BASE, FREE_MODEL_CHAT, FREE_MODEL_ID,
+    FREE_MODEL_IMAGE_ACTION, FREE_MODEL_IMAGE_EDIT, FREE_MODEL_IMAGE_GEN,
     PAID_PLANS, PLANS, TWITTER_RELAY_ACTION, LicenseError, canonical, display_time, encode, integer,
     parse_json, sign_request, verify_lease,
 )
@@ -57,6 +58,8 @@ _ERROR_MESSAGES = {
     "service_unavailable": "授权服务暂时无法连接，有效离线凭证仍可使用。",
     "models_unavailable": "免费模型暂时不可用，请稍后重试或添加自备模型。",
     "models_disabled": "管理员尚未开放免费模型，可先添加自备模型。",
+    "paid_plan_required": "免费生图仅对月付/年付正式订阅开放，请升级正式套餐或添加自备生图模型。",
+    "image_quota_exhausted": "本月免费生图额度已用完，下月 1 日重置，或可配置自备生图模型。",
 }
 
 
@@ -457,7 +460,44 @@ class LicenseClient:
         if (not isinstance(items, list) or len(items) > 1000
                 or any(not isinstance(item, str) or not FREE_MODEL_ID.fullmatch(item) for item in items)):
             raise LicenseError("invalid_response", "免费模型列表无效，请稍后重试。")
-        return {"items": list(dict.fromkeys(items)), "api_base": channel.service_url + FREE_MODEL_BASE}
+        raw_image_items = data.get("image_items")
+        image_items: list[str] = []
+        if raw_image_items is not None:
+            if (not isinstance(raw_image_items, list) or len(raw_image_items) > 1000
+                    or any(not isinstance(item, str) or not FREE_MODEL_ID.fullmatch(item) for item in raw_image_items)):
+                raise LicenseError("invalid_response", "免费生图模型列表无效，请稍后重试。")
+            image_items = list(dict.fromkeys(raw_image_items))
+        raw_quota = data.get("image_quota")
+        image_quota = None
+        if raw_quota is not None:
+            try:
+                if (not isinstance(raw_quota, dict)
+                        or not isinstance(raw_quota.get("period"), str)
+                        or not re.fullmatch(r"\d{4}-\d{2}", raw_quota["period"])
+                        or type(raw_quota.get("eligible")) is not bool
+                        or type(raw_quota.get("paid_only")) is not bool):
+                    raise ValueError()
+                limit = integer(raw_quota["limit"])
+                used = integer(raw_quota["used"])
+                remaining = integer(raw_quota["remaining"])
+                image_quota = {
+                    "limit": limit,
+                    "used": used,
+                    "remaining": remaining,
+                    "period": raw_quota["period"],
+                    "eligible": raw_quota["eligible"],
+                    "paid_only": raw_quota["paid_only"],
+                }
+            except (KeyError, TypeError, ValueError, LicenseError) as exc:
+                raise LicenseError("invalid_response", "免费生图额度信息无效，请稍后重试。") from exc
+        result: dict = {
+            "items": list(dict.fromkeys(items)),
+            "image_items": image_items,
+            "api_base": channel.service_url + FREE_MODEL_BASE,
+        }
+        if image_quota is not None:
+            result["image_quota"] = image_quota
+        return result
 
     def free_chat_authorization(self, url: str, raw: bytes, run_id: str) -> str:
         channel, device, state, payload = self._load()
@@ -469,6 +509,29 @@ class LicenseClient:
             raise LicenseError("automation_paused", "当前运行授权不可用，请重新验证后启动机器人。")
         signed = self._sign(device, state, FREE_MODEL_ACTION, {
             "license_id": payload["license_id"], "revision": payload["revision"],
+            "sha256": hashlib.sha256(raw).hexdigest(),
+        })
+        return "Bearer " + encode(canonical(signed))
+
+    def free_image_authorization(self, url: str, raw: bytes, run_id: str) -> str:
+        channel, device, state, payload = self._load()
+        self._channel_required(channel)
+        now, clock_error = self._now(state)
+        base = channel.service_url + FREE_MODEL_BASE
+        if url == base + FREE_MODEL_IMAGE_GEN:
+            path = FREE_MODEL_IMAGE_GEN
+        elif url == base + FREE_MODEL_IMAGE_EDIT:
+            path = FREE_MODEL_IMAGE_EDIT
+        else:
+            raise LicenseError("automation_paused", "当前运行授权不可用，请重新验证后启动机器人。")
+        if (not device or not payload
+                or self._reason(state, payload, now, clock_error) or not self._grant_matches(state["run_grant"], payload, now)
+                or not run_id or state["run_grant"]["run_id"] != run_id):
+            raise LicenseError("automation_paused", "当前运行授权不可用，请重新验证后启动机器人。")
+        signed = self._sign(device, state, FREE_MODEL_IMAGE_ACTION, {
+            "license_id": payload["license_id"],
+            "revision": payload["revision"],
+            "path": path,
             "sha256": hashlib.sha256(raw).hexdigest(),
         })
         return "Bearer " + encode(canonical(signed))
@@ -544,7 +607,26 @@ class LicenseClient:
             reactivating = bool(payload and payload["status"] == "revoked")
             if payload and not reactivating:
                 body["license_id"] = payload["license_id"]
-            data, _, _ = self._request(channel, device, state, "preview", body)
+            try:
+                data, _, _ = self._request(channel, device, state, "preview", body)
+            except LicenseError as exc:
+                if exc.code != "license_revoked" or reactivating or not payload:
+                    raise
+                # Admin may have revoked the cached license before this client refreshed.
+                # Fetch the signed revocation lease once so reactivation can proceed seamlessly.
+                try:
+                    refresh_data, refresh_nonce, refresh_elapsed = self._request(
+                        channel, device, state, "refresh", {"license_id": payload["license_id"]},
+                    )
+                    self._accept(channel, device, state, payload, refresh_data, refresh_nonce, refresh_elapsed)
+                    channel, device, state, payload = self._load()
+                except LicenseError:
+                    raise exc from None
+                if not payload or payload["status"] != "revoked":
+                    raise
+                reactivating = True
+                body.pop("license_id", None)
+                data, _, _ = self._request(channel, device, state, "preview", body)
             try:
                 if (not isinstance(data["preview_id"], str) or not 1 <= len(data["preview_id"]) <= 256
                         or data["plan"] not in PLANS or type(data["already_redeemed"]) is not bool

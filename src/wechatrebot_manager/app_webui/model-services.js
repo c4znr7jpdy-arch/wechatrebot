@@ -234,26 +234,66 @@ window.createModelServices = function (helpers) {
     button.textContent = "读取免费模型…";
     const generation = providerEditorGeneration;
     try {
-      const {items} = await api("get_free_models");
+      const catalog = await api("get_free_models");
+      const items = Array.isArray(catalog?.items) ? catalog.items : [];
+      const imageItems = Array.isArray(catalog?.image_items) ? catalog.image_items : [];
+      const imageQuota = catalog?.image_quota && typeof catalog.image_quota === "object" ? catalog.image_quota : null;
+      const imageEligible = imageQuota ? imageQuota.eligible !== false : true;
       if (generation !== providerEditorGeneration || button.closest("[hidden]")) return;
-      const installed = new Set(visibleProviderServices().filter(item => item.is_free).map(item => item.model));
-      const options = items.filter(name => !installed.has(name)).map(name => ({value: name, label: name}));
+      const installed = new Set(
+        visibleProviderServices()
+          .filter((item) => item.is_free)
+          .map((item) => `${item.service_kind || "chat"}:${item.model}`),
+      );
+      const chatOptions = items
+        .filter((name) => !installed.has(`chat:${name}`))
+        .map((name) => ({value: `chat:${name}`, label: imageItems.length ? `${name}（免费对话）` : name}));
+      const quotaSuffix = imageQuota && Number.isInteger(imageQuota.limit)
+        ? ` · 本月剩 ${imageQuota.remaining}/${imageQuota.limit} 张`
+        : "";
+      const imageOptions = imageEligible
+        ? imageItems
+            .filter((name) => !installed.has(`image:${name}`))
+            .map((name) => ({value: `image:${name}`, label: `${name}（免费生图${quotaSuffix}）`}))
+        : [];
+      const options = [...chatOptions, ...imageOptions];
       if (!options.length) {
-        toast(items.length ? "可用的免费模型均已添加，可在列表中切换使用。" : "暂无免费模型，请稍后重试或添加自备模型。");
+        if (!items.length && imageItems.length && !imageEligible) {
+          toast("免费生图仅对月付/年付正式订阅开放，请升级正式套餐或添加自备模型。");
+        } else {
+          toast((items.length || (imageEligible && imageItems.length))
+            ? "可用的免费模型均已添加，可在列表或图片生成设置中切换使用。"
+            : "暂无免费模型，请稍后重试或添加自备模型。");
+        }
         return;
       }
       button.textContent = "添加免费模型";
+      let message = "无需填写密钥，请求经运营方的 Sub2API 转发。已有回复模型保持不变，首个聊天模型将用于回复。";
+      if (imageItems.length) {
+        if (imageEligible && imageQuota) {
+          message += ` 免费生图每人每月 ${imageQuota.limit} 张（本月剩余 ${imageQuota.remaining} 张，下月 1 日重置，失败不扣额度）。`;
+        } else if (!imageEligible && imageQuota) {
+          message += ` 免费生图（每月 ${imageQuota.limit} 张）仅对月付/年付正式订阅开放。`;
+        }
+      }
       await confirmAction({
         title: "添加免费模型", intent: "primary", confirmText: "确认添加",
-        message: "试用和付费期间均可免费使用，无需填写密钥。使用时，消息、上下文和相关工具结果会经运营方的 Sub2API 转交模型服务商。已有回复模型保持不变，首个聊天模型将用于回复。",
-        field: {type: "select", label: "免费聊天模型", options},
-        onConfirm: async (model) => {
+        message,
+        field: {type: "select", label: imageOptions.length ? "免费模型" : "免费聊天模型", options},
+        onConfirm: async (selected) => {
           if (providerMutationBusy || providerSaveBusy) throw new Error("模型正在保存，请稍后重试。");
+          const sep = String(selected || "").indexOf(":");
+          const kind = sep > 0 ? selected.slice(0, sep) : "chat";
+          const model = sep > 0 ? selected.slice(sep + 1) : selected;
           beginProviderMutation();
           try {
-            const saved = await api("add_free_model", model);
+            const saved = kind === "image"
+              ? await api("add_free_model", model, "image")
+              : await api("add_free_model", model);
             upsertSavedProvider({...saved, is_free: true});
-            await refreshProviderServices("免费模型已添加", {confirmed: (item) => item.id === saved.id});
+            await refreshProviderServices(kind === "image" ? "免费生图模型已添加" : "免费模型已添加", {
+              confirmed: (item) => item.id === saved.id,
+            });
           } finally { finishProviderMutation(); }
         },
       });
@@ -593,7 +633,7 @@ window.createModelServices = function (helpers) {
     if (summary.getAttribute("aria-label") !== label) summary.setAttribute("aria-label", label);
     const tag = $(".provider-kind-tag", card);
     if (tag.dataset.providerKind !== kind) tag.dataset.providerKind = kind;
-    setText(tag, item.is_free ? "免费对话" : providerCapabilityLabel(kind));
+    setText(tag, item.is_free ? (kind === "image" ? "免费生图" : "免费对话") : providerCapabilityLabel(kind));
     const status = $(".provider-card-status", card);
     const statusClass = "provider-card-status " + (active ? "active" : item.configured ? "ready" : "incomplete");
     if (status.className !== statusClass) status.className = statusClass;

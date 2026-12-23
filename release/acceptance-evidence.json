@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "release_version": "1.0.52",
+  "release_version": "1.0.53",
   "status": "pending",
   "requirements": [
     {"id": "hook-redistribution", "status": "pending", "reviewer": "", "approved_at": "", "evidence": []},

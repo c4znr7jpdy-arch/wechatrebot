@@ -21,7 +21,14 @@ from typing import Callable
 from ..port_config import load_runtime_ports
 from .client import CLOCK_ROLLBACK_TOLERANCE, LicenseClient
 from .config import load_channel
-from .protocol import ACCOUNT_PATTERN, FREE_MODEL_MARKER, LicenseError, parse_json
+from .protocol import (
+    ACCOUNT_PATTERN,
+    FREE_MODEL_IMAGE_EDIT,
+    FREE_MODEL_IMAGE_GEN,
+    FREE_MODEL_MARKER,
+    LicenseError,
+    parse_json,
+)
 
 _LOG = logging.getLogger(__name__)
 _READ_HOOK_PATHS = frozenset({
@@ -413,20 +420,24 @@ def twitter_relay_authorization(method: str, path: str, raw: bytes = b"") -> str
 
 
 def configure_free_model_transport(client, key: str):
-    """Only the managed provider signs its final serialized OpenAI request."""
+    """Only the managed provider signs its final serialized OpenAI chat or image request."""
     if key != FREE_MODEL_MARKER:
         return client
 
-    def authorization(url: str, raw: bytes) -> str:
+    def authorization(url: str, path: str, raw: bytes) -> str:
         guard = runtime_guard()
         state = guard.require_core()
+        if path.endswith(FREE_MODEL_IMAGE_GEN) or path.endswith(FREE_MODEL_IMAGE_EDIT):
+            return guard.client.free_image_authorization(url, raw, state.get("run_id", ""))
         return guard.client.free_chat_authorization(url, raw, state.get("run_id", ""))
 
     async def authorize(request):
         if request.method != "POST":
-            raise LicenseError("invalid_request", "免费模型仅支持聊天请求。")
+            raise LicenseError("invalid_request", "免费模型仅支持聊天或生图请求。")
         raw = await request.aread()
-        request.headers["Authorization"] = await asyncio.to_thread(authorization, str(request.url), raw)
+        request.headers["Authorization"] = await asyncio.to_thread(
+            authorization, str(request.url), request.url.path, raw,
+        )
 
     client.follow_redirects = False
     client.event_hooks["request"].append(authorize)

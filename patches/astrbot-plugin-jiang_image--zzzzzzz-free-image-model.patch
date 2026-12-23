@@ -1,0 +1,46 @@
+diff --git a/model_manager.py b/model_manager.py
+index 7ff76cd..b2678d7 100644
+--- a/model_manager.py
++++ b/model_manager.py
+@@ -462,6 +462,24 @@ class ImageModelManager:
+         timeout = int(profile.get("timeout_seconds", 300))
+         if timeout_cap is not None:
+             timeout = min(timeout, timeout_cap)
++        api_key = self._resolve_api_key(profile)
++        try:
++            from wechatrebot_manager.licensing.protocol import FREE_MODEL_MARKER
++            from wechatrebot_manager.licensing.runtime_guard import configure_free_model_transport
++        except ImportError:
++            FREE_MODEL_MARKER = ""
++            configure_free_model_transport = None
++        if (
++            FREE_MODEL_MARKER
++            and api_key == FREE_MODEL_MARKER
++            and configure_free_model_transport is not None
++        ):
++            client = httpx.AsyncClient(
++                timeout=httpx.Timeout(float(timeout), connect=min(float(timeout), 15.0)),
++                follow_redirects=False,
++                trust_env=False,
++            )
++            return configure_free_model_transport(client, api_key)
+         local_port = str(getattr(self, "local_proxy_port", "") or "").strip()
+         proxy = (
+             f"http://127.0.0.1:{local_port}"
+@@ -806,6 +824,16 @@ class ImageModelManager:
+     @staticmethod
+     def _response_json(response: httpx.Response, action: str) -> dict[str, Any]:
+         if response.status_code < 200 or response.status_code >= 300:
++            detail = ""
++            try:
++                body = response.json()
++                err = body.get("error") if isinstance(body, dict) else None
++                if isinstance(err, dict) and isinstance(err.get("message"), str) and err["message"].strip():
++                    detail = err["message"].strip()
++            except ValueError:
++                detail = ""
++            if detail:
++                raise RuntimeError(f"{action}失败: {detail}")
+             raise RuntimeError(
+                 f"{action}失败: HTTP {response.status_code} "
+                 f"{ImageModelManager._safe_response_text(response)}"
