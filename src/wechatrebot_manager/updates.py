@@ -304,7 +304,7 @@ def _read_limited(response, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def fresh_stable_manifest_url(url: str) -> str:
+def fresh_stable_manifest_url(url: str, *, mirror_base_urls: tuple[str, ...] = ()) -> str:
     """Avoid cached redirects or edge caches after replacing the fixed stable manifest asset."""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or parsed.fragment:
@@ -316,8 +316,11 @@ def fresh_stable_manifest_url(url: str) -> str:
             parsed.path,
         ))
     )
-    is_mirror_stable = bool(re.search(r"/stable/stable\.json$", parsed.path))
-    if not (is_github_stable or is_mirror_stable):
+    is_configured_mirror_stable = any(
+        url == f"{base.rstrip('/')}/stable/stable.json"
+        for base in mirror_base_urls
+    )
+    if not (is_github_stable or is_configured_mirror_stable):
         return url
     query = f"{parsed.query}&" if parsed.query else ""
     return urllib.parse.urlunsplit(parsed._replace(query=query + "_wrb_check=" + uuid.uuid4().hex))
@@ -341,7 +344,7 @@ def check_for_update(
         last_exc: Exception | None = None
         for attempt in range(attempts):
             request = urllib.request.Request(
-                fresh_stable_manifest_url(candidate_url),
+                fresh_stable_manifest_url(candidate_url, mirror_base_urls=channel.mirror_base_urls),
                 headers={
                     "Accept": "application/json",
                     "User-Agent": f"WeChatReBot/{current_version}",
