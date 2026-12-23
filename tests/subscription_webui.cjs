@@ -39,7 +39,7 @@ function harness(overrides = {}) {
     can_run: false, can_connect: false, account: '', current_account: '', license_id: '', device_id: '',
     plan: '', valid_until: 0, remaining_seconds: 0,
     plans: [{id: 'trial', name: '免费试用', seconds: 86400, price_fen: 0},
-      {id: 'month', name: '月付', price_fen: 6900}, {id: 'year', name: '年付', price_fen: 69900}], ...overrides};
+      {id: 'month', name: '月付', price_fen: 6900}, {id: 'year', name: '年付', price_fen: 58800}], ...overrides};
   const bindingStatus = {revision: 17, rebind_limit: 5, rebind_used: 2, rebind_remaining: 3, can_rebind: true};
   const contact = {state: 'ready', group_name: bundledContact.group_name,
     expires_at: Math.floor(clock.now / 1000) + 3600, remaining_seconds: 3600,
@@ -163,7 +163,7 @@ async function activationAndRecovery() {
   assert.equal(h.element('#licenseGroupName').textContent, 'WXRebot');
   assert.equal(h.element('#licensePrepareDevice').hidden, false);
   assert.match(h.element('#licensePlans').innerHTML, />69<\/strong>/);
-  assert.match(h.element('#licensePlans').innerHTML, />699<\/strong>/);
+  assert.match(h.element('#licensePlans').innerHTML, />588<\/strong>/);
   assert.equal(h.calls.every(([method]) => ['get_license_status', 'get_license_contact'].includes(method)), true);
 
   h.handlers.preview_activation_code = async () => ({preview_id: 'migration', plan: 'year', mode: 'migration',

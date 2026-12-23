@@ -637,3 +637,65 @@ async def test_public_and_admin_listeners_share_store_but_not_routes(tmp_path, u
             async with session.get(f"http://127.0.0.1:{unused_tcp_port}/login") as response:
                 assert response.status == 503 and "未初始化" in await response.text()
 
+
+@pytest.mark.asyncio
+async def test_batch_issuance_export_replay_protection_and_588_year_overview(admin, env):
+    await login(admin)
+    automatic = await issuance_fields(admin)
+    batch_ref = automatic["reference"]
+    response = await post(
+        admin, "/codes", action="issue", mode="duration", plan="year",
+        quantity="4", valid_days="365", note="<script>链动小铺批次</script>", **automatic,
+    )
+    assert response.status == 303 and response.headers["Location"] == PREFIX + "codes/batch/" + batch_ref
+
+    # Unauthenticated callers cannot view or export batch codes.
+    assert (await admin.client.get("/codes/batch/" + batch_ref, allow_redirects=False)).status == 303
+    assert (await admin.client.get(f"/codes/batch/{batch_ref}/export", allow_redirects=False)).status == 303
+    assert (await admin.client.get("/codes/batch/not-a-valid-ref", cookies=admin.cookies)).status == 409
+
+    detail = await (await admin.client.get("/codes/batch/" + batch_ref, cookies=admin.cookies)).text()
+    codes = re.findall(r"WRB-(?:[A-Z2-7]{8}-){3}[A-Z2-7]{8}", detail)
+    assert len(codes) == 4 and len(set(codes)) == 4
+    assert "批量激活码 · 年卡（共 4 个）" in detail and "未兑换 4 / 4 个" in detail
+    assert "<script>链动小铺批次</script>" not in detail and "&lt;script&gt;链动小铺批次&lt;/script&gt;" in detail
+
+    export = await admin.client.get(f"/codes/batch/{batch_ref}/export", cookies=admin.cookies)
+    assert export.status == 200
+    assert export.content_type == "text/plain" and export.charset == "utf-8"
+    assert export.headers["Cache-Control"] == "no-store"
+    assert f'filename="wechatrebot-codes-{batch_ref}.txt"' in export.headers["Content-Disposition"]
+    exported_lines = (await export.text()).splitlines()
+    assert exported_lines == codes
+
+    # Each individual code detail links back to its batch page, while list view keeps codes hidden.
+    first_id = admin.store.admin_code_batch(batch_ref, now=NOW)[0]["id"]
+    single = await (await admin.client.get("/codes/" + first_id, cookies=admin.cookies)).text()
+    assert f"{PREFIX}codes/batch/{batch_ref}" in single and "查看所属批次" in single
+    listing = await (await admin.client.get("/codes?tab=history", cookies=admin.cookies)).text()
+    assert all(code not in listing for code in codes)
+
+    # Replaying the signed form cannot issue duplicate batch codes.
+    await post(admin, "/codes", action="issue", mode="duration", plan="year", quantity="4", valid_days="365", **automatic)
+    assert "已经发过码" in await (await admin.client.get("/codes", cookies=admin.cookies)).text()
+    assert admin.store.inspect()["codes"] == 4
+
+    # Invalid quantities and legacy modes reject cleanly without creating codes.
+    await post(admin, "/codes", action="issue", mode="duration", plan="month", quantity="101")
+    await post(admin, "/codes", action="issue", mode="new", plan="month", owner_ref="legacy", quantity="3")
+    assert admin.store.inspect()["codes"] == 4
+
+    # Audit log and session flash never leak plaintext codes.
+    with admin.store.connection() as db:
+        audit_rows = [dict(r) for r in db.execute("SELECT * FROM audit")]
+    assert all(code not in json.dumps(audit_rows) for code in codes)
+    with AuthStore(admin.root).connection() as db:
+        flashes = " ".join(row[0] for row in db.execute("SELECT flash FROM sessions"))
+    assert all(code not in flashes for code in codes)
+
+    # Redeeming one yearly card from the batch updates overview gross_fen to ¥588.00.
+    env.store, env.now = admin.store, NOW
+    redeem(env, {"code": codes[0]})
+    overview = await (await admin.client.get("/", cookies=admin.cookies)).text()
+    assert "¥588.00" in overview
+

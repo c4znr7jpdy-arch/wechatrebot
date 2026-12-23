@@ -266,7 +266,7 @@ def test_legacy_and_unconfigured_status_do_not_create_device_or_network(tmp_path
     assert not result["authorized"] and result["can_run"] and result["can_connect"]
     assert not client.directory.exists()
     assert [(p["id"], p["price_fen"], p["seconds"]) for p in result["plans"]] == [
-        ("trial", 0, 86400), ("month", 6900, 0), ("year", 69900, 0),
+        ("trial", 0, 86400), ("month", 6900, 0), ("year", 58800, 0),
     ]
     config = tmp_path / "config/licensing.json"
     config.parent.mkdir()
