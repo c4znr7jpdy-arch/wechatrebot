@@ -331,3 +331,45 @@ def test_customer_search_and_notes_are_encrypted_and_keep_codes_out_of_lists(env
     assert_private_fields_absent()
     env.store.admin_update_note(now=env.now, license_id=record["id"], note="")
     assert env.store.admin_license_detail(record["id"], now=env.now)["note"] == ""
+
+
+@pytest.mark.parametrize("quantity", [0, -1, 101, True, "5", 1.5])
+def test_invalid_batch_quantity_never_issues_codes(env, quantity):
+    assert_error("invalid_data", lambda: env.store.issue_codes_batch(
+        reference="WRB-20261223093000-0123456789ABCDEF", quantity=quantity, now=env.now, plan="year"))
+    assert env.store.inspect()["codes"] == 0
+
+
+@pytest.mark.parametrize("mode", ["new", "renewal", "recovery", "migration"])
+def test_non_card_modes_reject_batch_issuance(env, mode):
+    assert_error("invalid_data", lambda: env.store.issue_codes_batch(
+        reference="WRB-20261223093000-0123456789ABCDEF", quantity=2, now=env.now, mode=mode, plan="year"))
+    assert env.store.inspect()["codes"] == 0
+
+
+def test_batch_issuance_is_atomic_deduped_and_year_metrics_use_588(env, monkeypatch):
+    batch_ref = "WRB-20261223093000-ABCDEF0123456789"
+    issued = env.store.issue_codes_batch(
+        reference=batch_ref, quantity=3, now=env.now, mode="duration", plan="year",
+        redeem_by=env.now + 365 * 86400, note="链动小铺年卡批次1",
+    )
+    assert len(issued) == 3 and len({item["code"] for item in issued}) == 3
+    assert [item["reference"] for item in issued] == [f"{batch_ref}-001", f"{batch_ref}-002", f"{batch_ref}-003"]
+    assert_error("reference_used", lambda: env.store.issue_codes_batch(
+        reference=batch_ref, quantity=3, now=env.now, mode="duration", plan="year"))
+    assert env.store.inspect()["codes"] == 3
+
+    redeem(env, issued[0])
+    assert env.store.admin_metrics(now=env.now)["gross_fen"] == 58800
+    batch = env.store.admin_code_batch(batch_ref, now=env.now)
+    assert [row["code"] for row in batch] == [item["code"] for item in issued]
+    assert [row["status"] for row in batch] == ["redeemed", "unredeemed", "unredeemed"]
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated batch failure")
+
+    monkeypatch.setattr(env.store, "_audit", fail)
+    with pytest.raises(OSError):
+        env.store.issue_codes_batch(
+            reference="WRB-20261223093001-ABCDEF0123456789", quantity=5, now=env.now, mode="duration", plan="month")
+    assert env.store.inspect()["codes"] == 3

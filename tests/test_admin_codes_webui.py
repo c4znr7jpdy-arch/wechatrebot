@@ -1,5 +1,6 @@
 """Exercise card issuance and tab/search navigation in the rendered admin app."""
 import secrets
+from urllib.parse import urljoin
 
 from playwright.sync_api import expect
 
@@ -99,6 +100,40 @@ def test_card_types_copy_search_and_mobile_layout(browser, upload_server):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_label("微信换绑次数码", exact=True).check()
         expect(page.get_by_label("增加微信换绑次数", exact=True)).to_be_visible()
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+def test_batch_issuance_copy_export_and_mobile_layout(browser, upload_server):
+    page = browser.new_page(ignore_https_errors=True, viewport={"width": 1366, "height": 900})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        login(page, upload_server)
+        page.get_by_role("link", name="激活码", exact=True).click()
+        page.locator('select[name="plan"]').select_option("year")
+        page.get_by_role("button", name="10 个", exact=True).click()
+        expect(page.get_by_role("button", name="批量生成 10 个激活码", exact=True)).to_be_visible()
+        page.get_by_text("高级设置", exact=True).click()
+        page.get_by_role("button", name="365 天", exact=True).click()
+        expect(page.locator('input[name="valid_days"]')).to_have_value("365")
+        page.get_by_label("客户备注（选填）", exact=True).fill("链动小铺-年卡批次1")
+        page.get_by_role("button", name="批量生成 10 个激活码", exact=True).click()
+        expect(page.get_by_role("heading", name="批量激活码 · 年卡（共 10 个）", exact=True)).to_be_visible()
+        textarea = page.locator("#batch-codes")
+        lines = textarea.input_value().splitlines()
+        assert len(lines) == 10 and len(set(lines)) == 10
+        page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async () => {throw Error('denied');}}})")
+        page.get_by_role("button", name="复制全部激活码", exact=True).click()
+        expect(page.locator("#copy-status")).to_have_text("已选中全部激活码，请按 Ctrl+C 复制")
+        export_href = page.locator("#download-batch-txt").get_attribute("href")
+        assert export_href and export_href.endswith("/export")
+        export_resp = page.context.request.get(urljoin(upload_server.url, export_href))
+        assert export_resp.status == 200 and export_resp.text().splitlines() == lines
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
     finally:
         page.close()
