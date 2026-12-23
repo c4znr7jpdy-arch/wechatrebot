@@ -358,3 +358,15 @@ def test_start_robot_and_connect_auto_verify_after_reboot_before_blocking(setup)
     clock.mono = 10
     connected = api.connect_license_wechat()
     assert connected["ok"] and actions == ["start", "connect_wechat"]
+
+
+def test_open_subscription_shop_uses_fixed_shop_url(monkeypatch):
+    from wechatrebot_manager import app_shell
+
+    opened = []
+    monkeypatch.setattr(app_shell.webbrowser, "open", lambda url: (opened.append(url), True)[1])
+    api = app_shell.ApplicationApi.__new__(app_shell.ApplicationApi)
+    assert "open_subscription_shop" in app_shell.PUBLIC_API_METHODS
+    result = api.open_subscription_shop()
+    assert result == {"ok": True, "data": {"opened": True, "url": "https://wzyp.cn/shop/3TTR9XK4"}, "message": ""}
+    assert opened == ["https://wzyp.cn/shop/3TTR9XK4"]

@@ -63,6 +63,7 @@ function harness(overrides = {}) {
       if (method === 'get_license_status' || method === 'sync_license_status') return structuredClone(snapshot);
       if (method === 'check_environment' || method === 'get_status') return {state: 'STOPPED', environment: {ready: true}};
       if (method === 'get_license_contact') return structuredClone(contact);
+      if (method === 'open_subscription_shop') return {opened: true, url: 'https://wzyp.cn/shop/3TTR9XK4'};
       if (method === 'get_license_binding_status') {
         const plan = snapshot.plan?.id || snapshot.plan;
         return structuredClone({...bindingStatus, license_id: snapshot.license_id,
@@ -164,6 +165,8 @@ async function activationAndRecovery() {
   assert.equal(h.element('#licensePrepareDevice').hidden, false);
   assert.match(h.element('#licensePlans').innerHTML, />69<\/strong>/);
   assert.match(h.element('#licensePlans').innerHTML, />588<\/strong>/);
+  assert.equal((h.element('#licensePlans').innerHTML.match(/data-license-plan data-shop-url="https:\/\/wzyp\.cn\/shop\/3TTR9XK4" type="button">立即购买<\/button>/g) || []).length, 2);
+  assert.match(h.element('#licensePlans').innerHTML, /id="licenseActivateTrial"[^>]*>激活免费试用<\/button>/);
   assert.equal(h.calls.every(([method]) => ['get_license_status', 'get_license_contact'].includes(method)), true);
 
   h.handlers.preview_activation_code = async () => ({preview_id: 'migration', plan: 'year', mode: 'migration',
@@ -987,9 +990,8 @@ async function wechatContactHasItsOwnRefreshCycle() {
 
   h.handlers.preview_activation_code = async () => ({preview_id: 'qr-preview', plan: 'month', valid_until: 1800000000});
   await h.preview('WRB-KEEP-INPUT');
-  h.element('#licensePlans').listeners.click({target: {closest: selector => selector === '[data-license-plan]' ? {} : null}});
-  assert.equal(h.element('#licenseContactPanel').scrolled, true);
-  assert.equal(h.element('#licenseContactPanel').focused, true);
+  await h.element('#licensePlans').listeners.click({target: {closest: selector => selector === '[data-license-plan]' ? {} : null}});
+  assert.deepEqual(h.calls.at(-1), ['open_subscription_shop']);
   remoteContact = {...h.contact, group_name: 'Updated WeChat group',
     image_data_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII='};
   // The server response completed at 200 ms, so its cache is only 59.8 seconds
