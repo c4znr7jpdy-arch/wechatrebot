@@ -31,9 +31,14 @@ def _write_bundle(path: Path, bundle: FreeModelsBundle) -> None:
 
 def update_models(directory: Path, fields) -> str:
     path = directory / CONFIG_FILENAME
-    if fields.get("confirm") != "on":
-        raise LicenseError("confirmation_required", "请先确认免费模型的开放范围。")
     action = str(fields.get("action") or "")
+    confirmed = (
+        fields.get("image_confirm") == "on" or fields.get("confirm") == "on"
+        if action in {"save_image", "disable_image"}
+        else fields.get("confirm") == "on"
+    )
+    if not confirmed:
+        raise LicenseError("confirmation_required", "请先确认免费模型的开放范围。")
     try:
         bundle = _current_bundle(directory)
     except LicenseError:
@@ -58,15 +63,18 @@ def update_models(directory: Path, fields) -> str:
         _write_bundle(path, FreeModelsBundle(chat=config, image=bundle.image))
         return fields["scope"]
     if action == "save_image":
-        if fields.get("scope") not in {"group", "list"}:
+        scope = str(fields.get("image_scope") or fields.get("scope") or "")
+        if scope not in {"group", "list"}:
             raise LicenseError("invalid_data", "请选择免费生图模型开放范围。")
-        key = str(fields.get("key", "")).strip()
+        key = str(fields.get("image_key") or fields.get("key") or "").strip()
         if not key and bundle.image is not None:
             key = bundle.image.key
-        models = "group" if fields["scope"] == "group" else str(fields.get("models", "")).split()
+        raw_models = fields.get("image_models") if "image_models" in fields else fields.get("models", "")
+        models = "group" if scope == "group" else str(raw_models or "").split()
         if not models:
             raise LicenseError("invalid_data", "请至少填写一个开放的生图模型 ID。")
-        raw_limit = str(fields.get("monthly_limit", FREE_IMAGE_DEFAULT_MONTHLY_LIMIT)).strip()
+        raw_limit_val = fields.get("image_monthly_limit") if "image_monthly_limit" in fields else fields.get("monthly_limit", FREE_IMAGE_DEFAULT_MONTHLY_LIMIT)
+        raw_limit = str(raw_limit_val).strip()
         try:
             monthly_limit = int(raw_limit)
         except ValueError:
@@ -74,12 +82,12 @@ def update_models(directory: Path, fields) -> str:
                 "invalid_data",
                 f"每月免费生图张数须为 1 至 {FREE_IMAGE_MAX_MONTHLY_LIMIT} 的整数。",
             ) from None
-        allow_trial = fields.get("allow_trial") == "on"
+        allow_trial = fields.get("image_allow_trial") == "on" or fields.get("allow_trial") == "on"
         image_config = ImageModelConfig.validated(
             key, models, monthly_limit=monthly_limit, allow_trial=allow_trial,
         )
         _write_bundle(path, FreeModelsBundle(chat=bundle.chat, image=image_config))
-        return "image_" + fields["scope"]
+        return "image_" + scope
     raise LicenseError("invalid_data", "请选择免费模型开放范围。")
 
 
@@ -126,17 +134,17 @@ def model_settings(directory: Path, session, form, field) -> str:
     img_trial_checked = "checked" if (img and img.allow_trial) else ""
     img_fields = (
         '<input type="hidden" name="action" value="save_image">'
-        + field("key", "Sub2API 生图专用密钥", kind="password", max_length=4096, required=not img,
+        + field("image_key", "Sub2API 生图专用密钥", kind="password", max_length=4096, required=not img,
                 extra='autocomplete="new-password" placeholder="已配置时留空沿用原密钥"')
-        + '<label>开放范围<select name="scope"><option value="list">仅开放指定生图模型</option>'
+        + '<label>开放范围<select name="image_scope"><option value="list">仅开放指定生图模型</option>'
         f'<option value="group" {"selected" if img_group else ""}>同步专用分组的全部模型</option></select></label>'
         '<label>指定生图模型 ID（每行一个，如 gpt-image-2.6）'
-        f'<textarea name="models" rows="4" maxlength="130000" spellcheck="false">{escape(img_values)}</textarea></label>'
+        f'<textarea name="image_models" rows="4" maxlength="130000" spellcheck="false">{escape(img_values)}</textarea></label>'
         f'<label>每人每月免费张数（自然月 1 日重置）'
-        f'<input type="number" name="monthly_limit" min="1" max="{FREE_IMAGE_MAX_MONTHLY_LIMIT}" '
+        f'<input type="number" name="image_monthly_limit" min="1" max="{FREE_IMAGE_MAX_MONTHLY_LIMIT}" '
         f'value="{img_limit}" required></label>'
-        f'<label><input type="checkbox" name="allow_trial" {img_trial_checked}>同时允许 24 小时免费试用使用（不勾选则仅限月卡/年卡）</label>'
-        '<label><input type="checkbox" required name="confirm">已核对生图模型范围与月额度，并确认由运营方承担上游用量</label>'
+        f'<label><input type="checkbox" name="image_allow_trial" {img_trial_checked}>同时允许 24 小时免费试用使用（不勾选则仅限月卡/年卡）</label>'
+        '<label><input type="checkbox" required name="image_confirm">已核对生图模型范围与月额度，并确认由运营方承担上游用量</label>'
         '<button type="submit">保存免费生图模型</button>'
     )
     body += (f'<section class="panel"><h2>免费生图模型 · {image_summary}</h2>'
@@ -145,6 +153,6 @@ def model_settings(directory: Path, session, form, field) -> str:
     if img:
         body += '<details class="panel"><summary>暂停提供免费生图模型</summary>' + form(
             session, "models", '<input type="hidden" name="action" value="disable_image">'
-            '<label><input type="checkbox" required name="confirm">确认移除生图密钥和名单，新的免费生图调用将不可用</label>'
+            '<label><input type="checkbox" required name="image_confirm">确认移除生图密钥和名单，新的免费生图调用将不可用</label>'
             '<button type="submit" class="danger">关闭免费生图模型</button>') + '</details>'
     return body

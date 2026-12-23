@@ -245,16 +245,24 @@ window.createModelServices = function (helpers) {
           .filter((item) => item.is_free)
           .map((item) => `${item.service_kind || "chat"}:${item.model}`),
       );
+      const optionMeta = new Map();
       const chatOptions = items
         .filter((name) => !installed.has(`chat:${name}`))
-        .map((name) => ({value: `chat:${name}`, label: imageItems.length ? `${name}（免费对话）` : name}));
+        .map((name) => {
+          optionMeta.set(name, {kind: "chat", model: name});
+          return {value: name, label: imageItems.length ? `${name}（免费对话）` : name};
+        });
       const quotaSuffix = imageQuota && Number.isInteger(imageQuota.limit)
         ? ` · 本月剩 ${imageQuota.remaining}/${imageQuota.limit} 张`
         : "";
       const imageOptions = imageEligible
         ? imageItems
             .filter((name) => !installed.has(`image:${name}`))
-            .map((name) => ({value: `image:${name}`, label: `${name}（免费生图${quotaSuffix}）`}))
+            .map((name) => {
+              const value = optionMeta.has(name) ? `image:${name}` : name;
+              optionMeta.set(value, {kind: "image", model: name});
+              return {value, label: `${name}（免费生图${quotaSuffix}）`};
+            })
         : [];
       const options = [...chatOptions, ...imageOptions];
       if (!options.length) {
@@ -282,16 +290,14 @@ window.createModelServices = function (helpers) {
         field: {type: "select", label: imageOptions.length ? "免费模型" : "免费聊天模型", options},
         onConfirm: async (selected) => {
           if (providerMutationBusy || providerSaveBusy) throw new Error("模型正在保存，请稍后重试。");
-          const sep = String(selected || "").indexOf(":");
-          const kind = sep > 0 ? selected.slice(0, sep) : "chat";
-          const model = sep > 0 ? selected.slice(sep + 1) : selected;
+          const chosen = optionMeta.get(selected) || {kind: "chat", model: selected};
           beginProviderMutation();
           try {
-            const saved = kind === "image"
-              ? await api("add_free_model", model, "image")
-              : await api("add_free_model", model);
+            const saved = chosen.kind === "image"
+              ? await api("add_free_model", chosen.model, "image")
+              : await api("add_free_model", chosen.model);
             upsertSavedProvider({...saved, is_free: true});
-            await refreshProviderServices(kind === "image" ? "免费生图模型已添加" : "免费模型已添加", {
+            await refreshProviderServices(chosen.kind === "image" ? "免费生图模型已添加" : "免费模型已添加", {
               confirmed: (item) => item.id === saved.id,
             });
           } finally { finishProviderMutation(); }
