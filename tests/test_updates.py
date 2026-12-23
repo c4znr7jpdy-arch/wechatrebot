@@ -1388,3 +1388,90 @@ def test_wait_for_windows_process_exit_requires_signaled_handle(windows_process_
         with pytest.raises(UpdateError, match=message):
             updates_module._wait_for_process_exit(1234, timeout_seconds=2)
     assert calls == [("open", (0x00100000, False, 1234)), ("wait", (123, 2000)), ("close", (123,))]
+
+
+def test_embedded_update_channel_includes_domestic_oss_mirror() -> None:
+    channel = load_update_channel()
+    assert channel.mirror_base_urls == (
+        "https://dl.yyslss.online/releases",
+        "https://yyslss-wechatrebot-dl.oss-cn-shanghai.aliyuncs.com/releases",
+    )
+    derived = updates_module.candidate_release_urls(
+        "https://github.com/c4znr7jpdy-arch/wechatrebot/releases/download/v1.0.30/runtime-abc.zip",
+        channel,
+    )
+    assert derived == (
+        "https://dl.yyslss.online/releases/v1.0.30/runtime-abc.zip",
+        "https://yyslss-wechatrebot-dl.oss-cn-shanghai.aliyuncs.com/releases/v1.0.30/runtime-abc.zip",
+        "https://github.com/c4znr7jpdy-arch/wechatrebot/releases/download/v1.0.30/runtime-abc.zip",
+    )
+    unrelated = updates_module.candidate_release_urls("https://other.example/file.zip", channel)
+    assert unrelated == ("https://other.example/file.zip",)
+
+
+def test_check_for_update_prefers_oss_mirror_and_falls_back_to_github(monkeypatch) -> None:
+    channel, private = _channel_and_key()
+    channel = replace(
+        channel,
+        manifest_url="https://github.com/o/r/releases/download/stable/stable.json",
+        mirror_base_urls=("https://dl.example.test/releases",),
+    )
+    signed = _signed_manifest(channel, private)
+    seen: list[str] = []
+
+    def mirror_ok(request, **kwargs):
+        seen.append(request.full_url)
+        assert request.full_url.startswith("https://dl.example.test/releases/stable/stable.json?_wrb_check=")
+        return _DownloadResponse(json.dumps(signed).encode("utf-8"))
+
+    monkeypatch.setattr(updates_module.urllib.request, "urlopen", mirror_ok)
+    monkeypatch.setattr(updates_module.time, "sleep", lambda *_: None)
+    release = updates_module.check_for_update(channel, current_version="0.7.0")
+    assert release is not None and release.version == "0.8.0"
+    assert len(seen) == 1
+
+    # Tampered or unavailable mirror must fall back cleanly to signed GitHub manifest.
+    fallback_seen: list[str] = []
+
+    def mirror_bad_then_github(request, **kwargs):
+        fallback_seen.append(request.full_url)
+        if request.full_url.startswith("https://dl.example.test/"):
+            tampered = dict(signed, version="9.9.9")
+            return _DownloadResponse(json.dumps(tampered).encode("utf-8"))
+        return _DownloadResponse(json.dumps(signed).encode("utf-8"))
+
+    monkeypatch.setattr(updates_module.urllib.request, "urlopen", mirror_bad_then_github)
+    release = updates_module.check_for_update(channel, current_version="0.7.0")
+    assert release is not None and release.version == "0.8.0"
+    assert any(u.startswith("https://dl.example.test/") for u in fallback_seen)
+    assert any(u.startswith("https://github.com/o/r/releases/download/stable/stable.json") for u in fallback_seen)
+
+
+def test_download_verified_uses_oss_mirror_first_and_falls_back_on_digest_mismatch(monkeypatch, tmp_path) -> None:
+    from wechatrebot_manager.update_download import download_verified
+
+    channel, _ = _channel_and_key()
+    channel = replace(
+        channel,
+        manifest_url="https://github.com/o/r/releases/download/stable/stable.json",
+        mirror_base_urls=("https://dl.example.test/releases",),
+    )
+    body = b"verified-runtime-payload"
+    digest = hashlib.sha256(body).hexdigest().upper()
+    primary = "https://github.com/o/r/releases/download/v1.0.30/runtime-sample.zip"
+    seen: list[str] = []
+
+    def fake_urlopen(request, **kwargs):
+        seen.append(request.full_url)
+        if request.full_url.startswith("https://dl.example.test/"):
+            return _DownloadResponse(b"corrupted-mirror-payload")
+        return _DownloadResponse(body)
+
+    monkeypatch.setattr("wechatrebot_manager.update_download.urllib.request.urlopen", fake_urlopen)
+    target = tmp_path / "runtime-sample.zip"
+    download_verified(primary, target, size=len(body), sha256=digest, channel=channel)
+    assert target.read_bytes() == body
+    assert seen == [
+        "https://dl.example.test/releases/v1.0.30/runtime-sample.zip",
+        primary,
+    ]
