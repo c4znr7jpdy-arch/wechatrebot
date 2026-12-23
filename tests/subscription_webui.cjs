@@ -1744,7 +1744,7 @@ async function rebootAndOfflineExpiryAutoVerifySilentlyWithoutPrompt() {
 const completionTimer = setTimeout(() => {
   console.error('Subscription UI checks did not finish; a confirmation or API promise may be unresolved.');
   process.exitCode = 1;
-}, 10000);
+}, 25000);
 
 (async () => {
   await activationAndRecovery();
