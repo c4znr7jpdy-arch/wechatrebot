@@ -13,6 +13,7 @@
     const contactRefreshMs = 60000;
     const loginPollIntervalMs = 800;
     const trialWarningSeconds = 30 * 60;
+    const shopUrl = "https://wzyp.cn/shop/3TTR9XK4";
     let warnedTrial = "";
     let activeLoginCheck = null;
     let activeLoginDifferentFrom = "";
@@ -371,10 +372,19 @@
       if (!state.contact || monotonicNow() - state.contactReadAt >= contactRefreshMs) void loadContact();
     }
 
-    function showGroup() {
-      refreshContactIfNeeded();
-      $("#licenseContactPanel").scrollIntoView({block: "start"});
-      $("#licenseContactPanel").focus({preventScroll: true});
+    async function openShop() {
+      try {
+        const result = await api("open_subscription_shop");
+        if (result?.opened === false) {
+          toast(`未能自动打开浏览器，请手动访问：${shopUrl}`, "warning");
+        }
+      } catch (error) {
+        if (typeof window.open === "function") {
+          window.open(shopUrl, "_blank", "noopener,noreferrer");
+        } else {
+          toast(statusMessage(error?.product || {message: error?.message || `无法打开购买页面，请手动访问：${shopUrl}`}), "error");
+        }
+      }
     }
 
     function description() {
@@ -503,7 +513,7 @@
         const unit = isTrial ? ` / ${trialDuration(plan)}` : ["yearly", "year"].includes(plan.id) ? " / 年" : " / 月";
         const trialButton = isTrial
           ? '<p class="subscription-trial-status" id="licenseTrialStatus" role="status" aria-live="polite"></p><button class="button ghost small" id="licenseTrialRetry" data-trial-retry type="button" hidden>重新查询试用资格</button><button class="button ghost" id="licenseActivateTrial" data-free-trial type="button" disabled>激活免费试用</button>'
-          : `<button class="button secondary" data-license-plan type="button">扫码入群领取</button>`;
+          : `<button class="button secondary" data-license-plan data-shop-url="${esc(shopUrl)}" type="button">立即购买</button>`;
         return `<article class="subscription-plan panel" data-plan="${esc(plan.id)}"><h3 class="subscription-plan-name">${esc(plan.name)}</h3><div class="subscription-plan-price">${knownPrice ? "<span>¥</span>" : ""}<strong>${esc(price)}</strong><small>${esc(unit)}</small></div><p>${esc(planDescription(plan))}</p>${trialButton}</article>`;
       }).join("") || '<p class="subtle">套餐暂时无法读取，请重新读取授权状态。</p>';
     }
@@ -963,7 +973,7 @@
       $("#licensePlans").addEventListener("click", (event) => {
         if (event.target.closest("[data-trial-retry]")) return loadFreeTrial({force: true});
         if (event.target.closest("[data-free-trial]")) return activateFreeTrial();
-        if (event.target.closest("[data-license-plan]")) showGroup();
+        if (event.target.closest("[data-license-plan]")) return openShop();
       });
       $("#licenseOpenHistory").addEventListener("click", () => navigate("history"));
       $("#licenseCheckModel").addEventListener("click", checkModels);

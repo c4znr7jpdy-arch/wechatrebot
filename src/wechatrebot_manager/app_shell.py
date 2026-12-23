@@ -36,6 +36,7 @@ from .customer_config import (
 )
 from .customer_maintenance import CustomerMaintenanceService, MaintenanceBusyError, MaintenanceError
 from .environment import WECHAT_DOWNLOAD_URL
+SUBSCRIPTION_SHOP_URL = "https://wzyp.cn/shop/3TTR9XK4"
 from .error_catalog import load_error_catalog, classify_error
 from .experience import ExperienceError, ExperienceService
 from .core_settings import CoreSettingsPartialError, RobotCoreSettingsService
@@ -105,6 +106,7 @@ PUBLIC_API_METHODS = (
     "force_stop_robot",
     "select_wechat",
     "open_wechat_download",
+    "open_subscription_shop",
     "get_features",
     "get_robot_core",
     "save_robot_core",
@@ -766,6 +768,10 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
     def open_wechat_download(self) -> dict[str, object]:
         opened = webbrowser.open(WECHAT_DOWNLOAD_URL)
         return self._ok({"opened": bool(opened)})
+
+    def open_subscription_shop(self) -> dict[str, object]:
+        opened = webbrowser.open(SUBSCRIPTION_SHOP_URL)
+        return self._ok({"opened": bool(opened), "url": SUBSCRIPTION_SHOP_URL})
 
     def get_features(self) -> dict[str, object]:
         try:

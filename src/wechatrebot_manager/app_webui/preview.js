@@ -575,7 +575,7 @@ window.createPreviewApi = function (helpers) {
         previewLicense.can_run = true; setPreviewRuntime(true); return ok({accepted: true});
       },
       stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); },
-      force_stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); }, select_wechat: () => ok(status), open_wechat_download: () => ok({opened: true}),
+      force_stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); }, select_wechat: () => ok(status), open_wechat_download: () => ok({opened: true}), open_subscription_shop: () => ok({opened: true, url: "https://wzyp.cn/shop/3TTR9XK4"}),
       get_features: () => ok({plugins: features, engine_online: true}),
       get_robot_core: () => ok(corePreviewDetail()),
       save_robot_core: (config, _revision, identity) => {
