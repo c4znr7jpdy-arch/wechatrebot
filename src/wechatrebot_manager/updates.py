@@ -75,6 +75,8 @@ from .update_manifest import (
     UpdateChannel as UpdateChannel,
     UpdateRelease as UpdateRelease,
     _safe_https_url as _safe_https_url,
+    _safe_mirrors as _safe_mirrors,
+    candidate_release_urls as candidate_release_urls,
     canonical_manifest_bytes as canonical_manifest_bytes,
     _verify_manifest_signature as _verify_manifest_signature,
     _manifest_release_metadata as _manifest_release_metadata,
@@ -141,6 +143,7 @@ def load_update_channel(install_root: str | Path | None = None) -> UpdateChannel
     if payload.get("schema_version") != 1:
         raise UpdateError("不支持的更新配置版本。")
     manifest_url = _safe_https_url(payload.get("manifest_url"), allow_empty=True)
+    mirror_base_urls = _safe_mirrors(payload.get("mirror_base_urls"))
     check_interval = payload.get("check_interval_seconds", 600)
     timeout = payload.get("request_timeout_seconds", 20)
     if install_root is not None:
@@ -156,6 +159,8 @@ def load_update_channel(install_root: str | Path | None = None) -> UpdateChannel
             manifest_url = _safe_https_url(
                 override.get("manifest_url", manifest_url), allow_empty=True
             )
+            if "mirror_base_urls" in override:
+                mirror_base_urls = _safe_mirrors(override.get("mirror_base_urls"))
             check_interval = override.get(
                 "check_interval_seconds", check_interval
             )
@@ -188,6 +193,7 @@ def load_update_channel(install_root: str | Path | None = None) -> UpdateChannel
         check_interval_seconds=check_interval_int,
         request_timeout_seconds=timeout_int,
         max_package_bytes=max_package_bytes,
+        mirror_base_urls=mirror_base_urls,
     )
 
 
@@ -299,13 +305,19 @@ def _read_limited(response, limit: int) -> bytes:
 
 
 def fresh_stable_manifest_url(url: str) -> str:
-    """Avoid cached redirects after replacing the fixed GitHub stable asset."""
+    """Avoid cached redirects or edge caches after replacing the fixed stable manifest asset."""
     parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.fragment
-            or not re.fullmatch(
-                r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/stable/stable\.json",
-                parsed.path,
-            )):
+    if parsed.scheme != "https" or parsed.fragment:
+        return url
+    is_github_stable = (
+        parsed.netloc == "github.com"
+        and bool(re.fullmatch(
+            r"/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/stable/stable\.json",
+            parsed.path,
+        ))
+    )
+    is_mirror_stable = bool(re.search(r"/stable/stable\.json$", parsed.path))
+    if not (is_github_stable or is_mirror_stable):
         return url
     query = f"{parsed.query}&" if parsed.query else ""
     return urllib.parse.urlunsplit(parsed._replace(query=query + "_wrb_check=" + uuid.uuid4().hex))
@@ -320,57 +332,78 @@ def check_for_update(
 ) -> UpdateRelease | None:
     if not channel.enabled:
         return None
-    content: bytes | None = None
-    last_exc: Exception | None = None
-    for attempt in range(3):
-        request = urllib.request.Request(
-            fresh_stable_manifest_url(channel.manifest_url),
-            headers={
-                "Accept": "application/json",
-                "User-Agent": f"WeChatReBot/{current_version}",
-                "Cache-Control": "no-cache",
-            },
-        )
+    candidates = candidate_release_urls(channel.manifest_url, channel)
+    last_error: UpdateError | None = None
+    for index, candidate_url in enumerate(candidates):
+        is_last = index + 1 >= len(candidates)
+        attempts = 3 if is_last else 2
+        content: bytes | None = None
+        last_exc: Exception | None = None
+        for attempt in range(attempts):
+            request = urllib.request.Request(
+                fresh_stable_manifest_url(candidate_url),
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": f"WeChatReBot/{current_version}",
+                    "Cache-Control": "no-cache",
+                },
+            )
+            try:
+                with urllib.request.urlopen(
+                    request, timeout=channel.request_timeout_seconds
+                ) as response:
+                    _safe_https_url(response.geturl())
+                    content = _read_limited(response, MAX_MANIFEST_BYTES)
+                break
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if 400 <= exc.code < 500:
+                    break
+            except (OSError, urllib.error.URLError, ValueError) as exc:
+                last_exc = exc
+                if isinstance(exc, ValueError) and not isinstance(exc, OSError):
+                    break
+            if attempt + 1 < attempts:
+                time.sleep(0.3 * (attempt + 1))
+        if content is None:
+            last_error = UpdateError(f"暂时无法连接更新服务：{last_exc}")
+            if is_last:
+                raise last_error from last_exc
+            continue
         try:
-            with urllib.request.urlopen(
-                request, timeout=channel.request_timeout_seconds
-            ) as response:
-                _safe_https_url(response.geturl())
-                content = _read_limited(response, MAX_MANIFEST_BYTES)
-            break
-        except urllib.error.HTTPError as exc:
-            if 400 <= exc.code < 500:
-                raise UpdateError(f"暂时无法连接更新服务：{exc}") from exc
-            last_exc = exc
-        except (OSError, urllib.error.URLError, ValueError) as exc:
-            if isinstance(exc, ValueError) and not isinstance(exc, OSError):
-                raise UpdateError(f"暂时无法连接更新服务：{exc}") from exc
-            last_exc = exc
-        if attempt < 2:
-            time.sleep(0.3 * (attempt + 1))
-    if content is None:
-        raise UpdateError(f"暂时无法连接更新服务：{last_exc}") from last_exc
-    try:
-        payload = json.loads(content.decode("utf-8-sig"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise UpdateError("更新清单不是有效 JSON。") from exc
-    if not isinstance(payload, dict):
-        raise UpdateError("更新清单根节点格式错误。")
-    release = parse_update_manifest(
-        payload,
-        channel,
-        current_version=current_version,
-        current_build=current_build,
-        install_root=install_root,
-    )
-    if release is not None:
-        from .update_message import load_update_message
+            payload = json.loads(content.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            last_error = UpdateError("更新清单不是有效 JSON。")
+            if is_last:
+                raise last_error from exc
+            continue
+        if not isinstance(payload, dict):
+            last_error = UpdateError("更新清单根节点格式错误。")
+            if is_last:
+                raise last_error
+            continue
+        try:
+            release = parse_update_manifest(
+                payload,
+                channel,
+                current_version=current_version,
+                current_build=current_build,
+                install_root=install_root,
+            )
+        except UpdateError as exc:
+            last_error = exc
+            if is_last:
+                raise
+            continue
+        if release is not None:
+            from .update_message import load_update_message
 
-        message = load_update_message(channel, version=release.version,
-                                      manifest_sha256=hashlib.sha256(content).hexdigest())
-        if message is not None:
-            release = replace(release, title=message["title"], notes=(message["notes"],))
-    return release
+            message = load_update_message(channel, version=release.version,
+                                          manifest_sha256=hashlib.sha256(content).hexdigest())
+            if message is not None:
+                release = replace(release, title=message["title"], notes=(message["notes"],))
+        return release
+    raise last_error or UpdateError("暂时无法连接更新服务。")
 
 
 def _safe_archive_path(value: str) -> Path:

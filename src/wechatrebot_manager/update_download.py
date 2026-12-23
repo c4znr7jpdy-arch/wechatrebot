@@ -8,7 +8,7 @@ import urllib.request
 
 from .payload import ProgressCallback, sha256_file
 from .update_errors import UpdateFailure
-from .update_manifest import UpdateChannel, UpdateError, _safe_https_url
+from .update_manifest import UpdateChannel, UpdateError, _safe_https_url, candidate_release_urls
 
 
 def download_verified(
@@ -21,11 +21,7 @@ def download_verified(
     progress_callback: ProgressCallback | None = None,
     mirrors: tuple[str, ...] = (),
 ) -> None:
-    urls: list[str] = []
-    for candidate in (url, *mirrors):
-        validated = _safe_https_url(candidate)
-        if validated not in urls:
-            urls.append(validated)
+    urls = list(candidate_release_urls(url, channel, mirrors=mirrors))
     if target.is_symlink() or target.is_junction():
         raise UpdateError("下载缓存不能是链接。")
     if target.is_file() and target.stat().st_size == size and sha256_file(target) == sha256:

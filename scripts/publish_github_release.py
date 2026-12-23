@@ -1027,6 +1027,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--runtime-root", type=Path, help="显式拆分已验证的运行环境构建；不自动重建")
     parser.add_argument("--refresh-environment", action="store_true", help="显式重建变更的运行环境并生成独立包")
     parser.add_argument("--environment-manifest", type=Path, help="复用已发布的签名运行环境清单")
+    parser.add_argument("--installer-asset-prefix", help="新用户在线安装器下载 payload.wrb 的 HTTPS 前缀（默认复用 GitHub Release 地址，可指向国内 OSS 镜像）")
     modes.add_argument("--full", action="store_true", help="明确执行完整载荷构建")
     parser.add_argument("--baseline", type=Path, action="append", default=[],
                         help="发布专用基线快照或完整 staging；默认读取 artifacts/component-baselines")

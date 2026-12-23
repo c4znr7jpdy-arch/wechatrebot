@@ -431,10 +431,11 @@ def build_layered_application(
         customer_root = output / "customer"
         customer_root.mkdir(parents=True, exist_ok=True)
         build_distribution._write_payload_archive(staging, customer_root / "payload.wrb")
+        installer_prefix = (getattr(args, "installer_asset_prefix", None) or prefix).rstrip("/")
         customer = full._native_customer_package_from_output(
             customer_root,
             version=version,
-            asset_prefix=prefix,
+            asset_prefix=installer_prefix,
             manager_exe=manager_exe,
             output_root=output,
             build_installer=True,

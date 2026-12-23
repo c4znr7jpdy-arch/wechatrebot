@@ -21,6 +21,10 @@ MAX_INCREMENTAL_PACKAGES = 64
 MAX_PACKAGE_MIRRORS = 8
 LAYER_NAMES = ("code", "assets", "native")
 _SHELL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_GITHUB_RELEASE_URL_RE = re.compile(
+    r"^https://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/releases/download/"
+    r"(?P<tag>[^/?#]+)/(?P<name>[^/?#]+)$"
+)
 
 
 class UpdateError(RuntimeError):
@@ -40,6 +44,7 @@ class UpdateChannel:
     check_interval_seconds: int = 600
     request_timeout_seconds: int = 20
     max_package_bytes: int = 2 * 1024**3
+    mirror_base_urls: tuple[str, ...] = ()
 
     @property
     def enabled(self) -> bool:
@@ -219,6 +224,33 @@ def _safe_mirrors(value: object) -> tuple[str, ...]:
         if validated not in mirrors:
             mirrors.append(validated)
     return tuple(mirrors)
+
+
+def candidate_release_urls(
+    url: str,
+    channel: UpdateChannel,
+    *,
+    mirrors: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    """Build ordered HTTPS candidates, preferring configured domestic release mirrors when applicable."""
+    primary = _safe_https_url(url)
+    ordered: list[str] = []
+    base_mirrors = getattr(channel, "mirror_base_urls", ()) or ()
+    matched = _GITHUB_RELEASE_URL_RE.fullmatch(primary) if base_mirrors else None
+    manifest_url = getattr(channel, "manifest_url", "") or ""
+    if matched and manifest_url.startswith(f"https://github.com/{matched.group('repo')}/releases/download/"):
+        tag, name = matched.group("tag"), matched.group("name")
+        for base in base_mirrors:
+            derived = _safe_https_url(f"{base.rstrip('/')}/{tag}/{name}")
+            if derived not in ordered:
+                ordered.append(derived)
+    if primary not in ordered:
+        ordered.append(primary)
+    for item in mirrors:
+        validated = _safe_https_url(item)
+        if validated not in ordered:
+            ordered.append(validated)
+    return tuple(ordered)
 
 
 def _safe_shell_id(value: object) -> str:
