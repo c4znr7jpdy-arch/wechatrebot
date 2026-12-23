@@ -231,3 +231,203 @@ async def test_chat_payload_limit_does_not_replace_smaller_licensing_limit(relay
         accepted["messages"][0]["content"] = "a" * free_models.MAX_CHAT_BYTES
         assert (await client.post(relay.endpoint, json=accepted)).status_code == 413
     assert len(relay.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_free_image_model_paid_only_quota_generations_edits_and_failure_refund(setup, tmp_path, monkeypatch):
+    import json
+    from wechatrebot_manager import model_api
+    from wechatrebot_manager.licensing.protocol import FREE_MODEL_IMAGE_EDIT, FREE_MODEL_IMAGE_GEN
+
+    client, service, clock, _ = setup
+    store = LicenseStore(tmp_path / "server/activation.db")
+    chat_key = secrets.token_hex(16)
+    image_key = secrets.token_hex(16)
+    config = tmp_path / "free-models.json"
+    config.write_bytes(canonical({
+        "api_key": chat_key,
+        "models": ["demo-chat"],
+        "image": {
+            "api_key": image_key,
+            "models": ["gpt-image-2.6"],
+            "monthly_limit": 2,
+            "allow_trial": False,
+        },
+    }))
+
+    upstream_calls: list[tuple[str, str, str]] = []
+    upstream_state = {"status": 200}
+
+    async def sub2_image(request):
+        assert request.headers.get("Authorization") == "Bearer " + image_key
+        assert "X-Private" not in request.headers
+        ct = request.content_type
+        if ct == "multipart/form-data":
+            reader = await request.multipart()
+            seen_file = False
+            model_val = ""
+            async for field in reader:
+                if field.name in {"image", "image[]"}:
+                    content = await field.read()
+                    assert content == b"\x89PNG\r\n\x1a\nfake"
+                    seen_file = True
+                elif field.name == "model":
+                    model_val = (await field.read()).decode("utf-8")
+            assert seen_file
+            upstream_calls.append((request.path, ct, model_val))
+        else:
+            body = await request.json()
+            assert body["n"] == 1
+            upstream_calls.append((request.path, ct, body["model"]))
+        if upstream_state["status"] != 200:
+            return web.json_response({"error": {"message": image_key}}, status=upstream_state["status"])
+        return web.json_response({"data": [{"b64_json": "iVBORw0KGgo="}]})
+
+    upstream = web.Application()
+    upstream.router.add_post("/v1/images/generations", sub2_image)
+    upstream.router.add_post("/v1/images/edits", sub2_image)
+    application = create_app(store, service.key, "test", clock=lambda: clock.server, models_path=config)
+
+    async with TestServer(upstream) as sub2_server, TestServer(application) as server:
+        monkeypatch.setattr(free_models, "SUB2_API", str(sub2_server.make_url("/v1")))
+        monkeypatch.setattr(model_api.EngineApiClient, "is_available", lambda self: False)
+        client.transport = lambda url, body: http_transport(str(server.make_url("/v1/" + body["action"])), body)
+        api_obj, _, _ = make_api(client, account=ACCOUNT)
+
+        # Create jiang_image plugin dir so auto-bind can be tested.
+        plugin_dir = client.root / "app" / "astrbot" / "data" / "plugins" / "jiang_image"
+        plugin_dir.mkdir(parents=True, exist_ok=True)
+        jiang_cfg_path = client.root / "app" / "astrbot" / "data" / "config" / "jiang_image_config.json"
+
+        # 1. Trial user: sees image model as paid-only, cannot add or call.
+        await asyncio.to_thread(client.claim_trial, ACCOUNT)
+        trial_run = client.authorize_run(ACCOUNT)
+        guard = runtime.RuntimeGuard(client.root, client=client, account_source=lambda: ACCOUNT)
+        monkeypatch.setattr(runtime, "_guard", guard)
+
+        trial_cat = await asyncio.to_thread(client.free_models)
+        assert trial_cat["items"] == ["demo-chat"]
+        assert trial_cat["image_items"] == ["gpt-image-2.6"]
+        assert trial_cat["image_quota"]["eligible"] is False
+        assert trial_cat["image_quota"]["paid_only"] is True
+        assert trial_cat["image_quota"]["limit"] == 2
+        assert trial_cat["image_quota"]["remaining"] == 0
+
+        trial_add = await asyncio.to_thread(api_obj.add_free_model, "gpt-image-2.6", "image")
+        assert not trial_add["ok"] and trial_add["error"]["code"] == "LIC-paid_plan_required"
+
+        gen_url = str(server.make_url(FREE_MODEL_BASE + FREE_MODEL_IMAGE_GEN))
+        edit_url = str(server.make_url(FREE_MODEL_BASE + FREE_MODEL_IMAGE_EDIT))
+        gen_endpoint = trial_cat["api_base"] + FREE_MODEL_IMAGE_GEN
+        edit_endpoint = trial_cat["api_base"] + FREE_MODEL_IMAGE_EDIT
+
+        async def route_to_server(request):
+            assert image_key not in str(request.headers)
+            assert chat_key not in str(request.headers)
+            target = gen_url if request.url.path.endswith(FREE_MODEL_IMAGE_GEN) else edit_url
+            async with httpx.AsyncClient(trust_env=False) as caller:
+                return await caller.post(target, content=request.content, headers=request.headers)
+
+        async with runtime.configure_free_model_transport(
+            httpx.AsyncClient(transport=httpx.MockTransport(route_to_server), trust_env=False),
+            FREE_MODEL_MARKER,
+        ) as http_cli:
+            trial_resp = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "orange cat", "n": 1},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert trial_resp.status_code == 403
+            assert upstream_calls == []
+
+            # 2. Upgrade to paid monthly plan.
+            code = store.issue_code(reference="paid-img-month", now=clock.server, mode="duration", plan="month")
+            pv = await asyncio.to_thread(client.preview, code["code"])
+            await asyncio.to_thread(client.redeem, code["code"], pv["preview_id"])
+            paid_run = client.authorize_run(ACCOUNT)
+            assert paid_run["can_run"]
+
+            paid_cat = await asyncio.to_thread(client.free_models)
+            assert paid_cat["image_quota"]["eligible"] is True
+            assert paid_cat["image_quota"]["used"] == 0
+            assert paid_cat["image_quota"]["remaining"] == 2
+
+            added = await asyncio.to_thread(api_obj.add_free_model, "gpt-image-2.6", "image")
+            assert added["ok"] and added["data"]["service_kind"] == "image"
+            assert added["data"]["image_bound"] is True
+            jiang_cfg = json.loads(jiang_cfg_path.read_text(encoding="utf-8"))
+            assert jiang_cfg["primary_model"] == "gpt-image-2.6"
+            assert jiang_cfg["primary_api_key"] == FREE_MODEL_MARKER
+            assert jiang_cfg["primary_base_url"] == paid_cat["api_base"]
+            # Duplicate free image add is rejected.
+            dup = await asyncio.to_thread(api_obj.add_free_model, "gpt-image-2.6", "image")
+            assert not dup["ok"] and dup["error"]["code"] == "LIC-model_exists"
+
+            # 3. Text-to-image succeeds and deducts 1 quota.
+            r1 = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "orange cat", "n": 1},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER, "X-Private": "drop"},
+            )
+            assert r1.status_code == 200
+            assert r1.headers["X-WeChatReBot-Image-Used"] == "1"
+            assert r1.headers["X-WeChatReBot-Image-Remaining"] == "1"
+
+            # 4. n=2 is rejected without consuming quota.
+            bad_n = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "two cats", "n": 2},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert bad_n.status_code == 400
+            assert (await asyncio.to_thread(client.free_models))["image_quota"]["used"] == 1
+
+            # 5. Upstream 502 refunds quota and never leaks upstream key.
+            upstream_state["status"] = 502
+            failed = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "retry cat", "n": 1},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert failed.status_code == 502
+            assert image_key not in failed.text
+            assert (await asyncio.to_thread(client.free_models))["image_quota"]["used"] == 1
+            upstream_state["status"] = 200
+
+            # 6. Image-to-image (multipart /images/edits) succeeds and deducts 2nd quota.
+            r2 = await http_cli.post(
+                edit_endpoint,
+                data={"model": "gpt-image-2.6", "prompt": "beach background", "n": "1"},
+                files={"image": ("cat.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert r2.status_code == 200
+            assert r2.headers["X-WeChatReBot-Image-Used"] == "2"
+            assert r2.headers["X-WeChatReBot-Image-Remaining"] == "0"
+
+            # 7. 3rd call in the same month is rejected with HTTP 429 quota exhausted.
+            r3 = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "third cat", "n": 1},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert r3.status_code == 429
+            assert "已用完" in r3.json()["error"]["message"]
+            assert len(upstream_calls) == 3  # r1 + failed 502 + r2; r3 did not call upstream
+
+            # 8. Next calendar month resets quota cleanly (renew license so still valid).
+            renew = store.issue_code(reference="paid-img-month-2", now=clock.server, mode="duration", plan="month")
+            pv2 = await asyncio.to_thread(client.preview, renew["code"])
+            await asyncio.to_thread(client.redeem, renew["code"], pv2["preview_id"])
+            clock.advance(32 * 86400)
+            await asyncio.to_thread(client.refresh)
+            client.authorize_run(ACCOUNT)
+            next_cat = await asyncio.to_thread(client.free_models)
+            assert next_cat["image_quota"]["used"] == 0 and next_cat["image_quota"]["remaining"] == 2
+            r4 = await http_cli.post(
+                gen_endpoint,
+                json={"model": "gpt-image-2.6", "prompt": "next month cat", "n": 1},
+                headers={"Authorization": "Bearer " + FREE_MODEL_MARKER},
+            )
+            assert r4.status_code == 200
+            assert r4.headers["X-WeChatReBot-Image-Used"] == "1"

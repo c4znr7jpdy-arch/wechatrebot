@@ -228,3 +228,30 @@ def test_chat_failure_contains_actionable_reason_instead_of_empty_hostcentral_la
     assert "gpt-image-2.5-flare（api.gemai.cc）" in messages[-1]
     assert "连接生图服务失败" in messages[-1]
     assert "HostCentral" not in messages[-1]
+
+
+def test_free_image_model_uses_managed_transport_and_extracts_quota_message(patched_image):
+    from wechatrebot_manager.licensing.protocol import FREE_MODEL_MARKER
+
+    _source, module = patched_image
+    manager = module.ImageModelManager.__new__(module.ImageModelManager)
+    manager.local_proxy_port = "7890"
+    profile = {
+        "api_key_source": {"type": "stored"},
+        "api_key": FREE_MODEL_MARKER,
+        "trust_env": True,
+        "timeout_seconds": 300,
+    }
+    client = manager._client(profile)
+    try:
+        assert client.follow_redirects is False
+        assert len(client.event_hooks["request"]) == 1
+    finally:
+        asyncio.run(client.aclose())
+
+    response = httpx.Response(
+        429,
+        json={"error": {"message": "本月免费生图额度已用完（30/30 张）", "type": "free_model_quota_exhausted"}},
+    )
+    with pytest.raises(RuntimeError, match="图片生成失败: 本月免费生图额度已用完（30/30 张）"):
+        module.ImageModelManager._response_json(response, "图片生成")

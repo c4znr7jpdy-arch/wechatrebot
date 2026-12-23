@@ -74,13 +74,25 @@ def test_cacheless_duration_recovers_unique_device_authorization_and_rejects_amb
 
 
 def test_duration_cannot_take_over_other_device_or_revive_revoked_authorization(env):
-    original = redeem(env, issue(env))
+    original = redeem(env, issue(env, plan="year"))
+    env.store.bind(env.device, {"license_id": original["id"], "account": "wxid_old"}, env.now)
     code = card(env)
     assert_error("license_unavailable", lambda: env.store.preview("a" * 64, {
         "code": code["code"], "license_id": original["id"]}, env.now))
     env.store.revoke(now=env.now, license_id=original["id"])
-    assert_error("license_revoked", lambda: preview(env, code))
+    # Explicitly targeting the revoked license ID still fails.
+    assert_error("license_revoked", lambda: preview(env, code, original))
     assert env.store.admin_code_detail(code["code_id"], now=env.now)["status"] == "unredeemed"
+    # Omitting the revoked license ID opens a brand-new independent license without reviving the old one.
+    env.now += 60
+    projected = preview(env, code)
+    assert projected["mode"] == "new" and projected["license_id"] == "" and projected["plan"] == "month"
+    reopened = redeem(env, code)
+    assert reopened["id"] != original["id"]
+    assert reopened["plan"] == "month" and reopened["account"] == ""
+    assert reopened["valid_until"] < original["valid_until"]
+    retired = env.store.inspect(license_id=original["id"])["licenses"][0]
+    assert retired["status"] == "revoked" and retired["account"] == "wxid_old"
 
 
 def test_concurrent_first_redemption_cannot_grant_a_card_to_two_devices(env):

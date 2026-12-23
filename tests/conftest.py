@@ -194,6 +194,8 @@ def patched_image(tmp_path):
         "astrbot-plugin-jiang_image--zzz-stop-propagation.patch",
         "astrbot-plugin-jiang_image--zzzz-chat-scope.patch",
         "astrbot-plugin-jiang_image--zzzzz-complete-delivery.patch",
+        "astrbot-plugin-jiang_image--zzzzzz-version-slot-data.patch",
+        "astrbot-plugin-jiang_image--zzzzzzz-free-image-model.patch",
     ):
         result = subprocess.run(
             ["git", "apply", "--check", "--ignore-space-change", str(ROOT / "patches" / name)],
