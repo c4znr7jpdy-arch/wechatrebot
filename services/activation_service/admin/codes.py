@@ -19,6 +19,7 @@ STATUSES = {"unredeemed": "未兑换", "redeemed": "已兑换", "expired": "兑�
 LICENSE_STATUSES = {"active": "有效", "expired": "已到期", "revoked": "已停用"}
 FILTERS = {"owner_ref": "历史客户参考号", "reference": "业务编号", "license_id": "授权编号", "code_id": "码编号"}
 _REFERENCE = re.compile(r"WRB-\d{14}-[A-F0-9]{16}")
+_BATCH_ITEM_REFERENCE = re.compile(r"(WRB-\d{14}-[A-F0-9]{16})-\d{3}")
 
 
 def _signature(session: dict, reference: str) -> str:
@@ -39,6 +40,17 @@ def checked_reference(form, session: dict) -> str:
             or not hmac.compare_digest(signature, _signature(session, reference))):
         raise LicenseError("invalid_data", "发码表单已失效，请刷新页面使用系统生成的业务编号。")
     return reference
+
+
+def checked_batch_reference(reference: str) -> str:
+    if not _REFERENCE.fullmatch(reference):
+        raise LicenseError("code_unavailable", "找不到该批次发码记录，请核对历史记录。")
+    return reference
+
+
+def batch_reference_of(reference: str) -> str:
+    matched = _BATCH_ITEM_REFERENCE.fullmatch(reference or "")
+    return matched.group(1) if matched else ""
 
 
 def _value(value) -> str:
@@ -194,11 +206,53 @@ def detail_html(row: dict) -> str:
         ("当前授权到期时间", _time(row["valid_until"])), ("当前绑定微信", row["account"]),
         ("当前设备指纹", row["device"]), ("换电脑额度", quota_text(row)),
     ]
+    batch_ref = batch_reference_of(row["reference"])
     body += (f'<div class="code-actions"><a href="{PREFIX}codes">再生成一个</a>'
+             + (f'<a href="{PREFIX}codes/batch/{escape(batch_ref, quote=True)}">查看所属批次</a>' if batch_ref else '')
              + (f'<a href="{PREFIX}licenses/{escape(row["redeemed_license"] or row["target_id"], quote=True)}">查看客户授权</a>'
                 if row["redeemed_license"] or row["target_id"] else '') + '</div></section>')
     body += '<details class="panel"><summary>查看发码与授权编号</summary><dl class="code-details">'
     return body + ''.join(f'<dt>{label}</dt><dd>{_value(value)}</dd>' for label, value in fields) + '</dl></details>'
+
+
+def batch_detail_html(batch_ref: str, rows: list[dict]) -> str:
+    first = rows[0]
+    title = product_text(first)
+    unredeemed = sum(row["status"] == "unredeemed" for row in rows)
+    codes_text = "\n".join(row["code"] for row in rows if row["history_available"] and row["code"])
+    summary = f'批次编号：{_value(batch_ref)} · 兑换截止：{_time(first["redeem_by"])} · 未兑换 {unredeemed} / {len(rows)} 个'
+    if first["note"]:
+        summary += f' · 备注：{_value(first["note"])}'
+    body = (f'<p><a href="{PREFIX}codes?tab=history">返回发码记录</a></p><section class="panel">'
+            f'<h2>批量激活码 · {_value(title)}（共 {len(rows)} 个）</h2>'
+            f'<p>{summary}</p>'
+            '<p class="hint">一行一个激活码，可直接复制或导出 TXT 导入发卡平台。每个激活码仅可成功兑换一次，请私下交付客户。</p>')
+    if codes_text:
+        body += (f'<label>完整激活码列表（共 {len(rows)} 个，一行一个）'
+                 f'<textarea id="batch-codes" class="batch-codes" readonly autocomplete="off" spellcheck="false">'
+                 f'{escape(codes_text)}</textarea></label>'
+                 '<div class="code-actions">'
+                 '<button type="button" id="copy-batch-codes">复制全部激活码</button>'
+                 f'<a class="button-link" id="download-batch-txt" href="{PREFIX}codes/batch/{escape(batch_ref, quote=True)}/export">导出 TXT</a>'
+                 f'<a href="{PREFIX}codes">继续发码</a>'
+                 '<span id="copy-status" role="status"></span></div>')
+    else:
+        body += '<p class="hint">该批次记录未保存激活码明文，无法导出或复制。</p>'
+    body += '</section>'
+    items_html = []
+    for index, row in enumerate(rows, start=1):
+        license_id = row["redeemed_license"] or row["target_id"]
+        linked = f'<a href="{PREFIX}licenses/{escape(license_id, quote=True)}">查看授权</a>' if license_id else ''
+        items_html.append(
+            f'<tr><td>{index}</td><td>{_value(STATUSES[row["status"]])}<br>'
+            f'<span class="hint">{_value(LICENSE_STATUSES.get(row["license_status"], "尚未关联授权"))}</span></td>'
+            f'<td>{_value(row["reference"])}<br><span class="hint">{_value(row["account"])}</span></td>'
+            f'<td><a href="{PREFIX}codes/{escape(row["id"], quote=True)}">查看激活码</a><br>{linked}</td></tr>'
+        )
+    body += (f'<details class="panel"><summary>逐条查看状态与管理（{len(rows)} 条）</summary><div class="scroll">'
+             '<table class="code-history"><thead><tr><th>序号</th><th>兑换 / 授权状态</th><th>业务编号 / 绑定微信</th><th>操作</th></tr></thead>'
+             f'<tbody>{"".join(items_html)}</tbody></table></div></details>')
+    return body
 
 
 def licenses_html(result: dict) -> str:

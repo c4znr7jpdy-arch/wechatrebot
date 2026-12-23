@@ -21,7 +21,7 @@ CODE_MODES = frozenset({"new", "renewal", "recovery", "migration", "rebind_credi
 PLANS = {
     "trial": {"name": "免费试用", "price_fen": 0, "months": 0, "seconds": 86400},
     "month": {"name": "月付", "price_fen": 6900, "months": 1, "seconds": 0},
-    "year": {"name": "年付", "price_fen": 69900, "months": 12, "seconds": 0},
+    "year": {"name": "年付", "price_fen": 58800, "months": 12, "seconds": 0},
 }
 MAX_LEASE_SECONDS = 86400
 ACCOUNT_PATTERN = re.compile(r"[A-Za-z0-9_.@:-]{1,128}")

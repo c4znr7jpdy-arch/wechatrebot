@@ -28,6 +28,7 @@ from .rebinding import PLAN_CREDITS as MIGRATION_CREDITS, PURCHASES, REBINDING_S
 PREVIEW_SECONDS = 300
 LEGACY_TRIAL_SECONDS = 3600
 CARD_MODES = frozenset({"duration", "rebind_credit"})
+MAX_BATCH_SIZE = 100
 _CODE = re.compile(r"WRB[A-Z2-7]{32}")
 _FINGERPRINT = re.compile(r"[a-f0-9]{64}")
 
@@ -453,6 +454,65 @@ class LicenseStore(RecordsMixin, RebindingMixin):
                         license_id=license_id, target_device=target_device)
         return {"code_id": code_id, "code": code, "plan": plan, "mode": mode,
                 "license_id": license_id, "redeem_by": redeem_by}
+
+    def issue_codes_batch(
+        self, *, reference: str, quantity: int, now: int, plan: str | None = None,
+        mode: str = "duration", redeem_by: int | None = None, actor: str = "admin",
+        rebind_credits: int = 0, note: str = "",
+    ) -> list[dict]:
+        if type(quantity) is not int or not 1 <= quantity <= MAX_BATCH_SIZE:
+            raise LicenseError("invalid_data", f"生成数量须为 1 至 {MAX_BATCH_SIZE} 的整数。")
+        if mode not in CARD_MODES:
+            raise LicenseError("invalid_data", "仅时长激活码和微信换绑次数码支持批量生成。")
+        base_reference = _text(reference, limit=120)
+        redeem_by = now + 30 * 86400 if redeem_by is None else redeem_by
+        if type(redeem_by) is not int or redeem_by <= now:
+            raise LicenseError("invalid_data", "激活码用途或兑换期限无效。")
+        if (type(rebind_credits) is not int
+                or (not 1 <= rebind_credits <= 1000 if mode == "rebind_credit" else rebind_credits != 0)
+                or not isinstance(note, str) or len(note) > 256):
+            raise LicenseError("invalid_data", "换绑次数须为 1 至 1000 的整数，备注最多 256 字。")
+        resolved_plan = "month" if mode == "rebind_credit" else (plan or "")
+        if resolved_plan not in PLANS or (mode == "duration" and resolved_plan == "trial"):
+            raise LicenseError("invalid_data", "请选择有效套餐，试用不能用于续期。")
+        item_references = [base_reference] if quantity == 1 else [
+            f"{base_reference}-{index:03d}" for index in range(1, quantity + 1)
+        ]
+        check_hashes = [_hash(base_reference), *(_hash(item) for item in item_references)]
+        cleaned_note = note.strip()
+        results: list[dict] = []
+        with self.connection(write=True) as db:
+            placeholders = ",".join("?" for _ in check_hashes)
+            if db.execute(f"SELECT 1 FROM codes WHERE reference_hash IN ({placeholders}) LIMIT 1", check_hashes).fetchone():
+                raise LicenseError("reference_used", "该人工业务编号已经发过码，请查询原记录。")
+            key = self._history_key(db, create=True)
+            for item_reference in item_references:
+                owner_ref = "auto:" + secrets.token_hex(16)
+                owner_hash = _owner(owner_ref)
+                encoded = base64.b32encode(secrets.token_bytes(20)).decode("ascii")
+                code = "WRB-" + "-".join(encoded[i:i + 8] for i in range(0, len(encoded), 8))
+                code_id = secrets.token_hex(16)
+                encrypted = encrypt_payload(
+                    key, code_id, code=code, owner_ref=owner_ref,
+                    reference=item_reference, note=cleaned_note,
+                )
+                db.execute(
+                    "INSERT INTO codes(id,digest,reference_hash,owner_hash,plan,mode,target_id,"
+                    "target_device,target_revision,reset_account,issued_at,redeem_by,encrypted_payload,rebind_credits) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (code_id, code_digest(code), _hash(item_reference), owner_hash, resolved_plan, mode,
+                     None, "", None, 0, now, redeem_by, encrypted, rebind_credits),
+                )
+                results.append({
+                    "code_id": code_id, "code": code, "plan": resolved_plan, "mode": mode,
+                    "reference": item_reference, "license_id": "", "redeem_by": redeem_by,
+                })
+            self._audit(
+                db, now, actor, "issue_code_batch" if quantity > 1 else "issue_code",
+                base_reference if quantity > 1 else results[0]["code_id"],
+                mode=mode, plan=resolved_plan, quantity=quantity, rebind_credits=rebind_credits,
+            )
+        return results
 
     @classmethod
     def _issuance_target(cls, db, mode, owner_hash, license_id, target_device, reset_account):

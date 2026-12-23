@@ -369,7 +369,7 @@ window.createPreviewApi = function (helpers) {
     const previewLicensePlans = [
       {id: "trial", name: "免费试用", price_fen: 0, duration_seconds: 86400, credits: 0},
       {id: "monthly", name: "月付", price_fen: 6900, duration_seconds: 30 * 86400, credits: 1},
-      {id: "yearly", name: "年付", price_fen: 69900, duration_seconds: 365 * 86400, credits: 10},
+      {id: "yearly", name: "年付", price_fen: 58800, duration_seconds: 365 * 86400, credits: 10},
     ];
     let previewLicenseState = licenseDemo ? licenseParams.get("license") || "unactivated" : "disabled";
     const previewTrialMode = ["trial-active", "trial-ended", "trial-used"].includes(previewLicenseState) ? previewLicenseState : "";

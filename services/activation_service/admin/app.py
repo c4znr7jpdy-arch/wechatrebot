@@ -380,6 +380,8 @@ def create_admin_app(store: LicenseStore, data_dir: Path, *, clock=time.time,
     app.router.add_post("/releases/publish", editor.publish)
     app.router.add_get("/releases/status", release_status)
     app.router.add_post("/releases/refresh", release_status)
+    app.router.add_get("/codes/batch/{batch_ref}/export", code_pages.code_batch_export)
+    app.router.add_get("/codes/batch/{batch_ref}", code_pages.code_batch_detail)
     app.router.add_get("/codes/{code_id}", code_pages.code_detail)
     app.router.add_get("/licenses/{license_id}", code_pages.license_detail)
     app.router.add_get("/contact/image", contact_image)

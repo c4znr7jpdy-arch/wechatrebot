@@ -168,6 +168,26 @@ class RecordsMixin:
             key = self._history_key(db) if row["encrypted_payload"] or row["license_note"] else None
             return self._admin_history_item(row, key, now, include_code=True)
 
+    def admin_code_batch(self, batch_reference: str, *, now: int) -> list[dict]:
+        from .store import MAX_BATCH_SIZE, _HISTORY_SELECT, _hash, _text
+
+        if type(now) is not int:
+            raise LicenseError("invalid_data", "历史查询参数无效。")
+        base_reference = _text(batch_reference, limit=120)
+        hashes = [_hash(f"{base_reference}-{index:03d}") for index in range(1, MAX_BATCH_SIZE + 1)]
+        placeholders = ",".join("?" for _ in hashes)
+        with self.connection() as db:
+            rows = db.execute(
+                f"SELECT * FROM ({_HISTORY_SELECT}) WHERE reference_hash IN ({placeholders})",
+                [now, *hashes],
+            ).fetchall()
+            if not rows:
+                raise LicenseError("code_unavailable", "找不到该批次发码记录，请核对历史记录。")
+            key = self._history_key(db) if any(row["encrypted_payload"] or row["license_note"] for row in rows) else None
+            items = [self._admin_history_item(row, key, now, include_code=True) for row in rows]
+        items.sort(key=lambda item: item["reference"])
+        return items
+
     def _history_search(self, db, query, parameters, now, search):
         from .store import _hash, code_digest
 

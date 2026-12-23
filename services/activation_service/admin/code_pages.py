@@ -5,10 +5,13 @@ import asyncio
 from html import escape
 import json
 
+from aiohttp import web
+
 from wechatrebot_manager.licensing.protocol import LicenseError
+from ..store import CARD_MODES, MAX_BATCH_SIZE
 from .auth import PREFIX
-from .codes import (FILTERS, STATUSES, checked_reference, detail_html, events_html, history_html, license_html,
-                    licenses_html, migration_help, reference_fields, tabs_html)
+from .codes import (FILTERS, STATUSES, batch_detail_html, checked_batch_reference, checked_reference, detail_html,
+                    events_html, history_html, license_html, licenses_html, migration_help, reference_fields, tabs_html)
 
 
 class CodePages:
@@ -44,10 +47,24 @@ class CodePages:
                     '<button type="button" class="secondary" data-credits="5">+5 次</button>'
                     '<button type="button" class="secondary" data-credits="10">+10 次</button></div>'
                     '<p class="hint">需要已有付费授权。只增加微信换绑次数，到期时间不变。</p></div>'
+                    f'<label>生成数量<input name="quantity" type="number" min="1" max="{MAX_BATCH_SIZE}" step="1" value="1" required></label>'
+                    '<div class="code-presets">'
+                    '<button type="button" class="secondary" data-quantity="1">1 个</button>'
+                    '<button type="button" class="secondary" data-quantity="10">10 个</button>'
+                    '<button type="button" class="secondary" data-quantity="20">20 个</button>'
+                    '<button type="button" class="secondary" data-quantity="50">50 个</button>'
+                    f'<button type="button" class="secondary" data-quantity="{MAX_BATCH_SIZE}">{MAX_BATCH_SIZE} 个</button></div>'
+                    f'<p class="hint">填 1 生成单个激活码；填 2～{MAX_BATCH_SIZE} 批量生成并支持一键复制或导出 TXT。'
+                    '发卡平台备货时，建议在下方高级设置把兑换期限改为 365 天。</p>'
                   + self.field("note", "客户备注（选填）", required=False, max_length=256,
-                               extra='placeholder="例如聊天备注或订单尾号，方便以后查找"')
+                               extra='placeholder="例如聊天备注、订单尾号或发卡平台批次名，方便以后查找"')
                   + '<details class="technical-details"><summary>高级设置</summary>'
                   + self.field("valid_days", "多少天内兑换", kind="number", extra='value="30" min="1" max="365"')
+                  + '<div class="code-presets">'
+                    '<button type="button" class="secondary" data-valid-days="30">30 天</button>'
+                    '<button type="button" class="secondary" data-valid-days="90">90 天</button>'
+                    '<button type="button" class="secondary" data-valid-days="180">180 天</button>'
+                    '<button type="button" class="secondary" data-valid-days="365">365 天</button></div>'
                   + '<p class="hint">默认 30 天内兑换。这是领取期限，不是套餐使用时长；具体截止时间会显示在生成结果中。</p></details>'
                     '<button type="submit" class="issue-primary">生成激活码</button>')
         return ('<section class="panel issue-panel"><h2>生成激活码</h2><p class="hint">选好内容，生成后复制发给客户即可。</p>'
@@ -113,15 +130,29 @@ class CodePages:
                 mode = str(form.get("mode", "duration"))
                 if action == "service" and mode not in {"migration", "recovery"}:
                     raise LicenseError("invalid_data", "请选择恢复授权或更换电脑。")
+                quantity = self._number(form.get("quantity", "1"), "生成数量", maximum=MAX_BATCH_SIZE)
+                reference = checked_reference(form, session)
+                redeem_by = now + self._number(form.get("valid_days", "30"), "兑换期限", maximum=365) * 86400
+                credits = self._number(form.get("rebind_credits", "1"), "增加次数", maximum=1000) if mode == "rebind_credit" else 0
+                if quantity > 1:
+                    if (action != "issue" or mode not in CARD_MODES or str(form.get("owner_ref", "")).strip()
+                            or str(form.get("license_id", "")).strip() or str(form.get("device", "")).strip()
+                            or form.get("reset_account") == "on"):
+                        raise LicenseError("invalid_data", "仅时长激活码和微信换绑次数码支持批量生成。")
+                    results = await asyncio.to_thread(
+                        self.store.issue_codes_batch,
+                        reference=reference, quantity=quantity, now=now, mode=mode,
+                        plan=str(form.get("plan", "")) or None, rebind_credits=credits,
+                        note=str(form.get("note", "")), redeem_by=redeem_by, actor="admin-web",
+                    )
+                    return await self.redirect(request, "codes/batch/" + reference,
+                                               f"已批量生成 {len(results)} 个激活码，可一键复制或导出 TXT。")
                 result = await asyncio.to_thread(self.store.issue_code,
                     owner_ref=str(form.get("owner_ref", "")) if action == "issue" else "",
-                    reference=checked_reference(form, session), now=now, mode=mode,
+                    reference=reference, now=now, mode=mode,
                     plan=str(form.get("plan", "")) or None, license_id=str(form.get("license_id", "")),
                     target_device=str(form.get("device", "")), reset_account=action == "issue" and form.get("reset_account") == "on",
-                    rebind_credits=self._number(form.get("rebind_credits", "1"), "增加次数", maximum=1000) if mode == "rebind_credit" else 0,
-                    note=str(form.get("note", "")),
-                    redeem_by=now + self._number(form.get("valid_days", "30"), "兑换期限", maximum=365) * 86400,
-                    actor="admin-web")
+                    rebind_credits=credits, note=str(form.get("note", "")), redeem_by=redeem_by, actor="admin-web")
                 return await self.redirect(request, "codes/" + result["code_id"], "激活码已生成，可复制交付客户。")
             if action == "compensate":
                 if form.get("confirm") != "on":
@@ -183,6 +214,28 @@ class CodePages:
         if record["redeemed_at"] is None and record["revoked_at"] is None:
             body += self._revoke_form(request["admin_session"], record["id"])
         return await self.render(request, "激活码详情", body + self._script())
+
+    async def code_batch_detail(self, request):
+        batch_ref = checked_batch_reference(request.match_info["batch_ref"])
+        records = await asyncio.to_thread(self.store.admin_code_batch, batch_ref, now=int(self.clock()))
+        await self.audit("code_batch_view", batch_ref, count=len(records))
+        body = tabs_html("history") + batch_detail_html(batch_ref, records)
+        return await self.render(request, "批量激活码", body + self._script())
+
+    async def code_batch_export(self, request):
+        batch_ref = checked_batch_reference(request.match_info["batch_ref"])
+        records = await asyncio.to_thread(self.store.admin_code_batch, batch_ref, now=int(self.clock()))
+        codes = [row["code"] for row in records if row["history_available"] and row["code"]]
+        if not codes:
+            raise LicenseError("code_unavailable", "该批次没有可导出的激活码。")
+        await self.audit("code_batch_export", batch_ref, count=len(codes))
+        filename = f"wechatrebot-codes-{batch_ref}.txt"
+        return web.Response(
+            text="\n".join(codes) + "\n",
+            content_type="text/plain",
+            charset="utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     async def license_detail(self, request):
         session, now = request["admin_session"], int(self.clock())
