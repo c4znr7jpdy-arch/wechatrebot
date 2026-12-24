@@ -154,3 +154,43 @@ def test_nested_quote_does_not_inherit_old_bot_mention(office_bridge, tmp_path):
     result = office_bridge.app.replace(result, mentions=("wxid_bot", "wxid_other"))
     result = application._ensure_quoted_wake_mention(result, "wxid_bot")
     assert result.mentions == ("wxid_other",)
+
+
+def test_quote_mentioning_duplicate_named_other_user_does_not_synthesize_bot(
+    office_bridge, tmp_path
+):
+    inner = quote_xml("普通消息", kind=1)
+    application, result = prepare_quote(
+        office_bridge, tmp_path, quote_xml(inner, prompt="@姜小妹 说话"),
+    )
+    # HOOK explicitly reported atuserlist pointing to another duplicate-named member.
+    result = office_bridge.app.replace(result, mentions=("wxid_other_same_name",))
+    updated = application._ensure_quoted_wake_mention(result, "wxid_bot")
+    assert updated.mentions == ("wxid_other_same_name",)
+
+
+def test_quote_of_duplicate_named_other_user_without_atuserlist_does_not_synthesize_bot(
+    office_bridge, tmp_path
+):
+    xml = (
+        "<msg><appmsg><title>@姜小妹 说话</title><type>57</type>"
+        "<refermsg><type>1</type><svrid>quoted-id</svrid>"
+        "<chatusr>wxid_other_same_name</chatusr><displayname>姜小妹</displayname>"
+        "<content>别人的消息</content></refermsg></appmsg></msg>"
+    )
+    application, result = prepare_quote(office_bridge, tmp_path, xml)
+    assert result.mentions == ()
+    updated = application._ensure_quoted_wake_mention(result, "wxid_bot")
+    assert updated.mentions == ()
+
+
+def test_quote_explicitly_mentioning_both_other_and_bot_keeps_bot(
+    office_bridge, tmp_path
+):
+    inner = quote_xml("普通消息", kind=1)
+    application, result = prepare_quote(
+        office_bridge, tmp_path, quote_xml(inner, prompt="@姜小妹 说话"),
+    )
+    result = office_bridge.app.replace(result, mentions=("wxid_other_same_name", "wxid_bot"))
+    updated = application._ensure_quoted_wake_mention(result, "wxid_bot")
+    assert updated.mentions == ("wxid_other_same_name", "wxid_bot")
