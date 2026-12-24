@@ -54,3 +54,18 @@ def test_missing_manager_does_not_create_or_launch_an_entry(tmp_path: Path) -> N
     assert not installed_entries.ensure_launcher_executable(tmp_path)
     with pytest.raises(FileNotFoundError, match="启动程序缺失"):
         installed_entries.launch_installed_manager(tmp_path)
+
+
+def test_active_onedir_shell_skips_copying_legacy_onefile_launcher(tmp_path: Path) -> None:
+    legacy = tmp_path / "manager" / "WeChatReBot.exe"
+    legacy.parent.mkdir()
+    legacy.write_bytes(b"legacy-onefile")
+    shell_exe = tmp_path / "shells" / "shell-1111111111111111" / "WeChatReBotShell.exe"
+    shell_exe.parent.mkdir(parents=True)
+    shell_exe.write_bytes(b"onedir-shell")
+    (tmp_path / "current.json").write_text(
+        json.dumps({"schema_version": 1, "active": "1.0.54", "shell_id": "shell-1111111111111111"}),
+        encoding="utf-8",
+    )
+    assert installed_entries.ensure_launcher_executable(tmp_path) is True
+    assert not (tmp_path / installed_entries.START_EXECUTABLE_NAME).exists()

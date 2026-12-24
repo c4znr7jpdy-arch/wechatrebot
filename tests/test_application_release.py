@@ -37,7 +37,11 @@ def test_application_builder_reuses_environment_without_scanning_or_rebuilding_i
     output = root / "artifacts/release"
     manager = root / "manager.exe"
     manager.write_bytes(b"synthetic executable")
+    shell_dir = root / "shell-dir"
+    (shell_dir / "_internal").mkdir(parents=True)
+    (shell_dir / "WeChatReBotShell.exe").write_bytes(b"MZshell")
     monkeypatch.setattr(builder, "_manager_executable", lambda *_: manager)
+    monkeypatch.setattr(builder, "_shell_bundle", lambda *_: (shell_dir, "shell-1111111111111111"))
     monkeypatch.setattr(builder, "build_environment", lambda *_a, **_k: pytest.fail("must not scan runtime"))
 
     def staging(arguments):
@@ -53,6 +57,8 @@ def test_application_builder_reuses_environment_without_scanning_or_rebuilding_i
         (path / "astrbot/__init__.py").write_text("# current application engine")
 
     def customer(path, **kwargs):
+        assert kwargs["shell_dir"] == shell_dir
+        assert kwargs["shell_id"] == "shell-1111111111111111"
         verify_payload(path / "payload.wrb")
         archive = output / "customer.zip"
         archive.write_bytes(b"synthetic customer wrapper")

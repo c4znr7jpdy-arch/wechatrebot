@@ -30,8 +30,11 @@ def test_local_plan_has_no_publish_or_service_commands(tmp_path):
         "build_distribution.py", "build_native_installer.py",
     ]
     installer = steps[-1][1]
+    assert "--shell-dir" in installer
+    assert "--manager-exe" not in installer
     assert "--payload" in installer
     assert "--payload-url" not in installer
+    assert "--mode" in steps[0][1] and "shell" in steps[0][1]
     assert str(tmp_path / "source with spaces") in steps[2][1]
 
 

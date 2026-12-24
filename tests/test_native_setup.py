@@ -233,6 +233,117 @@ def test_inno_script_uses_native_scope_download_and_downgrade_guards() -> None:
     assert "install-from-native-setup" in script
     assert "prepare-native-uninstall" in script
     assert "function InitializeUninstall: Boolean" in script
-    icons = script.split("[Icons]", 1)[1].split("[Run]", 1)[0]
-    assert icons.count('Filename: "{app}\\启动机器人.exe"') == 2
-    assert "Parameters:" not in icons
+    assert "ExtractTemporaryFiles('{tmp}\\bootstrap\\*')" in script
+    assert "function ResolveInstalledManagerExecutable" in script
+    assert "function ExtractCurrentShellId" in script
+    icon_sections = script.split("[Icons]")
+    assert len(icon_sections) == 3
+    shell_icons = icon_sections[1].split("[Run]", 1)[0]
+    assert shell_icons.count('; Filename: "{app}\\shells\\{#ShellId}\\WeChatReBotShell.exe"') == 2
+    assert "Parameters:" not in shell_icons
+    legacy_icons = icon_sections[2].split("[Run]", 1)[0]
+    assert legacy_icons.count('; Filename: "{app}\\启动机器人.exe"') == 2
+    assert "Parameters:" not in legacy_icons
+
+
+def test_native_setup_installs_onedir_shell_and_binds_active_slot(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from wechatrebot_manager.ab_layers import LAYER_MANIFEST_FILE
+    from wechatrebot_manager.version_slots import (
+        SHELL_EXECUTABLE_NAME,
+        active_manager_executable,
+        read_current_slot,
+    )
+
+    install = tmp_path / "install"
+    payload = tmp_path / "payload"
+    shell_src = tmp_path / "bootstrap-shell"
+    (shell_src / "_internal").mkdir(parents=True)
+    (shell_src / SHELL_EXECUTABLE_NAME).write_bytes(b"MZ-onedir-shell")
+    (shell_src / "_internal" / "python313.dll").write_bytes(b"py313-dll")
+
+    payload_files = {
+        "manager/src/wechatrebot_manager/__init__.py": b'__version__ = "1.0.54"\n',
+        "app/astrbot/data/cmd_config.json": json.dumps({
+            "admins_id": [], "persona": [], "provider": [], "provider_sources": [],
+        }).encode(),
+    }
+    for name, content in payload_files.items():
+        target = payload / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    (payload / "release-manifest.json").write_text(json.dumps({
+        "schema_version": 1,
+        "release_version": "1.0.54",
+        "files": [{"path": name, "sha256": hashlib.sha256(content).hexdigest()}
+                  for name, content in payload_files.items()],
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(installer, "validate_install_path", lambda path, **_kwargs: InstallPathValidation(
+        Path(path), (), (), 10 * 1024**3,
+    ))
+    monkeypatch.setattr(installer, "save_install_location", lambda _root: None)
+
+    result = native_setup.install_from_native_setup(
+        payload,
+        install,
+        shell_dir=shell_src,
+        shell_id="shell-abcdef1234567890",
+    )
+
+    assert result["ok"] is True
+    assert result["shell_id"] == "shell-abcdef1234567890"
+    installed_exe = install / "shells" / "shell-abcdef1234567890" / SHELL_EXECUTABLE_NAME
+    assert installed_exe.read_bytes() == b"MZ-onedir-shell"
+    assert (install / "shells" / "shell-abcdef1234567890" / "_internal" / "python313.dll").read_bytes() == b"py313-dll"
+    manifest = json.loads(
+        (install / "shells" / "shell-abcdef1234567890" / LAYER_MANIFEST_FILE).read_text(encoding="utf-8")
+    )
+    assert manifest["layer"] == "shell"
+    assert manifest["shell_id"] == "shell-abcdef1234567890"
+    slot = read_current_slot(install)
+    assert slot is not None
+    assert slot["active"] == "1.0.54"
+    assert slot["shell_id"] == "shell-abcdef1234567890"
+    assert active_manager_executable(install) == installed_exe.resolve()
+    assert not (install / "启动机器人.exe").exists()
+
+
+def test_native_setup_shell_upgrade_refreshes_shortcuts(monkeypatch, tmp_path: Path) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / native_setup.INSTALL_MARKER).write_text('{"schema_version": 1, "state": "ready"}', encoding="utf-8")
+    shell_src = tmp_path / "shell-src"
+    (shell_src / "_internal").mkdir(parents=True)
+    (shell_src / "WeChatReBotShell.exe").write_bytes(b"MZ-shell-v2")
+    (shell_src / "_internal" / "dep.dll").write_bytes(b"dep")
+
+    refreshed: list[Path] = []
+    monkeypatch.setattr(native_setup, "stop_installation_processes", lambda _root: 1)
+    monkeypatch.setattr(
+        native_setup,
+        "perform_install",
+        lambda request, **_kw: SimpleNamespace(files=(object(),)),
+    )
+    monkeypatch.setattr(
+        native_setup,
+        "refresh_windows_shortcuts",
+        lambda root, **_kw: refreshed.append(Path(root)) or True,
+    )
+    (install / "versions" / "1.0.54" / "manager" / "src" / "wechatrebot_manager").mkdir(parents=True)
+    (install / "current.json").write_text(
+        json.dumps({"schema_version": 1, "active": "1.0.54", "shell_id": ""}),
+        encoding="utf-8",
+    )
+
+    result = native_setup.install_from_native_setup(
+        tmp_path / "payload",
+        install,
+        shell_dir=shell_src,
+        shell_id="shell-2222222222222222",
+    )
+
+    assert result["ok"] is True
+    assert result["shell_id"] == "shell-2222222222222222"
+    assert refreshed == [install.resolve()]

@@ -419,3 +419,37 @@ def test_version_slot_path_resolution_helpers(monkeypatch, tmp_path: Path) -> No
     assert app_shell._asset_root() == bundled_ui
     monkeypatch.setenv("WECHATREBOT_FROZEN_SHELL", "1")
     assert app_shell._asset_root() == Path(app_shell.__file__).with_name("app_webui")
+
+
+def test_shell_entry_bootstraps_install_from_native_setup_using_payload_src(
+    monkeypatch, tmp_path: Path
+) -> None:
+    shell_entry = _load_script("shell_entry.py")
+    payload = tmp_path / "staging-payload"
+    pkg_dir = payload / "manager" / "src" / "wechatrebot_manager"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    fresh_install = tmp_path / "brand-new-install"
+
+    seen: list[tuple[list[str], str]] = []
+    fake_cli = SimpleNamespace(
+        main=lambda argv: seen.append((list(argv), sys.path[0])) or 0
+    )
+    fake_pkg = SimpleNamespace(cli=fake_cli)
+    monkeypatch.setitem(sys.modules, "wechatrebot_manager", fake_pkg)
+    monkeypatch.setitem(sys.modules, "wechatrebot_manager.cli", fake_cli)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.delenv("WECHATREBOT_INSTALL_ROOT", raising=False)
+    monkeypatch.delenv("WECHATREBOT_VERSION_ROOT", raising=False)
+
+    args = [
+        "install-from-native-setup",
+        "--payload",
+        str(payload),
+        "--install-root",
+        str(fresh_install),
+    ]
+    assert shell_entry.main(args) == 0
+    assert seen == [(args, str((payload / "manager" / "src").resolve()))]
+    assert os.environ["WECHATREBOT_VERSION_ROOT"] == str(payload.resolve())
+    assert os.environ["WECHATREBOT_INSTALL_ROOT"] == str(fresh_install.resolve())
