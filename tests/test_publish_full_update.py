@@ -160,3 +160,56 @@ def test_native_customer_package_uses_standard_setup_and_pinned_payload(
             "WeChatReBot-Setup-0.9.8.exe",
             "安装说明.txt",
         }
+
+
+def test_native_customer_package_uses_onedir_shell_when_provided(
+    monkeypatch, tmp_path: Path
+) -> None:
+    module = _publisher()
+    package_root = tmp_path / "package"
+    package_root.mkdir()
+    shell_dir = tmp_path / "shell"
+    (shell_dir / "_internal").mkdir(parents=True)
+    (shell_dir / "WeChatReBotShell.exe").write_bytes(b"MZshell")
+    (shell_dir / "_internal" / "runtime.dll").write_bytes(b"dll")
+    init_bytes = b'__version__ = "1.0.54"\n'
+    payload = package_root / "payload.wrb"
+    with zipfile.ZipFile(payload, "w") as archive:
+        archive.writestr("manager/src/wechatrebot_manager/__init__.py", init_bytes)
+        archive.writestr(
+            "release-manifest.json",
+            json.dumps({
+                "schema_version": 1,
+                "release_version": "1.0.54",
+                "files": [{
+                    "path": "manager/src/wechatrebot_manager/__init__.py",
+                    "sha256": hashlib.sha256(init_bytes).hexdigest(),
+                }],
+            }),
+        )
+    output = tmp_path / "artifacts" / "publish"
+    commands: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        commands.append(argv)
+        setup_root = Path(argv[argv.index("--output") + 1])
+        setup_root.mkdir(parents=True, exist_ok=True)
+        (setup_root / "WeChatReBot-Setup-1.0.54.exe").write_bytes(b"MZsetup")
+
+    monkeypatch.setattr(module, "_run", fake_run)
+    package = module._customer_package_from_output(
+        package_root,
+        version="1.0.54",
+        asset_prefix="https://github.com/o/r/releases/download/v1.0.54",
+        native=True,
+        shell_dir=shell_dir,
+        shell_id="shell-deadbeef01234567",
+        output_root=output,
+    )
+
+    assert package.installer is not None
+    assert package.installer["bootstrap"] == "onedir-shell"
+    assert package.installer["shell_id"] == "shell-deadbeef01234567"
+    assert "--shell-dir" in commands[0]
+    assert "--shell-id" in commands[0]
+    assert "--manager-exe" not in commands[0]
