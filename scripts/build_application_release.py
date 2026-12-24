@@ -58,6 +58,16 @@ def build_engine(root: Path, output: Path, environment, *, wheelhouse: Path | No
     build_runtime._assert_runtime_boundary(output)
 
 
+def _shell_bundle(root: Path, output: Path, shell_build: Path | None = None) -> tuple[Path, str]:
+    import build_layered_release
+
+    return build_layered_release.resolve_shell_directory(
+        root,
+        output,
+        shell_build=shell_build,
+    )
+
+
 def build_application(args, *, root: Path, output: Path, version: str, channel, prefix: str, live_version: str):
     private = build_update_release._signing_key(args.private_key)
     previous_path = args.environment_manifest or root / "artifacts/runtime-environment/latest.json"
@@ -125,7 +135,8 @@ def build_application(args, *, root: Path, output: Path, version: str, channel, 
     customer_root.mkdir()
     build_distribution._write_payload_archive(staging, customer_root / "payload.wrb")
     installer_prefix = (getattr(args, "installer_asset_prefix", None) or prefix).rstrip("/")
+    shell_dir, shell_id = _shell_bundle(root, output, getattr(args, "shell_build", None))
     customer = full._native_customer_package_from_output(customer_root, version=version, asset_prefix=installer_prefix,
-        manager_exe=manager, output_root=output, build_installer=True)
+        manager_exe=manager, shell_dir=shell_dir, shell_id=shell_id, output_root=output, build_installer=True)
     assets.extend([release.archive_path, customer.archive_path, customer.checksum_path, customer.payload_path])
     return release, assets

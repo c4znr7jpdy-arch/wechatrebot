@@ -3,8 +3,14 @@
 #endif
 
 #ifndef UpdateUI
-  #ifndef ManagerExe
-    #error ManagerExe is required
+  #ifdef ShellDir
+    #ifndef ShellId
+      #error ShellId is required when ShellDir is defined
+    #endif
+  #else
+    #ifndef ManagerExe
+      #error ShellDir or ManagerExe is required
+    #endif
   #endif
 
   #ifdef PayloadUrl
@@ -84,7 +90,11 @@ AppMutex=WeChatReBotManagerMutex
 #endif
 SetupIconFile=..\src\wechatrebot_manager\app_webui\assets\app-icon.ico
 #ifndef UpdateUI
+#ifdef ShellDir
+UninstallDisplayIcon={app}\shells\{#ShellId}\WeChatReBotShell.exe
+#else
 UninstallDisplayIcon={app}\manager\WeChatReBot.exe
+#endif
 Compression=lzma2/ultra64
 SolidCompression=yes
 ArchiveExtraction=full
@@ -106,17 +116,30 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.i
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加选项："; Flags: unchecked
 
 [Files]
+#ifdef ShellDir
+Source: "{#ShellDir}\*"; DestDir: "{tmp}\bootstrap"; Flags: recursesubdirs createallsubdirs dontcopy noencryption
+#else
 Source: "{#ManagerExe}"; DestDir: "{tmp}"; DestName: "WeChatReBot-bootstrap.exe"; Flags: dontcopy noencryption
+#endif
 #ifndef OnlinePayload
 Source: "{#PayloadArchive}"; DestDir: "{tmp}"; DestName: "payload.zip"; Flags: dontcopy noencryption
 #endif
 
+#ifdef ShellDir
+[Icons]
+Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\shells\{#ShellId}\WeChatReBotShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\shells\{#ShellId}\WeChatReBotShell.exe"
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\shells\{#ShellId}\WeChatReBotShell.exe"; WorkingDir: "{app}"; IconFilename: "{app}\shells\{#ShellId}\WeChatReBotShell.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\shells\{#ShellId}\WeChatReBotShell.exe"; Description: "启动 {#ProductName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+#else
 [Icons]
 Name: "{autoprograms}\{#ProductName}"; Filename: "{app}\启动机器人.exe"; WorkingDir: "{app}"; IconFilename: "{app}\manager\WeChatReBot.exe"
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\启动机器人.exe"; WorkingDir: "{app}"; IconFilename: "{app}\manager\WeChatReBot.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\启动机器人.exe"; Description: "启动 {#ProductName}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+#endif
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
@@ -258,24 +281,47 @@ end;
 
 function InstallVerifiedPayload: Boolean;
 var
+  BootstrapDir: String;
+  BootstrapExe: String;
   ExitCode: Integer;
+#ifdef ShellDir
+  ExtractedCount: Integer;
+#endif
   Params: String;
   Status: AnsiString;
   StatusFile: String;
 begin
-  ExtractTemporaryFile('WeChatReBot-bootstrap.exe');
   StatusFile := ExpandConstant('{tmp}\native-install-status.json');
+#ifdef ShellDir
+  BootstrapDir := ExpandConstant('{tmp}\bootstrap');
+  BootstrapExe := BootstrapDir + '\WeChatReBotShell.exe';
+  ExtractedCount := ExtractTemporaryFiles('{tmp}\bootstrap\*');
+  Log(Format('Extracted onedir bootstrap files=%d exe=%d', [ExtractedCount, Ord(FileExists(BootstrapExe))]));
+  if (ExtractedCount <= 0) or (not FileExists(BootstrapExe)) then
+  begin
+    Result := False;
+    Exit;
+  end;
+  Params := 'install-from-native-setup --payload "' + PayloadStagingPath +
+    '" --install-root "' + RemoveBackslashUnlessRoot(WizardDirValue) +
+    '" --shell-dir "' + BootstrapDir +
+    '" --shell-id "{#ShellId}" --status-file "' + StatusFile + '"';
+#else
+  BootstrapDir := ExpandConstant('{tmp}');
+  BootstrapExe := BootstrapDir + '\WeChatReBot-bootstrap.exe';
+  ExtractTemporaryFile('WeChatReBot-bootstrap.exe');
   Params := 'install-from-native-setup --payload "' + PayloadStagingPath +
     '" --install-root "' + RemoveBackslashUnlessRoot(WizardDirValue) +
     '" --status-file "' + StatusFile + '"';
+#endif
   InstallPage.Show;
   InstallPage.Animate;
   ExitCode := -1;
   try
     Result := Exec(
-      ExpandConstant('{tmp}\WeChatReBot-bootstrap.exe'),
+      BootstrapExe,
       Params,
-      ExpandConstant('{tmp}'),
+      BootstrapDir,
       SW_HIDE,
       ewWaitUntilTerminated,
       ExitCode) and (ExitCode = 0);
@@ -300,6 +346,105 @@ begin
   end;
 end;
 
+function IsSafeSlotChar(Ch: Char): Boolean;
+begin
+  Result :=
+    ((Ch >= 'A') and (Ch <= 'Z')) or
+    ((Ch >= 'a') and (Ch <= 'z')) or
+    ((Ch >= '0') and (Ch <= '9')) or
+    (Ch = '.') or (Ch = '_') or (Ch = '-');
+end;
+
+function ExtractCurrentShellId(const Root: String): String;
+var
+  Raw: AnsiString;
+  Content: String;
+  Index: Integer;
+  Len: Integer;
+  Candidate: String;
+begin
+  Result := '';
+  if not LoadStringFromFile(Root + '\current.json', Raw) then
+    Exit;
+  Content := String(Raw);
+  Index := Pos('"shell_id"', Content);
+  if Index <= 0 then
+    Exit;
+  Index := Index + Length('"shell_id"');
+  Len := Length(Content);
+  while (Index <= Len) and ((Content[Index] = ' ') or (Content[Index] = #9) or (Content[Index] = #13) or (Content[Index] = #10)) do
+    Index := Index + 1;
+  if (Index > Len) or (Content[Index] <> ':') then
+    Exit;
+  Index := Index + 1;
+  while (Index <= Len) and ((Content[Index] = ' ') or (Content[Index] = #9) or (Content[Index] = #13) or (Content[Index] = #10)) do
+    Index := Index + 1;
+  if (Index > Len) or (Content[Index] <> '"') then
+    Exit;
+  Index := Index + 1;
+  Candidate := '';
+  while (Index <= Len) and (Content[Index] <> '"') do
+  begin
+    if not IsSafeSlotChar(Content[Index]) then
+      Exit;
+    Candidate := Candidate + Content[Index];
+    if Length(Candidate) > 64 then
+      Exit;
+    Index := Index + 1;
+  end;
+  if (Index > Len) or (Content[Index] <> '"') then
+    Exit;
+  if (Candidate <> '') and (Pos('..', Candidate) = 0) then
+    Result := Candidate;
+end;
+
+function ResolveInstalledManagerExecutable(const Root: String): String;
+var
+  ShellId: String;
+  Candidate: String;
+  FindRec: TFindRec;
+begin
+  ShellId := ExtractCurrentShellId(Root);
+  if ShellId <> '' then
+  begin
+    Candidate := Root + '\shells\' + ShellId + '\WeChatReBotShell.exe';
+    if FileExists(Candidate) then
+    begin
+      Result := Candidate;
+      Exit;
+    end;
+  end;
+#ifdef ShellId
+  Candidate := Root + '\shells\{#ShellId}\WeChatReBotShell.exe';
+  if FileExists(Candidate) then
+  begin
+    Result := Candidate;
+    Exit;
+  end;
+#endif
+  if FindFirst(Root + '\shells\*', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+          (FindRec.Name <> '.') and (FindRec.Name <> '..') and
+          (Pos('.staging-', FindRec.Name) <> 1) then
+        begin
+          Candidate := Root + '\shells\' + FindRec.Name + '\WeChatReBotShell.exe';
+          if FileExists(Candidate) then
+          begin
+            Result := Candidate;
+            Exit;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  Result := Root + '\manager\WeChatReBot.exe';
+end;
+
 function InitializeUninstall: Boolean;
 var
   ExitCode: Integer;
@@ -313,7 +458,7 @@ begin
   StatusFile := ExpandConstant('{tmp}\native-uninstall-status.json');
   Params := 'prepare-native-uninstall --install-root "' + Root +
     '" --status-file "' + StatusFile + '"';
-  Executable := Root + '\manager\WeChatReBot.exe';
+  Executable := ResolveInstalledManagerExecutable(Root);
   ExitCode := -1;
   Log('Native uninstall precheck: ' + Executable + ' ' + Params);
   Result := Exec(

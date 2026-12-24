@@ -7,7 +7,7 @@ import subprocess
 import sys
 import uuid
 
-from .version_slots import active_manager_executable
+from .version_slots import SHELL_EXECUTABLE_NAME, active_manager_executable
 
 
 START_EXECUTABLE_NAME = "启动机器人.exe"
@@ -47,10 +47,13 @@ def copy_manager_executable(root: Path, name: str, source: Path) -> bool:
 
 def ensure_launcher_executable(install_root: str | Path) -> bool:
     root = Path(install_root).expanduser().resolve()
+    active = active_manager_executable(root)
+    if active is not None and active.name == SHELL_EXECUTABLE_NAME:
+        return True
     legacy = root / "manager" / "WeChatReBot.exe"
     if legacy.is_file():
         return copy_manager_executable(root, START_EXECUTABLE_NAME, legacy)
-    return active_manager_executable(root) is not None
+    return active is not None
 
 
 def is_start_entrypoint(executable: str | Path | None = None) -> bool:

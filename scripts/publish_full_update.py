@@ -100,18 +100,22 @@ def _customer_package_from_output(
     asset_prefix: str,
     native: bool = False,
     manager_exe: Path | None = None,
+    shell_dir: Path | None = None,
+    shell_id: str | None = None,
     output_root: Path | None = None,
     build_installer: bool = True,
 ) -> BuiltCustomerPackage:
     prefix = asset_prefix.rstrip("/")
     if native:
-        if manager_exe is None or output_root is None:
-            raise ValueError("标准安装器构建缺少管理器或输出目录")
+        if (shell_dir is None and manager_exe is None) or output_root is None:
+            raise ValueError("标准安装器构建缺少管理器/运行壳或输出目录")
         return _native_customer_package_from_output(
             package_root,
             version=version,
             asset_prefix=prefix,
             manager_exe=manager_exe,
+            shell_dir=shell_dir,
+            shell_id=shell_id,
             output_root=output_root,
             build_installer=build_installer,
         )
@@ -218,16 +222,45 @@ def _native_customer_package_from_output(
     *,
     version: str,
     asset_prefix: str,
-    manager_exe: Path,
+    manager_exe: Path | None = None,
+    shell_dir: Path | None = None,
+    shell_id: str | None = None,
     output_root: Path,
     build_installer: bool,
 ) -> BuiltCustomerPackage:
-    manager = manager_exe.expanduser().resolve()
     payload = package_root / "payload.wrb"
-    if not manager.is_file() or not payload.is_file():
-        raise ValueError("标准安装器缺少管理器或完整载荷")
-    if not build_native_installer._offline_manager_matches(payload, manager):
-        raise ValueError("标准安装器引导管理器与在线载荷中的管理器不一致")
+    if not payload.is_file():
+        raise ValueError("标准安装器缺少完整载荷")
+
+    bootstrap_args: list[str]
+    installer_extra: dict[str, object] = {}
+    if shell_dir is not None:
+        resolved_shell_dir, resolved_shell_id = build_native_installer._validate_shell_dir(
+            shell_dir, shell_id
+        )
+        if not build_native_installer._offline_payload_has_manager_source(payload):
+            raise ValueError("标准安装器在线载荷中的管理器源码校验失败")
+        bootstrap_args = [
+            "--shell-dir",
+            str(resolved_shell_dir),
+            "--shell-id",
+            resolved_shell_id,
+        ]
+        installer_extra = {
+            "bootstrap": "onedir-shell",
+            "shell_id": resolved_shell_id,
+        }
+    else:
+        if manager_exe is None:
+            raise ValueError("标准安装器缺少管理器或运行壳")
+        manager = manager_exe.expanduser().resolve()
+        if not manager.is_file():
+            raise ValueError("标准安装器缺少管理器或完整载荷")
+        if not build_native_installer._offline_manager_matches(payload, manager):
+            raise ValueError("标准安装器引导管理器与在线载荷中的管理器不一致")
+        bootstrap_args = ["--manager-exe", str(manager)]
+        installer_extra = {"bootstrap": "legacy-onefile"}
+
     with zipfile.ZipFile(payload) as archive:
         manifest = json.loads(archive.read("release-manifest.json"))
     if manifest.get("release_version") != version:
@@ -244,8 +277,7 @@ def _native_customer_package_from_output(
             [
                 sys.executable,
                 str(SCRIPTS_ROOT / "build_native_installer.py"),
-                "--manager-exe",
-                str(manager),
+                *bootstrap_args,
                 "--payload-url",
                 payload_url,
                 "--payload-sha256",
@@ -278,6 +310,7 @@ def _native_customer_package_from_output(
             "payload_size": named_payload.stat().st_size,
             "payload_sha256": digest,
             "windows_code_signed": False,
+            **installer_extra,
         },
         payload_path=named_payload,
         payload_url=payload_url,

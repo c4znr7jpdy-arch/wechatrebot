@@ -99,6 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     native_install.add_argument("--payload", type=Path, required=True)
     native_install.add_argument("--install-root", type=Path, required=True)
+    native_install.add_argument("--shell-dir", type=Path)
+    native_install.add_argument("--shell-id")
     native_install.add_argument("--status-file", type=Path)
     native_uninstall = subparsers.add_parser(
         "prepare-native-uninstall", help=argparse.SUPPRESS
@@ -159,7 +161,12 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             if args.command == "install-from-native-setup":
-                result = install_from_native_setup(args.payload, args.install_root)
+                result = install_from_native_setup(
+                    args.payload,
+                    args.install_root,
+                    shell_dir=args.shell_dir,
+                    shell_id=args.shell_id,
+                )
             else:
                 result = prepare_native_uninstall(args.install_root)
             exit_code = 0

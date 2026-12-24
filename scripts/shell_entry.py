@@ -211,6 +211,19 @@ def _cli_install_root(argv: list[str]) -> Path | None:
     return None
 
 
+def _cli_payload_root(argv: list[str]) -> Path | None:
+    if argv[:1] != ["install-from-native-setup"]:
+        return None
+    for index, token in enumerate(argv[1:], start=1):
+        if token == "--payload" and index + 1 < len(argv):
+            return Path(argv[index + 1]).expanduser().resolve()
+        if token.startswith("--payload="):
+            value = token.split("=", 1)[1]
+            if value:
+                return Path(value).expanduser().resolve()
+    return None
+
+
 def discover_install_root(
     argv: list[str], executable: str | Path | None = None,
 ) -> Path | None:
@@ -489,7 +502,13 @@ def main(argv: list[str] | None = None) -> int:
     rollback_forwarded = os.environ.get("WECHATREBOT_SHELL_ROLLBACK_FORWARDED") == "1"
     current_shell = _current_shell_id(executable)
 
-    if install_root is not None:
+    payload_root = _cli_payload_root(values)
+    if payload_root is not None:
+        payload_src = _checked_child(payload_root, "manager", "src")
+        if payload_src is not None and (payload_src / "wechatrebot_manager").is_dir():
+            version_root = payload_root
+
+    if version_root is None and install_root is not None:
         slot = _read_current_slot(install_root)
         if slot is not None and normal_gui:
             target_shell = str(slot.get("shell_id") or "")
@@ -556,10 +575,11 @@ def main(argv: list[str] | None = None) -> int:
             if legacy_src is not None and (legacy_src / "wechatrebot_manager").is_dir():
                 version_root = install_root
 
-    if version_root is not None and install_root is not None:
+    if version_root is not None:
         manager_src = str((version_root / "manager" / "src").resolve())
         sys.path[:] = [manager_src, *(p for p in sys.path if p != manager_src)]
-        os.environ["WECHATREBOT_INSTALL_ROOT"] = str(install_root)
+        if install_root is not None:
+            os.environ["WECHATREBOT_INSTALL_ROOT"] = str(install_root)
         os.environ["WECHATREBOT_VERSION_ROOT"] = str(version_root)
         if getattr(sys, "frozen", False):
             os.environ["WECHATREBOT_FROZEN_SHELL"] = "1"

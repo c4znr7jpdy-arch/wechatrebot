@@ -178,6 +178,70 @@ def build_shell_layer(
     return shell_entry, [archive]
 
 
+def resolve_shell_directory(
+    root: Path,
+    output: Path,
+    *,
+    shell_entry: dict[str, object] | None = None,
+    shell_build: Path | None = None,
+) -> tuple[Path, str]:
+    """Return a validated local --onedir WeChatReBotShell directory and shell_id."""
+    expected_id = str((shell_entry or {}).get("id") or "").upper()
+    expected_shell_id = str((shell_entry or {}).get("shell_id") or "").strip()
+
+    candidates: list[Path] = []
+    if shell_build is not None:
+        candidates.append(shell_build.expanduser().resolve())
+    candidates.append(output / "shell-build")
+    if expected_shell_id:
+        candidates.append(root / "artifacts" / "layered-release" / "shells" / expected_shell_id)
+
+    for candidate in candidates:
+        manifest_path = candidate / "shell-build-manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+                shell_dir = Path(str(manifest.get("shell_dir") or candidate / "dist" / "WeChatReBotShell")).resolve()
+                if (shell_dir / SHELL_EXECUTABLE_NAME).is_file():
+                    cid = str(manifest.get("id") or "").upper()
+                    sid = str(manifest.get("shell_id") or expected_shell_id)
+                    if not expected_id or cid == expected_id:
+                        return shell_dir, sid
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                pass
+        elif (candidate / SHELL_EXECUTABLE_NAME).is_file():
+            layer_manifest = candidate / LAYER_MANIFEST_FILE
+            if layer_manifest.is_file():
+                try:
+                    manifest = json.loads(layer_manifest.read_text(encoding="utf-8-sig"))
+                    cid = str(manifest.get("id") or "").upper()
+                    sid = str(manifest.get("shell_id") or expected_shell_id or candidate.name)
+                    if not expected_id or cid == expected_id:
+                        return candidate.resolve(), sid
+                except (OSError, UnicodeError, json.JSONDecodeError):
+                    pass
+
+    build_dir = output / "installer-shell-build"
+    command = [
+        sys.executable,
+        str(root / "scripts" / "build_manager.py"),
+        "--mode",
+        "shell",
+        "--output",
+        str(build_dir),
+        "--host-python",
+        sys.executable,
+    ]
+    cached_python = _select_build_python(root)
+    if cached_python is not None:
+        command.extend(["--build-python", str(cached_python)])
+    subprocess.run(command, cwd=root, check=True)
+    manifest = json.loads((build_dir / "shell-build-manifest.json").read_text(encoding="utf-8-sig"))
+    shell_dir = Path(str(manifest.get("shell_dir") or build_dir / "dist" / "WeChatReBotShell")).resolve()
+    sid = str(manifest.get("shell_id") or expected_shell_id)
+    return shell_dir, sid
+
+
 def build_application_layers(
     staging: Path,
     output: Path,
@@ -432,11 +496,19 @@ def build_layered_application(
         customer_root.mkdir(parents=True, exist_ok=True)
         build_distribution._write_payload_archive(staging, customer_root / "payload.wrb")
         installer_prefix = (getattr(args, "installer_asset_prefix", None) or prefix).rstrip("/")
+        installer_shell_dir, installer_shell_id = resolve_shell_directory(
+            root,
+            output,
+            shell_entry=shell_entry,
+            shell_build=getattr(args, "shell_build", None),
+        )
         customer = full._native_customer_package_from_output(
             customer_root,
             version=version,
             asset_prefix=installer_prefix,
             manager_exe=manager_exe,
+            shell_dir=installer_shell_dir,
+            shell_id=installer_shell_id,
             output_root=output,
             build_installer=True,
         )
@@ -516,4 +588,5 @@ __all__ = [
     "build_application_layers",
     "build_layered_application",
     "build_shell_layer",
+    "resolve_shell_directory",
 ]

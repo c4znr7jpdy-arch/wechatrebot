@@ -20,20 +20,20 @@ from source_inputs import verify_source_inputs
 
 def build_steps(source: Path, output: Path, wheelhouse: Path | None = None,
                 runtime: Path | None = None, build_python: Path | None = None) -> list[tuple[str, list[str]]]:
-    manager = output / "manager-build" / "dist" / "WeChatReBot.exe"
+    shell_dir = output / "shell-build" / "dist" / "WeChatReBotShell"
     def command(script: str, *args: object) -> list[str]:
         return [sys.executable, str(ROOT / "scripts" / script), *map(str, args)]
     steps = [
-        ("1-manager", command("build_manager.py", "--output", output / "manager-build",
+        ("1-manager", command("build_manager.py", "--mode", "shell", "--output", output / "shell-build",
                               *(["--build-python", build_python] if build_python else []))),
         ("2-runtime", command("build_runtime.py", "--output", output / "runtime-build",
                               *(["--wheelhouse", wheelhouse] if wheelhouse else []))),
         ("3-staging", command("build_staging.py", "--source-root", source,
                               "--runtime-root", runtime or output / "runtime-build",
-                              "--manager-exe", manager, "--output", output / "staging")),
+                              "--output", output / "staging")),
         ("4-payload", command("build_distribution.py", "--payload", output / "staging",
                               "--output", output / "payload-build")),
-        ("5-installer", command("build_native_installer.py", "--manager-exe", manager,
+        ("5-installer", command("build_native_installer.py", "--shell-dir", shell_dir,
                                 "--payload", output / "payload-build" / "payload.wrb",
                                 "--output", output / "installer")),
     ]
@@ -106,8 +106,14 @@ def select_build_python(root: Path) -> Path | None:
         "assert all(m.version(name)==version for name,version in pins)"
     )
     for tree in worktree_roots(root):
-        candidates = sorted((tree / "artifacts").glob("*/manager-build/build-venv/Scripts/python.exe"),
-                            key=lambda p: p.stat().st_mtime, reverse=True)
+        candidates = sorted(
+            [
+                *(tree / "artifacts").glob("*/manager-build/build-venv/Scripts/python.exe"),
+                *(tree / "artifacts").glob("*/shell-build/build-venv/Scripts/python.exe"),
+            ],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         for candidate in candidates:
             try:
                 result = subprocess.run([str(candidate), "-c", probe,

@@ -744,6 +744,9 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
                 if not result:
                     return self._ok({"cancelled": True})
                 selected = str(result[0])
+            selected_path = Path(os.path.expandvars(os.path.expanduser(selected)))
+            if selected_path.is_dir() and (selected_path / "Weixin.exe").is_file():
+                selected = str(selected_path / "Weixin.exe")
             item = validate_wechat_executable(selected)
             if not item.supported:
                 code = "11002" if item.path.is_file() else "11001"
