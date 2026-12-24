@@ -1,0 +1,397 @@
+diff --git a/core/angel_heart_status.py b/core/angel_heart_status.py
+index c43edf7..599249b 100644
+--- a/core/angel_heart_status.py
++++ b/core/angel_heart_status.py
+@@ -13,8 +13,10 @@ except ImportError:
+ 
+ from .utils.message_hits import (
+     extract_plain_body_from_components,
++    inspect_at_targets,
+     metadata_has_hit,
+     parse_pipe_phrases,
++    strip_other_at_mentions,
+ )
+ 
+ 
+@@ -249,23 +251,15 @@ class StatusChecker:
+                 return False
+ 
+             # 兜底：当前事件组件上直接判定，不使用 outline
++            at_other_ids = []
++            at_other_names = []
+             try:
+                 self_id = str(event.get_self_id())
+-                for component in event.get_messages() or []:
+-                    cls_name = component.__class__.__name__
+-                    # 引用自己发的消息视为点名（与 main._should_process 口径一致）
+-                    sender_id = getattr(component, "sender_id", None)
+-                    if (
+-                        sender_id is not None
+-                        and str(sender_id) == self_id
+-                        and "Reply" in cls_name
+-                    ):
+-                        return True
+-                    qq = getattr(component, "qq", None)
+-                    if qq is None:
+-                        continue
+-                    if str(qq) == self_id and ("At" in cls_name or "at" in cls_name.lower()):
+-                        return True
++                is_at_self, _has_at_all, at_other_ids, at_other_names = inspect_at_targets(
++                    event.get_messages() or [], self_id
++                )
++                if is_at_self:
++                    return True
+             except Exception:
+                 pass
+ 
+@@ -280,11 +274,35 @@ class StatusChecker:
+                     body_text = extract_plain_body_from_components(event.get_messages() or [])
+                 except Exception:
+                     body_text = ""
++            if at_other_ids:
++                cm = self.config_manager.for_chat(chat_id)
++                aliases = parse_pipe_phrases(cm.alias)
++                body_text = strip_other_at_mentions(
++                    body_text,
++                    other_names=at_other_names,
++                    alias_phrases=aliases,
++                )
+             return self._detect_wake_word(body_text, chat_id)
+         except Exception as e:
+             logger.debug(f"AngelHeart: 当前事件点名判定失败: {e}")
+             return False
+ 
++    def is_event_at_other_only(self, event) -> bool:
++        """判断当前事件是否明确仅 @ 了其他群友（未 @ 自己、未引用自己）。"""
++        try:
++            metadata = None
++            if hasattr(event, "get_extra"):
++                metadata = event.get_extra("angelheart_message_metadata", None)
++            if isinstance(metadata, dict) and "at_other_only" in metadata:
++                return bool(metadata.get("at_other_only"))
++            self_id = str(event.get_self_id() or "")
++            is_at_self, _has_at_all, at_other_ids, _names = inspect_at_targets(
++                event.get_messages() or [], self_id
++            )
++            return bool(at_other_ids and not is_at_self)
++        except Exception:
++            return False
++
+     def _is_silenced(self, chat_id: str) -> bool:
+         """检查是否处于闭嘴状态"""
+         current_time = time.time()
+diff --git a/core/utils/message_hits.py b/core/utils/message_hits.py
+index c830b97..31ffbd5 100644
+--- a/core/utils/message_hits.py
++++ b/core/utils/message_hits.py
+@@ -6,7 +6,17 @@
+ 
+ from __future__ import annotations
+ 
+-from typing import Any, Dict, Iterable, List, Sequence
++import re
++from typing import Any, Dict, Iterable, List, Sequence, Tuple
++
++_MENTION_PREFIX_BOUNDARY = r"(?<![A-Za-z0-9_])"
++_MENTION_SUFFIX_BOUNDARY = r"(?=$|[\s\u2005\u2006\u3000，。！？：:,.!?、)\]）】》>])"
++_WECHAT_FOUR_PER_EM_MENTION_RE = re.compile(
++    _MENTION_PREFIX_BOUNDARY + r"@[^\r\n@]{1,64}\u2005"
++)
++_GENERIC_AT_TOKEN_RE = re.compile(
++    _MENTION_PREFIX_BOUNDARY + r"@([^\s\u2005\u2006\u3000@，。！？：:,.!?、)\]）】》>]{1,64})"
++)
+ 
+ 
+ def parse_pipe_phrases(raw: Any) -> List[str]:
+@@ -73,18 +83,146 @@ def match_phrases(body_text: str, phrases: Sequence[str], *, casefold: bool = Fa
+     return hits
+ 
+ 
++def inspect_at_targets(
++    components: Sequence[Any] | None,
++    self_id: str,
++) -> Tuple[bool, bool, List[str], List[str]]:
++    """检查消息链中的 @ 与引用目标。
++
++    返回 ``(is_at_self, has_at_all, other_ids, other_names)``。
++    只要 ``At`` 段的 qq 明确指向其他成员（非 ``self_id`` / ``all``），
++    即记录到 ``other_ids``，用于消除群内重名 @ 的误唤醒。
++    """
++    is_at_self = False
++    has_at_all = False
++    other_ids: List[str] = []
++    other_names: List[str] = []
++    seen_ids: set[str] = set()
++    seen_names: set[str] = set()
++    self_id_str = str(self_id or "").strip()
++
++    for component in components or ():
++        cls_name = component.__class__.__name__
++        if cls_name == "AtAll":
++            has_at_all = True
++            continue
++        if "Reply" in cls_name:
++            sender_id = getattr(component, "sender_id", None)
++            if self_id_str and sender_id is not None and str(sender_id) == self_id_str:
++                is_at_self = True
++            continue
++        qq = getattr(component, "qq", None)
++        if qq is None or not ("At" in cls_name or "at" in cls_name.lower()):
++            continue
++        qq_str = str(qq).strip()
++        if not qq_str:
++            continue
++        if qq_str.casefold() == "all":
++            has_at_all = True
++            continue
++        if self_id_str and qq_str == self_id_str:
++            is_at_self = True
++            continue
++        if qq_str not in seen_ids:
++            seen_ids.add(qq_str)
++            other_ids.append(qq_str)
++        name = str(
++            getattr(component, "name", None)
++            or getattr(component, "display", None)
++            or ""
++        ).strip()
++        if name and name not in seen_names:
++            seen_names.add(name)
++            other_names.append(name)
++
++    return is_at_self, has_at_all, other_ids, other_names
++
++
++def strip_other_at_mentions(
++    body_text: str,
++    *,
++    other_names: Sequence[str] = (),
++    alias_phrases: Sequence[str] = (),
++) -> str:
++    """移除指向其他成员的 @显示名 片段，避免重名成员被误判为昵称唤醒。
++
++    仅在消息包含指向他人的 ``At`` 段且未 ``@`` 自己时调用。
++    """
++    cleaned = body_text or ""
++    if not cleaned:
++        return ""
++
++    # 1. 优先移除已知的 @他人显示名（按长度降序）
++    known_names = sorted(
++        {str(name).strip() for name in other_names if str(name).strip()},
++        key=len,
++        reverse=True,
++    )
++    for name in known_names:
++        pattern = re.compile(
++            _MENTION_PREFIX_BOUNDARY
++            + "@"
++            + re.escape(name)
++            + _MENTION_SUFFIX_BOUNDARY,
++            re.IGNORECASE,
++        )
++        cleaned = pattern.sub(" ", cleaned)
++
++    # 2. 微信原生 @ 会以 U+2005 (FOUR-PER-EM SPACE) 结尾，可覆盖含空格的群昵称
++    cleaned = _WECHAT_FOUR_PER_EM_MENTION_RE.sub(" ", cleaned)
++
++    # 3. 兼容普通空格/标点/句尾结尾的 @别名（含多词别名）
++    aliases = sorted(
++        {str(phrase).strip() for phrase in alias_phrases if str(phrase).strip()},
++        key=len,
++        reverse=True,
++    )
++    for phrase in aliases:
++        pattern = re.compile(
++            _MENTION_PREFIX_BOUNDARY
++            + "@"
++            + re.escape(phrase)
++            + _MENTION_SUFFIX_BOUNDARY,
++            re.IGNORECASE,
++        )
++        cleaned = pattern.sub(" ", cleaned)
++
++    # 4. 覆盖别名是他人群昵称子串的场景（例如别名为“小妹”，消息为“@姜小妹 说话”）
++    if aliases:
++        folded_aliases = tuple(phrase.casefold() for phrase in aliases)
++
++        def _strip_if_contains_alias(match: re.Match[str]) -> str:
++            token = match.group(1).casefold()
++            if any(alias in token for alias in folded_aliases):
++                return " "
++            return match.group(0)
++
++        cleaned = _GENERIC_AT_TOKEN_RE.sub(_strip_if_contains_alias, cleaned)
++
++    return cleaned.strip()
++
++
+ def build_message_hits(
+     *,
+     body_text: str,
+     alias_phrases: Sequence[str],
+     focus_phrases: Sequence[str],
+     is_at_self: bool,
++    at_other_ids: Sequence[str] = (),
++    at_other_names: Sequence[str] = (),
+ ) -> List[Dict[str, str]]:
+     """构建命中列表。type: at_self | alias | focus。"""
+     hits: List[Dict[str, str]] = []
+     if is_at_self:
+         hits.append({"type": "at_self"})
+-    for phrase in match_phrases(body_text, alias_phrases, casefold=True):
++    alias_body = body_text
++    if at_other_ids and not is_at_self:
++        alias_body = strip_other_at_mentions(
++            body_text,
++            other_names=at_other_names,
++            alias_phrases=alias_phrases,
++        )
++    for phrase in match_phrases(alias_body, alias_phrases, casefold=True):
+         hits.append({"type": "alias", "phrase": phrase})
+     for phrase in match_phrases(body_text, focus_phrases, casefold=True):
+         hits.append({"type": "focus", "phrase": phrase})
+@@ -97,17 +235,26 @@ def build_message_metadata(
+     alias_phrases: Sequence[str],
+     focus_phrases: Sequence[str],
+     is_at_self: bool,
++    at_other_ids: Sequence[str] = (),
++    at_other_names: Sequence[str] = (),
+ ) -> Dict[str, Any]:
+     """构建消息 metadata：正文快照 + 命中列表。"""
+-    return {
++    other_ids = [str(item).strip() for item in at_other_ids if str(item).strip()]
++    metadata: Dict[str, Any] = {
+         "body_text": body_text or "",
+         "hits": build_message_hits(
+             body_text=body_text or "",
+             alias_phrases=alias_phrases,
+             focus_phrases=focus_phrases,
+             is_at_self=is_at_self,
++            at_other_ids=other_ids,
++            at_other_names=at_other_names,
+         ),
+     }
++    if other_ids and not is_at_self:
++        metadata["at_other_only"] = True
++        metadata["at_other_ids"] = other_ids
++    return metadata
+ 
+ 
+ def metadata_has_hit(metadata: Dict[str, Any] | None, hit_type: str) -> bool:
+diff --git a/core/utils/xml_formatter.py b/core/utils/xml_formatter.py
+index b8b786b..ae35819 100644
+--- a/core/utils/xml_formatter.py
++++ b/core/utils/xml_formatter.py
+@@ -114,6 +114,13 @@ def format_message_to_text(
+                 header = f"[群友: {sender_name} (ID: {sender_id})]{time_tag}"
+             else:
+                 header = f"[{sender_name} (ID: {sender_id})]{time_tag}"
++            meta = msg.get("metadata")
++            at_other_only = bool(
++                msg.get("at_other_only")
++                or (isinstance(meta, dict) and meta.get("at_other_only"))
++            )
++            if at_other_only:
++                header = f"{header}[仅@其他群友，非你]"
+             formatted_body = f"{header}: {text_content}"
+         else:
+             # 历史记录回退
+diff --git a/prompts/modules/decision_logic.md b/prompts/modules/decision_logic.md
+index 4ac682a..3e6f564 100644
+--- a/prompts/modules/decision_logic.md
++++ b/prompts/modules/decision_logic.md
+@@ -13,7 +13,7 @@
+ 
+ <明确无关的情况>
+ - 最新消息包含 `[引用消息(...)]`，且其后的昵称不是你的名字或昵称。
+-- 最新消息包含 `@` 符号，且其后的昵称不是你的名字或昵称。
++- 最新消息带有 `[仅@其他群友，非你]` 标记，或包含 `@` 符号且其后的昵称不是你的名字或昵称（即使对方与你重名，只要标记为 `[仅@其他群友，非你]` 就不是在叫你）。
+ - 对话内容是你明确被禁止参与的话题（如政治敏感）。
+ </明确无关的情况>
+ 
+diff --git a/roles/front_desk.py b/roles/front_desk.py
+index d187e13..d6f5393 100644
+--- a/roles/front_desk.py
++++ b/roles/front_desk.py
+@@ -34,6 +34,7 @@ from ..core.utils.content_utils import convert_content_to_string
+ from ..core.utils.message_hits import (
+     build_message_metadata,
+     extract_plain_body_from_components,
++    inspect_at_targets,
+     metadata_has_hit,
+     parse_pipe_phrases,
+     parse_space_phrases,
+@@ -348,22 +349,13 @@ class FrontDesk:
+ 
+         # 检测是否为@自己的消息（引用自己消息也算点名，与 main._should_process 口径一致）
+         is_at_self = False
++        at_other_ids: List[str] = []
++        at_other_names: List[str] = []
+         try:
+             self_id = str(event.get_self_id())
+-            for component in message_chain:
+-                if isinstance(component, At) and str(component.qq) == self_id:
+-                    is_at_self = True
+-                    break
+-                # 引用自己发的消息视为点名（QQ 上比 @ 更常用的召唤方式）
+-                if isinstance(component, Reply) and str(component.sender_id or "") == self_id:
+-                    is_at_self = True
+-                    break
+-                # 兼容非 strict At 类型
+-                qq = getattr(component, "qq", None)
+-                cls_name = component.__class__.__name__
+-                if qq is not None and str(qq) == self_id and ("At" in cls_name or "at" in cls_name.lower()):
+-                    is_at_self = True
+-                    break
++            is_at_self, _has_at_all, at_other_ids, at_other_names = inspect_at_targets(
++                message_chain, self_id
++            )
+         except Exception:
+             pass
+ 
+@@ -376,6 +368,8 @@ class FrontDesk:
+                 getattr(self.config_manager.for_chat(chat_id), "focus_instructions", "")
+             ),
+             is_at_self=is_at_self,
++            at_other_ids=at_other_ids,
++            at_other_names=at_other_names,
+         )
+         # 给当前事件挂一份，供调度点名立刻读取，避免再扫 outline
+         try:
+@@ -396,6 +390,7 @@ class FrontDesk:
+             # 当前消息 ID：用于精确定位 ledger 边界并排除请求中的重复当前消息
+             "source_message_id": source_message_id,
+             "is_at_self": is_at_self,
++            "at_other_only": bool(at_other_ids and not is_at_self),
+             "metadata": metadata,
+             "timestamp": (
+                 event.get_timestamp()
+@@ -560,6 +555,12 @@ class FrontDesk:
+             await self._check_and_handle_timeout(chat_id, time.time())
+ 
+             is_wake = self.status_checker.is_event_wake(event)
++            at_other_checker = getattr(self.status_checker, "is_event_at_other_only", None)
++            is_at_other_only = (
++                bool(at_other_checker(event))
++                if not is_wake and callable(at_other_checker)
++                else False
++            )
+             is_present = self.context.is_present(chat_id)
+             cm = self.config_manager.for_chat(chat_id)
+             # 入场门槛：开启「仅点名入场」时只有点名消息能进场；关闭时任何消息都进场处理
+@@ -568,6 +569,14 @@ class FrontDesk:
+             if not can_enter and not is_present:
+                 leave_reply_trigger = self.status_checker.get_leave_reply_trigger(chat_id)
+ 
++        if is_at_other_only:
++            # 明确仅 @ 其他群友且未在正文中呼叫自己：仅入库保留上下文，避免重名成员触发误回。
++            logger.debug(
++                f"AngelHeart[{chat_id}]: 消息仅 @ 其他群友且未点名自己，仅入库不触发回复"
++            )
++            event.stop_event()
++            return
++
+         # 离场进场：先标记进场，再进入助理防抖
+         if can_enter and not is_present:
+             # 入场整理：收口离场历史（规则整理，不主动 LLM 摘要）

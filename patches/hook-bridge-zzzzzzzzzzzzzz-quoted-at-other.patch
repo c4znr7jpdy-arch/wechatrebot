@@ -1,0 +1,29 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+index 0a41fb4..b617269 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -762,10 +762,23 @@ class BridgeApplication:
+         # msgSource/atuserlist is copied from the nested refermsg by some HOOK
+         # builds.  It therefore describes the quoted message, not necessarily
+         # this type=57 wrapper.  Never let that stale bot id wake the bot.
++        had_self_mention = any(str(item) == str(self_id) for item in event.mentions)
+         current_mentions = tuple(
+             item for item in event.mentions if str(item) != str(self_id)
+         )
+-        if current_title_mentions_bot:
++        quoted_same_name_other = (
++            bool(event.quoted_sender_id)
++            and str(event.quoted_sender_id) != str(self_id)
++            and bool(nickname)
++            and event.quoted_sender_name.strip() == nickname
++        )
++        # When HOOK already supplied explicit atuserlist targets for other
++        # members (without self_id), or when the quoted message belongs to
++        # another member sharing the bot's nickname and atuserlist was omitted,
++        # do not fabricate self_id from display text.
++        if current_title_mentions_bot and (
++            had_self_mention or (not current_mentions and not quoted_same_name_other)
++        ):
+             current_mentions += (self_id,)
+         if current_mentions == event.mentions:
+             return event
