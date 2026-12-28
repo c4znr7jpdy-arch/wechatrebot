@@ -17,6 +17,7 @@ from .plugin_center import (
     _validate_config,
     _public_plugin_id,
 )
+from .plugin_schema_profiles import _REMOVED_ANGEL_HEART_ECHO_KEYS
 from .runtime_config import normalize_admin_id, normalize_admin_ids
 from .version_slots import active_version_root
 
@@ -275,6 +276,18 @@ class RobotCoreSettingsService:
                 result[key] = {**copy.deepcopy(section), "items": selected}
         return result
 
+    @staticmethod
+    def _strip_removed_echo_fields(config: Any) -> None:
+        if not isinstance(config, dict):
+            return
+        leave_reply = config.get("leave_reply")
+        if not isinstance(leave_reply, dict):
+            return
+        for key in _REMOVED_ANGEL_HEART_ECHO_KEYS:
+            leave_reply.pop(key, None)
+        if not leave_reply:
+            config.pop("leave_reply", None)
+
     def request(
         self, method: str, endpoint: str, payload: dict[str, Any] | None = None,
     ) -> Any:
@@ -300,6 +313,7 @@ class RobotCoreSettingsService:
                 config = body["config"]
                 if not isinstance(config, dict):
                     raise PluginCenterError("模板配置内容必须为对象。")
+                self._strip_removed_echo_fields(config)
                 for group, values in config.items():
                     if group not in schema or not isinstance(values, dict):
                         raise PluginCenterError("模板包含不支持的配置分组。")
@@ -313,4 +327,12 @@ class RobotCoreSettingsService:
                 if current is None or current.get("updated_at") != expected:
                     raise ConfigConflictError("模板已被其他窗口修改，请重新读取后保存。")
         path = self.features.extension_path(ROBOT_CORE_FEATURE_ID, endpoint)
-        return self.features.engine.request(method, path, body)
+        response = self.features.engine.request(method, path, body)
+        if method == "GET" and endpoint == "profiles" and isinstance(response, dict):
+            for template in response.get("templates", []):
+                if isinstance(template, dict):
+                    self._strip_removed_echo_fields(template.get("config"))
+            self._strip_removed_echo_fields(response.get("global_config"))
+        elif endpoint in {"profiles/create", "profiles/update"} and isinstance(response, dict):
+            self._strip_removed_echo_fields(response.get("config"))
+        return response

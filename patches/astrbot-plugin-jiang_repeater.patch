@@ -1,0 +1,377 @@
+diff --git a/_conf_schema.json b/_conf_schema.json
+new file mode 100644
+index 0000000..49ec030
+--- /dev/null
++++ b/_conf_schema.json
+@@ -0,0 +1,41 @@
++{
++  "repeat_threshold": {
++    "description": "触发复读条数",
++    "type": "int",
++    "hint": "同一群内连续出现多少条相同的普通文字后自动复读一次（不含机器人自己的消息，默认 2 条，可填 2–20）。",
++    "default": 2,
++    "slider": {
++      "min": 2,
++      "max": 20,
++      "step": 1
++    }
++  },
++  "cooldown_seconds": {
++    "description": "复读冷却时间（秒）",
++    "type": "int",
++    "hint": "同一群触发一次复读后，在这段时间内不再复读（默认 120 秒，即 2 分钟；填 0 表示不额外冷却）。",
++    "default": 120,
++    "slider": {
++      "min": 0,
++      "max": 3600,
++      "step": 10
++    }
++  },
++  "window_seconds": {
++    "description": "判定时间窗口（秒）",
++    "type": "int",
++    "hint": "仅统计这段时间内连续发送的相同文字，超出时间窗口的历史消息不参与累计（默认 120 秒，即 2 分钟）。",
++    "default": 120,
++    "slider": {
++      "min": 5,
++      "max": 3600,
++      "step": 5
++    }
++  },
++  "require_distinct_users": {
++    "description": "需要不同群友发送",
++    "type": "bool",
++    "hint": "开启后，同一位群友自己连续重复发相同内容不会重复计数，需达到设定人数的不同群友发送才复读。",
++    "default": true
++  }
++}
+diff --git a/main.py b/main.py
+index 71a4c4f..d090bc6 100644
+--- a/main.py
++++ b/main.py
+@@ -1,31 +1,43 @@
+ """
+-复读机插件 — 群内连续两条相同的普通聊天自动复读
++复读机插件 — 群内连续相同普通聊天自动复读
+ 规则：
+-1. 两位不同用户在 60 秒内连续发送相同文本时触发
+-2. @消息、命令、引用/卡片、媒体消息和机器人自身消息不参与复读
+-3. 不参与复读的消息会打断连续判定
+-4. 复读后冷却 2 分钟
++1. 可配置连续相同条数（默认 2 条），在时间窗口内达到设定条数时触发一次复读
++2. 不计入机器人自身消息；默认要求不同群友发送，同一人连续重复不重复计数
++3. @消息、命令、引用/卡片、媒体消息和机器人自身消息不参与复读，并打断连续判定
++4. 触发复读后进入冷却（默认 2 分钟），冷却期内及同波次刷屏不再复读
+ """
++from __future__ import annotations
++
+ import json
+ import logging
+ import re
+-from collections import defaultdict
+ from time import time
++from typing import Any, Callable
+ 
+-from astrbot.api import star
++from astrbot.api import AstrBotConfig, star
+ from astrbot.api.event import AstrMessageEvent, filter
+ from astrbot.api.event.filter import EventMessageType
+ 
+ logger = logging.getLogger("jiang_repeater")
+ 
+-# 每个群的最近消息: [(user_id, text, timestamp), ...]
+-_group_history: dict[str, list[tuple[str, str, float]]] = defaultdict(list)
++DEFAULT_REPEAT_THRESHOLD = 2
++MIN_REPEAT_THRESHOLD = 2
++MAX_REPEAT_THRESHOLD = 20
++
++DEFAULT_COOLDOWN_SECONDS = 120
++MIN_COOLDOWN_SECONDS = 0
++MAX_COOLDOWN_SECONDS = 3600
++
++DEFAULT_WINDOW_SECONDS = 120
++MIN_WINDOW_SECONDS = 5
++MAX_WINDOW_SECONDS = 3600
+ 
+-# 每个群的冷却时间戳
+-_cooldown: dict[str, float] = {}
++DEFAULT_REQUIRE_DISTINCT_USERS = True
++MAX_REPEAT_TEXT_LENGTH = 500
+ 
+-COOLDOWN_SECONDS = 120
+-REPEAT_WINDOW_SECONDS = 60
++# 保留向后兼容常量名
++COOLDOWN_SECONDS = DEFAULT_COOLDOWN_SECONDS
++REPEAT_WINDOW_SECONDS = DEFAULT_WINDOW_SECONDS
+ 
+ _COMMAND_PREFIXES = ("/", "\\", "#")
+ _PLAIN_COMMAND_RE = re.compile(
+@@ -125,16 +137,36 @@ def _repeat_block_reason(event: AstrMessageEvent, text: str) -> str | None:
+     """返回消息不可参与复读的原因；None 表示可参与。"""
+     if not text:
+         return "empty"
+-    if len(text) > 500:
++    if len(text) > MAX_REPEAT_TEXT_LENGTH:
+         return "too_long"
+     if _is_system_media_placeholder(text):
+         return "system_media_placeholder"
+ 
+-    sender_id = str(event.get_sender_id() or "")
+-    self_id = str(event.get_self_id() or "")
++    sender_id = str(event.get_sender_id() or "").strip()
++    self_id = str(event.get_self_id() or "").strip()
+     if self_id and sender_id == self_id:
+         return "self_message"
+ 
++    raw = getattr(getattr(event, "message_obj", None), "raw_message", None)
++    if isinstance(raw, dict):
++        if str(raw.get("post_type") or "").strip().lower() == "message_sent":
++            return "self_message"
++        if raw.get("is_self") is True or raw.get("from_self") is True:
++            return "self_message"
++        raw_self = str(raw.get("self_id") or self_id or "").strip()
++        raw_sender_obj = raw.get("sender")
++        raw_sender = str(
++            raw.get("user_id")
++            or (raw_sender_obj.get("user_id") if isinstance(raw_sender_obj, dict) else "")
++            or sender_id
++            or ""
++        ).strip()
++        if raw_self and raw_sender and raw_sender == raw_self:
++            return "self_message"
++
++    if not sender_id:
++        return "missing_sender"
++
+     components = _get_message_components(event)
+     if components and any(_component_type(item) != "plain" for item in components):
+         return "non_plain_component"
+@@ -158,22 +190,117 @@ def _repeat_block_reason(event: AstrMessageEvent, text: str) -> str | None:
+     return None
+ 
+ 
++def _read_int_setting(
++    config: Any,
++    key: str,
++    default: int,
++    *,
++    minimum: int,
++    maximum: int,
++) -> int:
++    try:
++        raw = config.get(key, default) if hasattr(config, "get") else default
++    except Exception:
++        return default
++    if isinstance(raw, bool) or raw is None:
++        return default
++    try:
++        value = int(raw)
++    except (TypeError, ValueError):
++        return default
++    return max(minimum, min(maximum, value))
++
++
++def _read_bool_setting(config: Any, key: str, default: bool) -> bool:
++    try:
++        raw = config.get(key, default) if hasattr(config, "get") else default
++    except Exception:
++        return default
++    if isinstance(raw, bool):
++        return raw
++    if isinstance(raw, str):
++        lowered = raw.strip().lower()
++        if lowered in {"true", "1", "yes", "on"}:
++            return True
++        if lowered in {"false", "0", "no", "off"}:
++            return False
++    return default
++
++
+ class Main(star.Star):
+-    def __init__(self, context: star.Context) -> None:
++    def __init__(
++        self,
++        context: star.Context,
++        config: AstrBotConfig | None = None,
++        *,
++        clock: Callable[[], float] = time,
++    ) -> None:
++        super().__init__(context)
+         self.context = context
++        self.config: Any = config if config is not None else {}
++        self._clock = clock
++        # 每个 (self_id, group_id) 的连续相同消息累计: (text, [(user_id, timestamp), ...])
++        self._streaks: dict[tuple[str, str], tuple[str, list[tuple[str, float]]]] = {}
++        # 每个 (self_id, group_id) 的最近触发复读时间戳
++        self._cooldown: dict[tuple[str, str], float] = {}
++        # 每个 (self_id, group_id) 刚复读过的波次: (text, last_seen_timestamp)
++        self._suppressed_waves: dict[tuple[str, str], tuple[str, float]] = {}
++
++    def _repeat_threshold(self) -> int:
++        return _read_int_setting(
++            self.config,
++            "repeat_threshold",
++            DEFAULT_REPEAT_THRESHOLD,
++            minimum=MIN_REPEAT_THRESHOLD,
++            maximum=MAX_REPEAT_THRESHOLD,
++        )
++
++    def _cooldown_seconds(self) -> int:
++        return _read_int_setting(
++            self.config,
++            "cooldown_seconds",
++            DEFAULT_COOLDOWN_SECONDS,
++            minimum=MIN_COOLDOWN_SECONDS,
++            maximum=MAX_COOLDOWN_SECONDS,
++        )
++
++    def _window_seconds(self) -> int:
++        return _read_int_setting(
++            self.config,
++            "window_seconds",
++            DEFAULT_WINDOW_SECONDS,
++            minimum=MIN_WINDOW_SECONDS,
++            maximum=MAX_WINDOW_SECONDS,
++        )
++
++    def _require_distinct_users(self) -> bool:
++        return _read_bool_setting(
++            self.config,
++            "require_distinct_users",
++            DEFAULT_REQUIRE_DISTINCT_USERS,
++        )
+ 
+     @filter.event_message_type(EventMessageType.GROUP_MESSAGE)
+     async def on_group_message(self, event: AstrMessageEvent):
+         """监听群消息，只让普通聊天参与连续复读。"""
+         text = _strip_system_identity_prompt(event.get_message_str())
+-        gid = event.get_group_id()
+-        uid = event.get_sender_id()
+-        now = time()
++        gid = str(event.get_group_id() or "").strip()
++        if not gid:
++            return
++        self_id = str(event.get_self_id() or "").strip()
++        uid = str(event.get_sender_id() or "").strip()
++        group_key = (self_id, gid)
++        now = self._clock()
+ 
+         block_reason = _repeat_block_reason(event, text)
+         if block_reason:
+-            # “连续两条”必须真的是连续普通聊天；命令、@、卡片等都应打断历史。
+-            _group_history.pop(gid, None)
++            # 机器人自身消息以及命令、@、引用、卡片、媒体都不参与复读，并打断当前连续累计。
++            self._streaks.pop(group_key, None)
++            suppressed = self._suppressed_waves.get(group_key)
++            if suppressed is not None:
++                suppressed_text, _ = suppressed
++                if block_reason != "self_message" or text != suppressed_text:
++                    self._suppressed_waves.pop(group_key, None)
+             logger.debug(
+                 "群 %s 忽略复读候选: reason=%s, sender=%s, text=%r",
+                 gid,
+@@ -183,37 +310,65 @@ class Main(star.Star):
+             )
+             return
+ 
+-        # 检查冷却
+-        if now - _cooldown.get(gid, 0) < COOLDOWN_SECONDS:
+-            return
+-
+-        history = _group_history[gid]
+-
+-        # 保持最近 2 条
+-        history.append((uid, text, now))
+-        if len(history) > 2:
+-            history.pop(0)
+-
+-        if len(history) < 2:
+-            return
+-
+-        (uid1, text1, time1), (uid2, text2, time2) = history
+-
+-        # 即使期间没有其他普通聊天，过久的两条消息也不算连续复读。
+-        if time2 - time1 > REPEAT_WINDOW_SECONDS:
+-            history[:] = [history[-1]]
+-            return
+-
+-        # 两条消息内容相同
+-        if text1 != text2:
++        repeat_threshold = self._repeat_threshold()
++        cooldown_seconds = self._cooldown_seconds()
++        window_seconds = self._window_seconds()
++        require_distinct = self._require_distinct_users()
++
++        # 冷却期内（默认 2 分钟）不再复读，也不累计后续触发。
++        last_repeat_at = self._cooldown.get(group_key)
++        if (
++            cooldown_seconds > 0
++            and last_repeat_at is not None
++            and now - last_repeat_at < cooldown_seconds
++        ):
++            self._streaks.pop(group_key, None)
++            suppressed = self._suppressed_waves.get(group_key)
++            if suppressed is not None:
++                suppressed_text, _ = suppressed
++                if text == suppressed_text:
++                    self._suppressed_waves[group_key] = (suppressed_text, now)
++                else:
++                    self._suppressed_waves.pop(group_key, None)
+             return
+ 
+-        # 同一用户连续发相同内容，不触发
+-        if uid1 == uid2:
++        # 同一波次刚复读过的相同文案若未被打断，不再二次复读。
++        suppressed = self._suppressed_waves.get(group_key)
++        if suppressed is not None:
++            suppressed_text, suppressed_ts = suppressed
++            if text == suppressed_text and now - suppressed_ts <= window_seconds:
++                self._suppressed_waves[group_key] = (suppressed_text, now)
++                return
++            self._suppressed_waves.pop(group_key, None)
++
++        streak = self._streaks.get(group_key)
++        if streak is None or streak[0] != text:
++            entries: list[tuple[str, float]] = [(uid, now)]
++        else:
++            entries = [
++                (sender, ts)
++                for sender, ts in streak[1]
++                if now - ts <= window_seconds
++            ]
++            if require_distinct:
++                # 同一群友连续自发多条不重复计数，仅刷新其时间戳。
++                entries = [(sender, ts) for sender, ts in entries if sender != uid]
++            entries.append((uid, now))
++
++        if len(entries) < repeat_threshold:
++            self._streaks[group_key] = (text, entries)
+             return
+ 
+-        # 触发复读
+-        _cooldown[gid] = time()
+-        _group_history[gid].clear()
+-        logger.info("群 %s 触发复读，发送者 %s -> %s，内容=%r", gid, uid1, uid2, text)
++        # 触发一次复读并进入冷却
++        self._cooldown[group_key] = now
++        self._suppressed_waves[group_key] = (text, now)
++        self._streaks.pop(group_key, None)
++        senders = " -> ".join(sender for sender, _ in entries)
++        logger.info(
++            "群 %s 触发复读 (threshold=%d, senders=%s)，内容=%r",
++            gid,
++            repeat_threshold,
++            senders,
++            text[:80],
++        )
+         yield event.plain_result(text)
+diff --git a/metadata.yaml b/metadata.yaml
+index 3f3b134..a03b780 100644
+--- a/metadata.yaml
++++ b/metadata.yaml
+@@ -1,4 +1,4 @@
+ name: jiang_repeater
+-desc: 智能复读机 — 仅复读群内连续两条相同的普通聊天
++desc: 智能复读机 — 可配置群内连续相同普通聊天的自动复读规则
+ author: fch
+ version: 1.1.0

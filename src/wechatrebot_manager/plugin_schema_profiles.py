@@ -375,6 +375,31 @@ _ANGEL_HEART_PROFILE = CustomerSchemaProfile(
 _GROUP_NOTICE_MODULE = "jiang_group_notice"
 
 
+_REPEATER_MODULE = "jiang_repeater"
+
+
+_REMOVED_ANGEL_HEART_ECHO_KEYS = frozenset(
+    {"leave_echo_reply", "echo_detection_threshold", "echo_detection_window"}
+)
+
+
+_REPEATER_PROFILE = CustomerSchemaProfile(
+    root_fields=(
+        ("repeat_threshold", {"_ui_group": "触发规则"}),
+        ("window_seconds", {"_ui_group": "触发规则"}),
+        ("require_distinct_users", {"_ui_group": "触发规则", "_ui_full": True}),
+        ("cooldown_seconds", {"_ui_group": "冷却控制"}),
+    ),
+    sections=(),
+    note="机器人自身消息、@消息、命令、引用、卡片和媒体均不参与复读，且会打断连续计数；触发一次复读后在冷却时间内不再复读。",
+    setup_steps=(
+        "在下方设置连续相同条数与冷却时间（默认 2 条相同触发、2 分钟内不再复读）",
+        "在群聊管理中为需要的群开启“复读功能”",
+        "保存后在测试群连续发送相同文字验证效果",
+    ),
+)
+
+
 _GROUP_NOTICE_PROFILE = CustomerSchemaProfile(
     root_fields=(
         ("notify_join", {"_ui_group": "要提示的成员事件"}),
@@ -401,13 +426,15 @@ _CUSTOMER_SCHEMA_PROFILES = {
     _GROUP_ANALYSIS_MODULE: _GROUP_ANALYSIS_PROFILE,
     _ANGEL_HEART_MODULE: _ANGEL_HEART_PROFILE,
     _GROUP_NOTICE_MODULE: _GROUP_NOTICE_PROFILE,
+    _REPEATER_MODULE: _REPEATER_PROFILE,
 }
 
 
-# Older full installations declare AngelHeart as page-only.  Manager delta
-# updates cannot replace legal/feature-set.json, so keep this narrow UI policy
-# override until those installations have received a newer full payload.
-_MANAGER_SCHEMA_POLICY_OVERRIDES = frozenset({_ANGEL_HEART_MODULE})
+# Older full installations declare AngelHeart as page-only and jiang_repeater
+# as configuration=none.  Manager delta updates cannot replace
+# legal/feature-set.json, so keep this narrow UI policy override until those
+# installations have received a newer full payload.
+_MANAGER_SCHEMA_POLICY_OVERRIDES = frozenset({_ANGEL_HEART_MODULE, _REPEATER_MODULE})
 
 
 # Product-managed pages stay out of the feature center even when an older full
@@ -430,6 +457,32 @@ def _hide_customer_internal_schema(
     schema: dict[str, Any],
 ) -> dict[str, Any]:
     """Remove runtime-only fields from every customer-facing schema view."""
+    if module_name == _ANGEL_HEART_MODULE:
+        leave_reply = schema.get("leave_reply")
+        if not isinstance(leave_reply, dict) or not isinstance(leave_reply.get("items"), dict):
+            return schema
+        visible_schema = copy.deepcopy(schema)
+        leave_section = visible_schema["leave_reply"]
+        leave_items = leave_section["items"]
+        removed = False
+        for key in _REMOVED_ANGEL_HEART_ECHO_KEYS:
+            if key in leave_items:
+                leave_items.pop(key, None)
+                removed = True
+        if removed:
+            if isinstance(leave_section.get("description"), str):
+                leave_section["description"] = leave_section["description"].replace("复读或", "")
+            if isinstance(leave_section.get("hint"), str) and "复读" in leave_section["hint"]:
+                leave_section["hint"] = (
+                    "开启后，群内多人连续热聊达到条件时我会回复一次；回复后仍保持不主动参与。"
+                    "复读互动请前往功能中心的“复读功能”配置。"
+                )
+            cooldown = leave_items.get("familiarity_cooldown_duration")
+            if isinstance(cooldown, dict) and isinstance(cooldown.get("hint"), str):
+                cooldown["hint"] = cooldown["hint"].replace("复读或", "")
+        if not leave_items:
+            visible_schema.pop("leave_reply", None)
+        return visible_schema
     if module_name == "astrbot_plugin_proactive_chat":
         group = schema.get("group_settings")
         # Older plugin runtimes still require their own group list. Hide it

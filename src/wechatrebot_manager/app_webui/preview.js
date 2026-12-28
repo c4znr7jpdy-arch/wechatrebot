@@ -60,7 +60,7 @@ window.createPreviewApi = function (helpers) {
       previewFeature("feature-image", "图片生成", "schema-and-page", "提供文生图、图生图和模型管理能力。", {page: "image-models", fieldCount: 9}),
       previewFeature("feature-emoji-voice", "表情语音", "schema", "把选中的表情回复转换为匹配情绪的语音。"),
       previewFeature("feature-mystool", "米游社签到", "none", "提供米游社账号绑定、查询和签到能力。"),
-      previewFeature("feature-repeater", "复读功能", "none", "在群内出现连续相同消息时进行轻量互动。"),
+      previewFeature("feature-repeater", "复读功能", "schema", "在群内出现连续相同文字时自动复读，可设置触发条数与冷却时间。", {fieldCount: 4, simplified: true}),
       previewFeature("feature-rocom", "洛克王国助手", "none", "提供洛克王国角色、阵容、交换与家园等游戏能力，并需要按插件流程绑定账号。"),
       previewFeature("feature-schedule", "定时任务", "page-and-global-schedule-center", "集中管理新闻、天气、内容推送和多站点签到计划。", {page: "schedule-center", scheduledAction: "weather"}),
       previewFeature("feature-drama", "短剧", "none", "搜索影视与体育内容，并把最新推荐定时发送到所选群聊或联系人。", {scheduledAction: "short_drama", scheduleProvider: true}),
@@ -127,6 +127,18 @@ window.createPreviewApi = function (helpers) {
       });
       return {schema, choices};
     };
+    const repeaterBasicSchema = {
+      repeat_threshold: {description: "触发复读条数", type: "int", default: 2, slider: {min: 2, max: 20, step: 1}, hint: "同一群内连续出现多少条相同的普通文字后自动复读一次（不含机器人自己的消息，默认 2 条，可填 2–20）。", _ui_group: "触发规则"},
+      window_seconds: {description: "判定时间窗口（秒）", type: "int", default: 120, slider: {min: 5, max: 3600, step: 5}, hint: "仅统计这段时间内连续发送的相同文字，超出时间窗口的历史消息不参与累计（默认 120 秒，即 2 分钟）。", _ui_group: "触发规则"},
+      require_distinct_users: {description: "需要不同群友发送", type: "bool", default: true, hint: "开启后，同一位群友自己连续重复发相同内容不会重复计数，需达到设定人数的不同群友发送才复读。", _ui_group: "触发规则", _ui_full: true},
+      cooldown_seconds: {description: "复读冷却时间（秒）", type: "int", default: 120, slider: {min: 0, max: 3600, step: 10}, hint: "同一群触发一次复读后，在这段时间内不再复读（默认 120 秒，即 2 分钟；填 0 表示不额外冷却）。", _ui_group: "冷却控制"},
+    };
+    const repeaterConfig = {
+      repeat_threshold: 2,
+      window_seconds: 120,
+      require_distinct_users: true,
+      cooldown_seconds: 120,
+    };
     const previewGuides = {};
     const previewGuideOverrides = {
       "群聊上下文": {summary: "协调群聊接话和多人上下文", setup_steps: ["设置回复节奏和允许接管的会话。"], prerequisites: ["它不是长期记忆库。"], audience: "群聊常用", readiness: "可用但已纠正名称", recommendation: "保留。适合多人群聊的接话与上下文协调，但不应宣传为长期记忆。"},
@@ -135,6 +147,7 @@ window.createPreviewApi = function (helpers) {
       "自动改代码（实验）": {summary: "实验性的功能代码维护", setup_steps: ["仅由了解代码与回滚的维护人员使用。"], prerequisites: ["可读写并重新加载功能代码。"], audience: "不建议默认启用", readiness: "实验性高风险", recommendation: "不属于群主管理刚需，应从小白默认界面和新安装默认项移除。"},
       "群成员变动通知": {summary: "提示入群、退群和群昵称变化", setup_steps: ["设置提示文案后在测试群验证。"], prerequisites: ["不能发布或编辑微信群公告。"], audience: "群管理常用", readiness: "收到成员事件即可用", recommendation: "建议保留，并始终使用准确名称。"},
       "图片生成": {summary: "用文字或参考图生成图片", setup_steps: ["先到“设置 → 模型服务”添加图片模型。", "回到此处选择主模型；确有需要时再添加一个备用模型。", "需要代理时开启本地代理，并填写端口或沿用系统已有代理设置。"], prerequisites: ["需要支持生图的图片模型；聊天模型不能自动替代生图模型。"], audience: "场景选配", readiness: "需要生图服务", recommendation: "有生图需求时启用；图片模型服务统一管理。"},
+      "复读功能": {summary: "参与群里的复读互动", setup_steps: ["在下方设置连续相同条数与冷却时间（默认 2 条相同触发、2 分钟内不再复读），再到群聊管理中为需要的群开启。"], prerequisites: ["不计入机器人自己的消息，@、命令、引用、卡片和媒体也会打断连续计数；工作群建议关闭以免打扰。"], audience: "群聊常用", readiness: "可直接配置", recommendation: "独立复读插件，按需设置触发条数与冷却时间；工作群可关闭以免打扰。"},
       "洛克王国助手": {summary: "使用洛克王国游戏助手", setup_steps: ["通过二维码或已有凭据绑定游戏账号。"], prerequisites: ["账号凭据不要发到群里。"], audience: "兴趣选配", readiness: "需要游戏账号绑定", recommendation: "仅洛克王国用户群有必要，不是运势功能。"},
     };
     const previewSavedConfigs = new Map();
@@ -144,7 +157,7 @@ window.createPreviewApi = function (helpers) {
       wake_interaction: {type: "object", description: "点名与唤醒", items: {alias: {type: "string", description: "可识别的昵称", default: "小妹"}, enter_on_mention_only: {type: "bool", description: "仅在被点名后参与", default: true}, direct_wake_fast_path: {type: "bool", description: "点名时快速回应", default: true}}},
       timing: {type: "object", description: "回复节奏", items: {assistant_debounce_time: {type: "float", description: "点名后等待补充（秒）", default: 1, min: 0}, waiting_time: {type: "float", description: "回复后休息（秒）", default: 30, min: 0}}},
       energy: {type: "object", description: "能量设置", items: {initial_energy: {type: "float", description: "初始能量", default: 100}}},
-      leave_reply: {type: "object", description: "离场应答", items: {leave_echo_reply: {type: "bool", description: "复读时离场应答", default: false}}},
+      leave_reply: {type: "object", description: "离场应答", items: {leave_dense_reply: {type: "bool", description: "多人热聊时回复一次", default: false}}},
       reply_length: {type: "object", description: "回复长度", items: {normal_reply_max_chars: {type: "int", description: "普通回复参考字数", default: 20}, focus_reply_max_chars: {type: "int", description: "分析类回复参考字数", default: 200}}},
     };
     const corePreviewTemplateSchema = Object.fromEntries(Object.entries(corePreviewSchema).filter(([, field]) => field.type === "object").map(([key, field]) => [key, structuredClone(field)]));
@@ -190,6 +203,23 @@ window.createPreviewApi = function (helpers) {
         image_providers: image.choices,
         personas: [],
         engine_online: true,
+        };
+      }
+      if (id === "feature-repeater") {
+        return {
+          ...item,
+          basic_schema: structuredClone(repeaterBasicSchema),
+          model_schema: {},
+          schema: structuredClone(repeaterBasicSchema),
+          advanced_schema: {},
+          config: structuredClone(previewSavedConfigs.get(id) || repeaterConfig),
+          advanced_config: {},
+          configuration_note: "机器人自身消息、@消息、命令、引用、卡片和媒体均不参与复读，且会打断连续计数；触发一次复读后在冷却时间内不再复读。",
+          setup_steps: item.guide.setup_steps,
+          revision: "preview",
+          providers: [],
+          personas: [],
+          engine_online: true,
         };
       }
       if (id !== "feature-group-analysis") return {...item, basic_schema: {}, model_schema: {}, schema: {}, config: {}, revision: "preview", providers: [], personas: [], engine_online: true};

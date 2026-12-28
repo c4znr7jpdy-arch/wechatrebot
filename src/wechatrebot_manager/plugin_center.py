@@ -252,9 +252,15 @@ class PluginCenterService:
                             if module_name in _MANAGER_NO_CONFIGURATION_MODULES
                             else "schema"
                             if module_name in _MANAGER_HIDDEN_PAGE_MODULES
-                            else
-                            "page"
+                            else "page"
                             if module_name in _MANAGER_PAGE_ONLY_MODULES
+                            else "schema"
+                            if (
+                                module_name in _MANAGER_SCHEMA_POLICY_OVERRIDES
+                                and policy is not None
+                                and policy.configuration == "none"
+                                and bool(schema)
+                            )
                             else (policy.configuration if policy else "schema-and-page")
                         ),
                         description=(policy.description if policy else ""),

@@ -1,0 +1,160 @@
+diff --git a/_conf_schema.json b/_conf_schema.json
+index 962f8d9..c12bce7 100644
+--- a/_conf_schema.json
++++ b/_conf_schema.json
+@@ -136,33 +136,15 @@
+ 
+   "leave_reply": {
+     "type": "object",
+-    "description": "[离场应答] 复读或多人热聊时回复一次",
+-    "hint": "开启下列功能后，满足条件时我会回复一次；回复后仍保持不主动参与。",
++    "description": "[离场应答] 多人热聊时回复一次",
++    "hint": "开启后，群内多人连续热聊达到条件时我会回复一次；回复后仍保持不主动参与。复读互动请前往功能中心的“复读功能”配置。",
+     "items": {
+-      "leave_echo_reply": {
+-        "type": "bool",
+-        "description": "复读时回复一次",
+-        "hint": "开启后，短时间内同样的文字重复达到设定次数时，我会回复一次。",
+-        "default": false
+-      },
+       "leave_dense_reply": {
+         "type": "bool",
+         "description": "多人热聊时回复一次",
+         "hint": "开启后，短时间内多人连续发言达到设定条件时，我会回复一次。",
+         "default": false
+       },
+-      "echo_detection_threshold": {
+-        "type": "int",
+-        "description": "同一句话重复几次才回复",
+-        "hint": "同样的文字在设定时间内达到这个次数，才会回复一次。",
+-        "default": 3
+-      },
+-      "echo_detection_window": {
+-        "type": "int",
+-        "description": "统计复读的时间范围（秒）",
+-        "hint": "只统计这段时间内重复出现的同样文字。",
+-        "default": 30
+-      },
+       "dense_conversation_threshold": {
+         "type": "int",
+         "description": "多少条消息算热聊",
+@@ -184,7 +166,7 @@
+       "familiarity_cooldown_duration": {
+         "type": "int",
+         "description": "两次离场应答的最短间隔（秒）",
+-        "hint": "因复读或热聊回复一次后，这段时间内不会再触发下一次离场应答。",
++        "hint": "因热聊回复一次后，这段时间内不会再触发下一次离场应答。",
+         "default": 1800
+       }
+     }
+diff --git a/core/angel_heart_status.py b/core/angel_heart_status.py
+index 599249b..4d23075 100644
+--- a/core/angel_heart_status.py
++++ b/core/angel_heart_status.py
+@@ -336,11 +336,6 @@ class StatusChecker:
+             if self.angel_context.is_leave_reply_in_cooldown(chat_id):
+                 return ""
+             cm = self.config_manager.for_chat(chat_id)
+-            if (
+-                cm.leave_echo_reply
+-                and self._detect_echo_chamber(chat_id)
+-            ):
+-                return "echo_chamber"
+             if (
+                 cm.leave_dense_reply
+                 and self._detect_dense_conversation(chat_id)
+diff --git a/core/chat_profile.py b/core/chat_profile.py
+index 8930bfa..6574007 100644
+--- a/core/chat_profile.py
++++ b/core/chat_profile.py
+@@ -32,10 +32,7 @@ TEMPLATE_GROUPS: Dict[str, Dict[str, Any]] = {
+         "silence_duration": None,
+     },
+     "leave_reply": {
+-        "leave_echo_reply": None,
+         "leave_dense_reply": None,
+-        "echo_detection_threshold": None,
+-        "echo_detection_window": None,
+         "dense_conversation_threshold": None,
+         "dense_conversation_window": None,
+         "min_participant_count": None,
+@@ -165,7 +162,7 @@ class ChatProfileStore:
+                 "description": template.get("description", ""),
+                 "created_at": template.get("created_at", 0),
+                 "updated_at": template.get("updated_at", 0),
+-                "config": template.get("config", {}),
++                "config": filter_template_config(template.get("config", {})),
+             }
+ 
+     def get_template_config(self, template_id: str) -> Optional[Dict]:
+diff --git a/core/config_manager.py b/core/config_manager.py
+index f523033..abdbc09 100644
+--- a/core/config_manager.py
++++ b/core/config_manager.py
+@@ -168,7 +168,8 @@ class ConfigManager:
+ 
+     @property
+     def leave_echo_reply(self) -> bool:
+-        return self._get_grouped("leave_reply", "leave_echo_reply", False)
++        # 复读功能统一交由独立复读插件处理，核心离场应答不再触发复读。
++        return False
+ 
+     @property
+     def leave_dense_reply(self) -> bool:
+diff --git a/core/config_migration.py b/core/config_migration.py
+index d196aa2..578ff0e 100644
+--- a/core/config_migration.py
++++ b/core/config_migration.py
+@@ -20,10 +20,7 @@ _MIGRATION_MAP = {
+     "waiting_time": ("timing", "waiting_time"),
+     "observation_timeout": ("timing", "observation_timeout"),
+     # leave_reply
+-    "leave_echo_reply": ("leave_reply", "leave_echo_reply"),
+     "leave_dense_reply": ("leave_reply", "leave_dense_reply"),
+-    "echo_detection_threshold": ("leave_reply", "echo_detection_threshold"),
+-    "echo_detection_window": ("leave_reply", "echo_detection_window"),
+     "dense_conversation_threshold": ("leave_reply", "dense_conversation_threshold"),
+     "dense_conversation_window": ("leave_reply", "dense_conversation_window"),
+     "min_participant_count": ("leave_reply", "min_participant_count"),
+@@ -65,6 +62,10 @@ _DEPRECATED_FLAT_KEYS = {
+     "debug_mode",
+     # 旧分析机制字段：被 enter_on_mention_only（入场机制）完全替代，直接废弃不迁移
+     "analysis_on_mention_only",
++    # 复读功能统一由功能中心 jiang_repeater 插件提供，总设置中移除对应项
++    "leave_echo_reply",
++    "echo_detection_threshold",
++    "echo_detection_window",
+ }
+ 
+ _DEPRECATED_GROUPED_KEYS = {
+@@ -74,6 +75,9 @@ _DEPRECATED_GROUPED_KEYS = {
+     },
+     "leave_reply": {
+         "familiarity_timeout",
++        "leave_echo_reply",
++        "echo_detection_threshold",
++        "echo_detection_window",
+     },
+     "wake_interaction": {
+         # 旧分析机制字段：被 enter_on_mention_only（入场机制）完全替代，直接废弃不迁移
+diff --git a/core/fishing_direct_reply.py b/core/fishing_direct_reply.py
+index ab7e4a9..9a7e64a 100644
+--- a/core/fishing_direct_reply.py
++++ b/core/fishing_direct_reply.py
+@@ -89,13 +89,9 @@ class FishingDirectReply:
+             except Exception as e:
+                 logger.warning(f"AngelHeart[{chat_id}]: 固化离场应答决策上下文失败: {e}")
+ 
+-            # 1. 根据触发类型选择策略
+-            if trigger_type == "echo_chamber":
+-                strategy = "跟紧复读队形"
+-                topic = "复读互动"
+-            else:  # dense_conversation
+-                strategy = "回应热闹聊天"
+-                topic = "密集讨论"
++            # 1. 根据触发类型选择策略（复读互动已统一迁至独立复读插件，仅保留热聊离场应答）
++            strategy = "回应热闹聊天"
++            topic = "密集讨论"
+ 
+             # 2. 创建决策对象 - 按照RAG规范添加字段
+             decision = SecretaryDecision(

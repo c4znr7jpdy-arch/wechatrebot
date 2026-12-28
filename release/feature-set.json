@@ -23,7 +23,7 @@
     {"module": "jiang_image", "display_name": "图片生成", "ownership": "owner", "configuration": "schema-and-page", "default_enabled": true, "description": "提供文生图、图生图和模型管理能力。"},
     {"module": "jiang_mimo_emoji_voice", "display_name": "表情语音", "ownership": "owner", "configuration": "schema", "default_enabled": true, "description": "把选中的表情回复转换为匹配情绪的语音。"},
     {"module": "jiang_mystool", "display_name": "米游社签到", "ownership": "owner", "configuration": "none", "default_enabled": true, "description": "提供米游社账号绑定、查询和签到能力。"},
-    {"module": "jiang_repeater", "display_name": "复读功能", "ownership": "owner", "configuration": "none", "default_enabled": true, "description": "在群内出现连续相同消息时进行轻量互动。"},
+    {"module": "jiang_repeater", "display_name": "复读功能", "ownership": "owner", "configuration": "schema", "default_enabled": true, "description": "在群内出现连续相同文字时自动复读，可设置触发条数与冷却时间。"},
     {"module": "jiang_rocom", "display_name": "洛克王国助手", "ownership": "owner", "configuration": "none", "default_enabled": true, "description": "提供洛克王国角色、阵容、交换与家园等游戏能力，并需要按插件流程绑定账号。"},
     {"module": "jiang_schedule", "display_name": "定时任务", "ownership": "owner", "configuration": "none", "default_enabled": true, "description": "集中管理新闻、天气和内容推送计划。"},
     {"module": "jiang_short_drama", "display_name": "短剧", "ownership": "owner", "configuration": "none", "default_enabled": true, "description": "搜索影视与体育内容，并把最新推荐定时发送到所选群聊或联系人。"},
