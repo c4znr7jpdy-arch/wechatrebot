@@ -143,7 +143,7 @@ def model_settings(directory: Path, session, form, field) -> str:
         f'<label>每人每月免费张数（自然月 1 日重置）'
         f'<input type="number" name="image_monthly_limit" min="1" max="{FREE_IMAGE_MAX_MONTHLY_LIMIT}" '
         f'value="{img_limit}" required></label>'
-        f'<label><input type="checkbox" name="image_allow_trial" {img_trial_checked}>同时允许 24 小时免费试用使用（不勾选则仅限月卡/年卡）</label>'
+        f'<label><input type="checkbox" name="image_allow_trial" {img_trial_checked}>同时允许 2 天免费试用使用（不勾选则仅限月卡/年卡）</label>'
         '<label><input type="checkbox" required name="image_confirm">已核对生图模型范围与月额度，并确认由运营方承担上游用量</label>'
         '<button type="submit">保存免费生图模型</button>'
     )

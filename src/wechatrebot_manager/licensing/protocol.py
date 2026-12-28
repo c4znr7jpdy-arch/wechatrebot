@@ -19,7 +19,7 @@ LEASE_DOMAIN = b"wechatrebot.license.v1\n"
 REQUEST_DOMAIN = b"wechatrebot.license.request.v1\n"
 CODE_MODES = frozenset({"new", "renewal", "recovery", "migration", "rebind_credit"})
 PLANS = {
-    "trial": {"name": "免费试用", "price_fen": 0, "months": 0, "seconds": 86400},
+    "trial": {"name": "免费试用", "price_fen": 0, "months": 0, "seconds": 172800},
     "month": {"name": "月付", "price_fen": 6900, "months": 1, "seconds": 0},
     "year": {"name": "年付", "price_fen": 58800, "months": 12, "seconds": 0},
 }

@@ -114,6 +114,13 @@
       return state.binding;
     }
 
+    function canonicalPlanId(plan) {
+      const raw = String(plan && typeof plan === "object" ? plan.id : plan || "").trim().toLowerCase();
+      if (raw === "monthly" || raw === "month") return "month";
+      if (raw === "yearly" || raw === "year") return "year";
+      return raw;
+    }
+
     function planName(plan, snapshot = state.snapshot) {
       if (plan && typeof plan === "object") return String(plan.name || plan.id || "未激活");
       const plans = Array.isArray(snapshot?.plans) ? snapshot.plans : [];
@@ -122,17 +129,35 @@
 
     function trialDuration(plan = state.snapshot?.plans?.find(item => item.id === "trial")) {
       const seconds = Number(plan?.seconds ?? plan?.duration_seconds);
-      return seconds > 0 ? `${seconds / 3600} 小时` : "24 小时";
+      if (seconds > 0) {
+        if (seconds >= 172800 && seconds % 86400 === 0) return `${seconds / 86400} 天`;
+        return `${seconds / 3600} 小时`;
+      }
+      return "2 天";
+    }
+
+    function trialDurationDetail(plan = state.snapshot?.plans?.find(item => item.id === "trial")) {
+      const seconds = Number(plan?.seconds ?? plan?.duration_seconds);
+      if (seconds >= 172800 && seconds % 86400 === 0) {
+        return `${seconds / 86400} 天（${seconds / 3600} 小时）`;
+      }
+      return trialDuration(plan);
     }
 
     function remainingText(seconds) {
+      if (seconds >= 86400) {
+        const days = Math.floor(seconds / 86400);
+        const hours = Math.floor((seconds % 86400) / 3600);
+        const minutes = Math.floor((seconds % 3600) / 60);
+        return hours > 0 ? `${days} 天 ${hours} 小时 ${minutes} 分` : `${days} 天 ${minutes} 分`;
+      }
       if (seconds >= 3600) return `${Math.floor(seconds / 3600)} 小时 ${Math.floor(seconds / 60) % 60} 分`;
       return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
     }
 
     function planDescription(plan) {
       return String(plan?.description || (plan?.id === "trial"
-        ? `每台设备和微信账号限用一次，激活后连续计时 ${trialDuration(plan)}。` : "1 个机器人账号，含订阅期内更新。"));
+        ? `每台设备和微信账号限用一次，激活后连续计时 ${trialDurationDetail(plan)}。` : "1 个机器人账号，含订阅期内更新。"));
     }
 
     function freeTrial(snapshot = state.snapshot) {
@@ -502,19 +527,28 @@
     function renderPlans() {
       const data = state.snapshot;
       const plans = Array.isArray(data?.plans) ? data.plans : [];
-      const key = JSON.stringify(plans);
+      const activePaidPlan = hasValidAuthorization(data) && ["month", "year"].includes(canonicalPlanId(data?.plan))
+        ? canonicalPlanId(data.plan) : "";
+      const key = JSON.stringify([plans, activePaidPlan]);
       if (key === state.plansKey) return;
       state.plansKey = key;
       $("#licensePlans").innerHTML = plans.map((plan) => {
         const amount = Number(plan.price_fen);
         const knownPrice = Number.isFinite(amount) && amount >= 0;
         const price = knownPrice ? new Intl.NumberFormat("zh-CN", {maximumFractionDigits: 2}).format(amount / 100) : "待确认";
-        const isTrial = plan.id === "trial";
-        const unit = isTrial ? ` / ${trialDuration(plan)}` : ["yearly", "year"].includes(plan.id) ? " / 年" : " / 月";
+        const kind = canonicalPlanId(plan.id);
+        const isTrial = kind === "trial";
+        const isCurrent = Boolean(activePaidPlan && kind === activePaidPlan);
+        const unit = isTrial ? ` / ${trialDuration(plan)}` : kind === "year" ? " / 年" : " / 月";
+        const heading = isCurrent
+          ? `<div class="subscription-plan-heading"><h3 class="subscription-plan-name">${esc(plan.name)}</h3><span class="subscription-plan-badge">当前套餐</span></div>`
+          : `<h3 class="subscription-plan-name">${esc(plan.name)}</h3>`;
+        const paidActionText = isCurrent ? "续费购买"
+          : (activePaidPlan === "month" && kind === "year" ? "升级年付" : "立即购买");
         const trialButton = isTrial
           ? '<p class="subscription-trial-status" id="licenseTrialStatus" role="status" aria-live="polite"></p><button class="button ghost small" id="licenseTrialRetry" data-trial-retry type="button" hidden>重新查询试用资格</button><button class="button ghost" id="licenseActivateTrial" data-free-trial type="button" disabled>激活免费试用</button>'
-          : `<button class="button secondary" data-license-plan data-shop-url="${esc(shopUrl)}" type="button">立即购买</button>`;
-        return `<article class="subscription-plan panel" data-plan="${esc(plan.id)}"><h3 class="subscription-plan-name">${esc(plan.name)}</h3><div class="subscription-plan-price">${knownPrice ? "<span>¥</span>" : ""}<strong>${esc(price)}</strong><small>${esc(unit)}</small></div><p>${esc(planDescription(plan))}</p>${trialButton}</article>`;
+          : `<button class="button ${isCurrent ? "primary" : "secondary"}" data-license-plan data-shop-url="${esc(shopUrl)}" type="button">${esc(paidActionText)}</button>`;
+        return `<article class="subscription-plan panel${isCurrent ? " is-current" : ""}" data-plan="${esc(plan.id)}">${heading}<div class="subscription-plan-price">${knownPrice ? "<span>¥</span>" : ""}<strong>${esc(price)}</strong><small>${esc(unit)}</small></div><p>${esc(planDescription(plan))}</p>${trialButton}</article>`;
       }).join("") || '<p class="subtle">套餐暂时无法读取，请重新读取授权状态。</p>';
     }
 
@@ -541,7 +575,7 @@
           || (current ? !(trial.eligible || trial.recoverable) : !data.can_connect || ["paid", "active", "ended", "used"].includes(status));
         trialButton.textContent = busy ? "处理中…" : trial.recoverable ? "恢复免费试用"
           : status === "active" ? "试用进行中" : status === "ended" ? "试用已结束" : status === "used" ? "已领取试用"
-          : status === "paid" ? "已订阅" : "激活免费试用";
+          : status === "paid" ? "无需试用" : "激活免费试用";
       }
       renderBindingStatus();
     }
@@ -627,7 +661,7 @@
         await readForAction();
         const authorization = JSON.stringify([state.snapshot.license_id, state.snapshot.plan, state.snapshot.authorized]);
         const confirmed = await confirmAction({title: "确认激活免费试用",
-          message: `接下来登录的微信号将用于免费试用。首次激活后连续计时 ${trialDuration()}，每台设备和微信账号限领一次。恢复已有试用时，结束时间不变。`,
+          message: `接下来登录的微信号将用于免费试用。首次激活后连续计时 ${trialDurationDetail()}，每台设备和微信账号限领一次。恢复已有试用时，结束时间不变。`,
           confirmText: "同意并继续", intent: "primary", onConfirm: async () => {
             await readForAction();
             if (authorization !== JSON.stringify([state.snapshot.license_id, state.snapshot.plan, state.snapshot.authorized])) {
@@ -689,7 +723,7 @@
           ? "目标电脑原授权已停用，本次只恢复已迁入的授权，不重复兑换或延长有效期。"
           : "目标电脑原试用或到期授权将被停用，迁入原授权的到期时间不变。";
         const defaultMessage = data.already_redeemed ? "本次仅恢复已兑换授权，不重复增加有效期。"
-          : data.plan === "trial" ? `试用从确认兑换成功开始，连续计时 ${trialDuration()}。` : "请核对套餐与有效期，确认后兑换到当前设备。";
+          : data.plan === "trial" ? `试用从确认兑换成功开始，连续计时 ${trialDurationDetail()}。` : "请核对套餐与有效期，确认后兑换到当前设备。";
         $("#licenseCodePreviewMessage").textContent = [data.message || defaultMessage, replacement].filter(Boolean).join(" ");
         $("#licenseConfirmRedeem").textContent = topup ? (data.already_redeemed ? "确认充值记录" : "确认增加次数")
           : data.already_redeemed ? "确认恢复授权" : data.mode === "migration" ? "确认迁移" : "确认兑换";

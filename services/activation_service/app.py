@@ -25,7 +25,7 @@ from wechatrebot_manager.licensing.protocol import (
     verify_request,
 )
 from .free_models import FreeModelGateway
-from .store import LicenseStore, lease_payload
+from .store import PREVIOUS_TRIAL_SECONDS, LicenseStore, lease_payload
 
 _LOG = logging.getLogger(__name__)
 
@@ -107,14 +107,19 @@ def create_app(
             if action == "redeem":
                 record = await asyncio.to_thread(store.redeem, device, value["public_key"], body, now)
             elif action == "trial-claim":
-                # Managers without a duration declaration reject claims over one hour after commit.
+                # Pre-1.0.38 managers omit trial_seconds (1h max); 1.0.38–1.0.55
+                # managers declare 86400s (24h max); 1.0.56+ managers declare 172800s (2d).
                 legacy = "trial_seconds" not in body
+                accepted_seconds: int | None = None
                 if not legacy:
                     seconds = body.pop("trial_seconds")
-                    if type(seconds) is not int or seconds != PLANS["trial"]["seconds"]:
+                    if type(seconds) is not int or seconds not in {PREVIOUS_TRIAL_SECONDS, PLANS["trial"]["seconds"]}:
                         raise LicenseError("invalid_data", "试用时长不匹配，请更新管理器后重试。")
-                record = await asyncio.to_thread(store.claim_trial, device, value["public_key"], body, now,
-                                                 legacy_client=legacy)
+                    accepted_seconds = seconds
+                record = await asyncio.to_thread(
+                    store.claim_trial, device, value["public_key"], body, now,
+                    legacy_client=legacy, trial_seconds=accepted_seconds,
+                )
             else:
                 record = await asyncio.to_thread(getattr(store, action), device, body, now)
             # Sign after the transaction: a transient signing/delivery failure

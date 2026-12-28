@@ -398,7 +398,7 @@ window.createPreviewApi = function (helpers) {
     }
     const licenseDemo = licenseParams.get("demo") === "subscription" || licenseParams.has("license");
     const previewLicensePlans = [
-      {id: "trial", name: "免费试用", price_fen: 0, duration_seconds: 86400, credits: 0},
+      {id: "trial", name: "免费试用", price_fen: 0, duration_seconds: 172800, credits: 0},
       {id: "monthly", name: "月付", price_fen: 6900, duration_seconds: 30 * 86400, credits: 1},
       {id: "yearly", name: "年付", price_fen: 58800, duration_seconds: 365 * 86400, credits: 10},
     ];
@@ -529,7 +529,14 @@ window.createPreviewApi = function (helpers) {
         }
         const validUntil = redeemedPreviewCodes.has(code) ? previewLicense.valid_until
           : Math.floor(Math.max(Date.now() / 1000, previewLicense.license_id ? previewLicense.valid_until : 0)) + plan.duration_seconds;
-        Object.assign(previewLicense, {license_id: previewLicense.license_id || "lic_preview", valid_until: validUntil, plan: preview.data.plan, can_run: false});
+        const keepYearly = Boolean(
+          previewLicense.license_id
+          && previewLicense.valid_until > Date.now() / 1000
+          && previewLicense.plan === "yearly"
+          && preview.data.plan === "monthly"
+        );
+        const effectivePlan = keepYearly ? "yearly" : preview.data.plan;
+        Object.assign(previewLicense, {license_id: previewLicense.license_id || "lic_preview", valid_until: validUntil, plan: effectivePlan, can_run: false});
         redeemedPreviewCodes.add(code);
         previewLicenseState = previewLicense.account ? "active" : "pending";
         return ok(licenseSnapshot());

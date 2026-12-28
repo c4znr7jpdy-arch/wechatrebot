@@ -4127,6 +4127,11 @@ html[data-skin="soft"] #page-subscription .subscription-plan[data-plan="year"] {
   border-color: var(--blue-600);
 }
 
+html[data-skin="soft"] #page-subscription .subscription-plan.is-current {
+  border-color: var(--green-700);
+  box-shadow: inset 0 0 0 1px var(--green-700);
+}
+
 html[data-skin="soft"] #page-subscription .subscription-plan-price strong {
   color: var(--ink);
 }

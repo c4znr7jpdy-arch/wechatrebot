@@ -27,6 +27,7 @@ from .rebinding import PLAN_CREDITS as MIGRATION_CREDITS, PURCHASES, REBINDING_S
 
 PREVIEW_SECONDS = 300
 LEGACY_TRIAL_SECONDS = 3600
+PREVIOUS_TRIAL_SECONDS = 86400
 CARD_MODES = frozenset({"duration", "rebind_credit"})
 MAX_BATCH_SIZE = 100
 _CODE = re.compile(r"WRB[A-Z2-7]{32}")
@@ -348,8 +349,16 @@ class LicenseStore(RecordsMixin, RebindingMixin):
                     "recoverable": status == "active", "account": account,
                     "valid_until": deadline, "remaining_seconds": max(0, deadline - now)}
 
-    def claim_trial(self, device: str, public_key: str, body: dict, now: int, *, legacy_client: bool = False) -> dict:
+    def claim_trial(
+        self, device: str, public_key: str, body: dict, now: int, *,
+        legacy_client: bool = False, trial_seconds: int | None = None,
+    ) -> dict:
         account, account_hash, machine_hash = self._trial_request(body)
+        allowed_seconds = (
+            trial_seconds
+            if trial_seconds is not None
+            else (LEGACY_TRIAL_SECONDS if legacy_client else PLANS["trial"]["seconds"])
+        )
         with self.connection(write=True) as db:
             status, original = self._trial_context(db, device, machine_hash, account_hash, now)
             if status == "paid":
@@ -357,8 +366,8 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             if status not in {"eligible", "active"}:
                 raise LicenseError("trial_used", "此设备或微信账号已使用过试用，请购买正式授权。")
             if original:
-                if legacy_client and original["valid_until"] > now + LEGACY_TRIAL_SECONDS:
-                    raise LicenseError("device_identity_required", "请更新管理器后恢复一天试用。")
+                if original["valid_until"] > now + allowed_seconds:
+                    raise LicenseError("device_identity_required", "请更新管理器后恢复当前免费试用。")
                 license_id = original["id"]
                 # Reinstall recovery on the same machine/account rotates the
                 # signing identity, never the grant or its original deadline.
@@ -368,7 +377,9 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             else:
                 license_id = self._apply_grant(db, {"mode": "new", "plan": "trial",
                                                    "owner_hash": account_hash}, None,
-                                               device, public_key, now, legacy_trial=legacy_client)
+                                               device, public_key, now,
+                                               legacy_trial=legacy_client,
+                                               trial_seconds=allowed_seconds)
                 self._bind_account(db, device, license_id, account, account_hash, now)
             self._remember_trial(db, "machine", machine_hash, license_id)
             self._remember_trial(db, "device", device, license_id)
@@ -623,6 +634,14 @@ class LicenseStore(RecordsMixin, RebindingMixin):
         return record
 
     @staticmethod
+    def _effective_renewal_plan(target, code_plan: str, now: int) -> str:
+        # Renewing an active yearly subscription with a monthly card extends its
+        # duration and credits without downgrading the active yearly plan label.
+        if target and target["valid_until"] > now and target["plan"] == "year" and code_plan == "month":
+            return "year"
+        return code_plan
+
+    @staticmethod
     def _projected_until(code, target, already_redeemed: bool, now: int) -> int:
         if already_redeemed or code["mode"] in {"recovery", "migration", "rebind_credit"}:
             return target["valid_until"]
@@ -654,6 +673,15 @@ class LicenseStore(RecordsMixin, RebindingMixin):
             message = "该码已兑换，将恢复原授权，不增加时长。" if redeemed else "确认后兑换激活码。"
             if replaced and not redeemed:
                 message = "确认后将停用本机原试用或已到期授权，迁入原授权，到期时间不变。"
+            if (
+                not redeemed
+                and code["mode"] == "renewal"
+                and target
+                and target["valid_until"] > now
+                and target["plan"] == "year"
+                and code["plan"] == "month"
+            ):
+                message += "当前年付未到期，兑换后保留年付套餐并顺延 1 个月有效期。"
             credits = self.preview_credits(db, code, target, redeemed, now)
             if not redeemed and code["mode"] == "migration" and target["plan"] in MIGRATION_CREDITS:
                 remaining = credits["migration_before"]
@@ -726,9 +754,17 @@ class LicenseStore(RecordsMixin, RebindingMixin):
         return machine_hash
 
     @classmethod
-    def _apply_grant(cls, db, code, target, device: str, public_key: str, now: int, *, legacy_trial: bool = False) -> str:
+    def _apply_grant(
+        cls, db, code, target, device: str, public_key: str, now: int, *,
+        legacy_trial: bool = False, trial_seconds: int | None = None,
+    ) -> str:
         mode = code["mode"]
-        until = now + LEGACY_TRIAL_SECONDS if legacy_trial else cls._projected_until(code, target, False, now)
+        if mode == "new" and code["plan"] == "trial" and trial_seconds is not None:
+            until = now + trial_seconds
+        elif legacy_trial:
+            until = now + LEGACY_TRIAL_SECONDS
+        else:
+            until = cls._projected_until(code, target, False, now)
         anchor = datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai")).day
         if mode == "new":
             license_id = secrets.token_hex(16)
@@ -743,9 +779,10 @@ class LicenseStore(RecordsMixin, RebindingMixin):
                 if target["valid_until"] > now:
                     anchor = (datetime.fromtimestamp(target["valid_until"], ZoneInfo("Asia/Shanghai")).day
                               if target["plan"] == "trial" else target["anchor_day"])
+                effective_plan = cls._effective_renewal_plan(target, code["plan"], now)
                 db.execute(
                     "UPDATE licenses SET plan=?,valid_until=?,anchor_day=?,revision=revision+1 WHERE id=?",
-                    (code["plan"], until, anchor, license_id),
+                    (effective_plan, until, anchor, license_id),
                 )
             elif mode == "migration":
                 if code["reset_account"] and target["account"] and target["plan"] != "trial":
