@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="assets/app-icon.png">
   <link rel="stylesheet" href="app.css?v=20260922-dark-complete">
   <link rel="stylesheet" href="design-overrides.css?v=20260929-native-page">
-  <link rel="stylesheet" href="provider-settings.css?v=20261221">
+  <link rel="stylesheet" href="provider-settings.css?v=20261228">
   <link rel="stylesheet" href="subscription.css?v=20261222">
   <link rel="stylesheet" href="activity.css?v=20261010">
   <link rel="stylesheet" href="runtime-alerts.css">
@@ -451,6 +451,19 @@
                   <div><h2 id="providerOverviewTitle" tabindex="-1">模型服务</h2></div>
                   <div class="button-row"><span class="status-badge" id="providerStatus">正在读取</span><button type="button" class="button secondary small" id="addFreeModel" data-action-bound disabled>添加免费模型</button></div>
                 </div>
+                <div class="provider-kind-bar" id="providerKindBar">
+                  <div class="provider-kind-filter" id="providerKindFilter" role="tablist" aria-label="按模型类型筛选">
+                    <button type="button" role="tab" aria-selected="true" class="active" data-provider-filter="all" data-action-bound disabled>全部</button>
+                    <button type="button" role="tab" aria-selected="false" data-provider-filter="chat" data-action-bound disabled>聊天模型</button>
+                    <button type="button" role="tab" aria-selected="false" data-provider-filter="image" data-action-bound disabled>图片模型</button>
+                    <button type="button" role="tab" aria-selected="false" data-provider-filter="embedding" data-action-bound disabled>向量模型</button>
+                    <button type="button" role="tab" aria-selected="false" data-provider-filter="voice" data-action-bound disabled>语音模型</button>
+                  </div>
+                  <div class="provider-quick-create" aria-label="按类型新建模型">
+                    <button type="button" class="button ghost small" data-provider-create-kind="image" data-action-bound disabled>+ 图片模型</button>
+                    <button type="button" class="button ghost small" data-provider-create-kind="embedding" data-action-bound disabled>+ 向量模型</button>
+                  </div>
+                </div>
                 <div class="provider-service-list" id="providerServiceList" aria-live="polite"><div class="loading-row">正在读取模型服务…</div></div>
               </section>
 
@@ -463,8 +476,20 @@
                   <form class="settings-card provider-settings-card panel" id="providerForm" autocomplete="off" novalidate>
                     <div class="panel-heading"><div><h2 id="providerEditorTitle" tabindex="-1">新建模型服务</h2></div></div>
                     <input name="provider_id" type="hidden">
-                    <div class="field-pair"><label><span class="field-label-action"><span>模型供应商</span></span><span class="provider-preset-control"><span class="provider-preset-icon" id="providerPresetIcon" aria-hidden="true"></span><select name="preset" id="providerPreset"><option value="deepseek">DeepSeek</option><option value="glm">智谱 GLM</option><option value="xiaomi_mimo">小米 MiMo</option><option value="qwen">通义千问 Qwen</option><option value="volcengine">火山引擎豆包</option><option value="hunyuan">腾讯混元</option><option value="gemini_proxy">Gemini</option><option value="sub2">Sub2 兼容服务</option><option value="custom">其他兼容服务</option></select></span></label><label><span class="field-label-action"><span>模型用途</span></span><select name="service_kind" id="providerServiceKind"><option value="chat">聊天模型</option><option value="embedding">向量模型</option><option value="image">图片模型</option><option value="voice">语音模型</option></select></label></div>
-                    <div class="field-pair"><label><span class="field-label-action">Base URL</span><input name="api_base" type="url" autocomplete="off" placeholder="https://api.example.com/v1" required><small>兼容接口地址会自动补齐 /v1 并去重；已有版本路径会保留。</small></label><label><span class="field-label-action"><span>模型名称</span><button class="inline-action" id="discoverProviderModels" type="button" data-action-bound disabled>获取可用模型</button></span><span class="model-combobox" id="providerModelCombobox"><input name="model" id="providerModelInput" role="combobox" aria-autocomplete="list" aria-controls="providerModelOptions" aria-expanded="false" autocomplete="off" placeholder="例如 qwen-plus 或 image-1" required><span class="model-options" id="providerModelOptions" role="listbox" hidden></span></span><small id="providerModelHint" role="status"></small></label></div>
+                    <input name="service_kind" id="providerServiceKind" type="hidden" value="chat">
+                    <div class="provider-kind-section">
+                      <span class="field-label-action"><span>模型类型</span></span>
+                      <div class="provider-kind-tabs" id="providerKindTabs" role="group" aria-label="选择模型类型">
+                        <button type="button" class="provider-kind-tab active" data-provider-kind-tab="chat" aria-pressed="true" data-action-bound disabled><strong>聊天模型</strong><small>日常对话与群聊判断</small></button>
+                        <button type="button" class="provider-kind-tab" data-provider-kind-tab="image" aria-pressed="false" data-action-bound disabled><strong>图片模型</strong><small>文生图与改图</small></button>
+                        <button type="button" class="provider-kind-tab" data-provider-kind-tab="embedding" aria-pressed="false" data-action-bound disabled><strong>向量模型</strong><small>长期记忆与知识库</small></button>
+                        <button type="button" class="provider-kind-tab" data-provider-kind-tab="voice" aria-pressed="false" data-action-bound disabled><strong>语音模型</strong><small>语音识别与合成</small></button>
+                      </div>
+                    </div>
+                    <div class="provider-preset-row"><label><span class="field-label-action"><span>模型供应商</span></span><span class="provider-preset-control"><span class="provider-preset-icon" id="providerPresetIcon" aria-hidden="true"></span><select name="preset" id="providerPreset"><option value="deepseek">DeepSeek</option><option value="glm">智谱 GLM</option><option value="xiaomi_mimo">小米 MiMo</option><option value="qwen">通义千问 Qwen</option><option value="volcengine">火山引擎豆包</option><option value="hunyuan">腾讯混元</option><option value="gemini_proxy">Gemini</option><option value="siliconflow">硅基流动 SiliconFlow</option><option value="sub2">Sub2 兼容服务</option><option value="custom">其他兼容服务</option></select></span></label></div>
+                    <section class="provider-kind-guidance" id="providerKindGuidance" role="status" hidden></section>
+                    <div class="field-pair"><label><span class="field-label-action">Base URL</span><input name="api_base" type="url" autocomplete="off" placeholder="https://api.example.com/v1" required><small id="providerBaseHint">兼容接口地址会自动补齐 /v1 并去重；已有版本路径会保留。</small></label><label><span class="field-label-action"><span>模型名称</span><button class="inline-action" id="discoverProviderModels" type="button" data-action-bound disabled>获取可用模型</button></span><span class="model-combobox" id="providerModelCombobox"><input name="model" id="providerModelInput" role="combobox" aria-autocomplete="list" aria-controls="providerModelOptions" aria-expanded="false" autocomplete="off" placeholder="例如 deepseek-flash 或 qwen-plus" required><span class="model-options" id="providerModelOptions" role="listbox" hidden></span></span><small id="providerModelHint" role="status"></small></label></div>
+                    <div class="provider-kind-mismatch" id="providerKindMismatch" role="status" hidden></div>
                     <label><span>API Key / Token Plan</span><span class="secret-input"><input name="api_key" id="providerApiKey" type="password" autocomplete="new-password" placeholder="填写 API Key 或 Token Plan；已保存内容不会回显"><button class="button ghost small" id="revealProviderKey" type="button" aria-controls="providerApiKey" aria-pressed="false" data-action-bound disabled>显示</button></span><small id="apiKeyHint">API Key / Token Plan 只保存在本机</small></label>
                     <div class="toggle-line provider-thinking-row" id="providerThinkingRow"><span><strong>思考模式</strong><small>开启后支持推理的模型会先思考再回复；不支持的模型自动忽略。</small></span><span class="toggle"><input id="providerThinkingEnabled" name="thinking_enabled" type="checkbox" checked><label class="toggle-track" for="providerThinkingEnabled" aria-label="切换思考模式"></label><span id="providerThinkingValue">已开启</span></span></div>
                     <section id="providerTestResult" class="provider-test-result" role="status" hidden><strong id="providerTestTitle"></strong><span id="providerTestMeta"></span><pre id="providerTestOutput"></pre></section>

@@ -11,6 +11,7 @@ window.createFeatureController = function (helpers) {
     icon,
     loadGroups,
     navigate,
+    openModelServicesForKind,
     openScheduledFromFeature,
     reportError,
     setSettingsSection,
@@ -125,22 +126,25 @@ window.createFeatureController = function (helpers) {
     }});
   }
 
-  function openImageModelServices() {
+  function openImageModelServices(targetKind = "image") {
     if (state.featureSaving || state.scheduledBusy) return;
     if (state.featureDirty) {
-      discardFeatureChanges(openImageModelServices);
+      discardFeatureChanges(() => openImageModelServices(targetKind));
       return;
     }
     if (guardProviderDraft(() => {
       showProviderOverview();
-      openImageModelServices();
+      openImageModelServices(targetKind);
     })) return;
-    if (getCoreSettings().guard(openImageModelServices)) return;
+    if (getCoreSettings().guard(() => openImageModelServices(targetKind))) return;
     state.imageServiceChoicesStale = true;
     state.settingsSection = "model";
     if (state.providerScreen === "editor") showProviderOverview();
     void navigate("settings").then(() => {
-      if (state.activePage === "settings") setSettingsSection("model", true);
+      if (state.activePage === "settings") {
+        setSettingsSection("model", true);
+        if (typeof openModelServicesForKind === "function") openModelServicesForKind(targetKind);
+      }
     });
   }
 
@@ -403,7 +407,7 @@ window.createFeatureController = function (helpers) {
     $("#featureScheduledTask")?.addEventListener("click", () => openScheduledFromFeature());
     const manageImageModels = $("#manageImageModels");
     if (manageImageModels) {
-      manageImageModels.addEventListener("click", openImageModelServices);
+      manageImageModels.addEventListener("click", () => openImageModelServices("image"));
       manageImageModels.disabled = state.featureSaving;
     }
     const detailRoot = $("#featureDetail");
@@ -557,8 +561,8 @@ window.createFeatureController = function (helpers) {
       || message.channel !== featurePageChannel) return;
     if (message.kind === "open-models" && state.featureDetail?.document_upload && message.featureId === state.selectedFeature) {
       if (state.featurePageBusy) return;
-      if (state.featurePageDirty) return discardFeatureChanges(openImageModelServices);
-      openImageModelServices();
+      if (state.featurePageDirty) return discardFeatureChanges(() => openImageModelServices("embedding"));
+      openImageModelServices("embedding");
       return;
     }
     if (message.kind === "ready") {

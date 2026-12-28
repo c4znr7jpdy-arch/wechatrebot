@@ -54,7 +54,12 @@ from .plugin_center import (
     launch_plugin_center,
 )
 from .plugin_center_web import _window_background
-from .provider import DEFAULT_PROVIDER_API_BASE, DEFAULT_PROVIDER_MODEL, MODEL_PROVIDER_PRESETS
+from .provider import (
+    DEFAULT_PROVIDER_API_BASE,
+    DEFAULT_PROVIDER_MODEL,
+    MODEL_PROVIDER_PRESETS,
+    PROVIDER_PORTAL_URLS,
+)
 from .response_trace import ResponseTraceService
 from .retired_plugins import purge_retired_plugins
 from .schedules import ScheduleService
@@ -107,6 +112,7 @@ PUBLIC_API_METHODS = (
     "select_wechat",
     "open_wechat_download",
     "open_subscription_shop",
+    "open_provider_portal",
     "get_features",
     "get_robot_core",
     "save_robot_core",
@@ -775,6 +781,13 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
     def open_subscription_shop(self) -> dict[str, object]:
         opened = webbrowser.open(SUBSCRIPTION_SHOP_URL)
         return self._ok({"opened": bool(opened), "url": SUBSCRIPTION_SHOP_URL})
+
+    def open_provider_portal(self, preset_id: str) -> dict[str, object]:
+        url = PROVIDER_PORTAL_URLS.get(str(preset_id or "").strip())
+        if not url:
+            return self._failed(ValueError("未找到该供应商的官方地址。"), "15001")
+        opened = webbrowser.open(url)
+        return self._ok({"opened": bool(opened), "url": url})
 
     def get_features(self) -> dict[str, object]:
         try:
