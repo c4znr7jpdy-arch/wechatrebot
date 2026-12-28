@@ -25,6 +25,84 @@ window.createModelServices = function (helpers) {
   let providerReadBusy = false;
   let providerMutationBusy = false;
   let providerReadbackResult = "模型已保存";
+  let activeProviderFilter = "all";
+  let freeImageCatalog = null;
+  let freeImageCatalogGeneration = 0;
+
+  const FREE_IMAGE_PRESET_ID = "sub2_free_image";
+  const SILICONFLOW_PORTAL_URL = "https://cloud.siliconflow.cn/account/ak";
+  const EMBEDDING_MODEL_RE = /(?:^|[\/_.-])(?:text-)?embedding|bge-|gte-|m3e|jina-embed|nomic-embed/i;
+  const IMAGE_MODEL_RE = /(?:^|[\/_.-])(?:dall-e|gpt-image|imagen|flux|cogview|wanx|seedream|kolors|nano-banana|midjourney|stable-diffusion|sdxl|qwen-image)/i;
+
+  const KIND_META = {
+    chat: {
+      title: "新建聊天模型",
+      label: "聊天模型",
+      addLabel: "添加聊天模型",
+      addHint: "连接常用对话模型",
+      placeholder: "例如 deepseek-flash 或 qwen-plus",
+      defaultPreset: "deepseek",
+    },
+    image: {
+      title: "新建图片模型",
+      label: "图片模型",
+      addLabel: "添加图片模型",
+      addHint: "推荐官方免费生图，或自备接口",
+      placeholder: "例如 gpt-image-1 或 cogview-4",
+      defaultPreset: FREE_IMAGE_PRESET_ID,
+    },
+    embedding: {
+      title: "新建向量模型",
+      label: "向量模型",
+      addLabel: "添加向量模型",
+      addHint: "推荐硅基流动免费向量（长期记忆必需）",
+      placeholder: "例如 BAAI/bge-m3 或 text-embedding-v3",
+      defaultPreset: "siliconflow",
+    },
+    voice: {
+      title: "新建语音模型",
+      label: "语音模型",
+      addLabel: "添加语音模型",
+      addHint: "连接兼容语音模型",
+      placeholder: "例如 mimo-tts",
+      defaultPreset: "xiaomi_mimo",
+    },
+  };
+
+  const PRESET_ORDER_BY_KIND = {
+    chat: ["deepseek", "glm", "xiaomi_mimo", "qwen", "volcengine", "hunyuan", "gemini_proxy", "siliconflow", "sub2", "custom"],
+    image: [FREE_IMAGE_PRESET_ID, "qwen", "glm", "volcengine", "gemini_proxy", "siliconflow", "hunyuan", "sub2", "custom"],
+    embedding: ["siliconflow", "qwen", "glm", "volcengine", "hunyuan", "gemini_proxy", "sub2", "custom"],
+    voice: ["xiaomi_mimo", "qwen", "sub2", "custom"],
+  };
+
+  const PRESET_LABELS_BY_KIND = {
+    image: {
+      [FREE_IMAGE_PRESET_ID]: "官方免费生图（Sub2 推荐 · 免填密钥）",
+      qwen: "通义千问 Qwen（阿里云百炼）",
+      glm: "智谱 GLM（CogView）",
+      volcengine: "火山引擎豆包（Seedream）",
+      gemini_proxy: "Gemini（Imagen）",
+      sub2: "Sub2 兼容服务（自备密钥）",
+    },
+    embedding: {
+      siliconflow: "硅基流动 SiliconFlow（免费向量推荐）",
+      qwen: "通义千问 Qwen（阿里云百炼）",
+    },
+  };
+
+  const FALLBACK_PRESET_NAMES = {
+    deepseek: "DeepSeek",
+    siliconflow: "硅基流动 SiliconFlow",
+    glm: "智谱 GLM",
+    xiaomi_mimo: "小米 MiMo",
+    qwen: "通义千问 Qwen",
+    volcengine: "火山引擎豆包",
+    hunyuan: "腾讯混元",
+    gemini_proxy: "Gemini",
+    sub2: "Sub2 兼容服务",
+    custom: "其他兼容服务",
+  };
 
   const providerTests = window.createModelServiceTests({
     $, $$, api, reportError, state, toast, updateProviderDirty, visibleProviderServices,
@@ -49,6 +127,357 @@ window.createModelServices = function (helpers) {
     return JSON.stringify(values);
   }
 
+  function currentServiceKind() {
+    const raw = $("#providerForm")?.elements.service_kind?.value || "chat";
+    return KIND_META[raw] ? raw : "chat";
+  }
+
+  function isFreeImagePreset() {
+    const form = $("#providerForm");
+    return Boolean(
+      form
+      && !form.elements.provider_id.value
+      && currentServiceKind() === "image"
+      && form.elements.preset.value === FREE_IMAGE_PRESET_ID
+    );
+  }
+
+  function presetRecord(presetId) {
+    return (state.bootstrap?.provider_presets || []).find((item) => item.id === presetId) || null;
+  }
+
+  function presetOptionLabel(presetId, kind) {
+    const override = PRESET_LABELS_BY_KIND[kind]?.[presetId];
+    if (override) return override;
+    return presetRecord(presetId)?.name || FALLBACK_PRESET_NAMES[presetId] || presetId;
+  }
+
+  function presetDefaultModel(presetId, kind) {
+    const preset = presetRecord(presetId);
+    if (!preset) return "";
+    if (preset.default_models && typeof preset.default_models === "object" && preset.default_models[kind]) {
+      return String(preset.default_models[kind]);
+    }
+    return (preset.service_kind || "chat") === kind ? String(preset.model || "") : "";
+  }
+
+  function rebuildPresetSelect(kind, preferredPreset = "", {isEditing = false} = {}) {
+    const select = $("#providerPreset");
+    if (!select) return "";
+    const order = (PRESET_ORDER_BY_KIND[kind] || PRESET_ORDER_BY_KIND.chat).filter(
+      (id) => !(isEditing && id === FREE_IMAGE_PRESET_ID),
+    );
+    select.innerHTML = order
+      .map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(presetOptionLabel(id, kind))}</option>`)
+      .join("");
+    const fallback = isEditing ? "custom" : (KIND_META[kind]?.defaultPreset || "custom");
+    const chosen = order.includes(preferredPreset) ? preferredPreset : (order.includes(fallback) ? fallback : order[0]);
+    select.value = chosen;
+    return chosen;
+  }
+
+  function syncProviderKindTabs(kind) {
+    $$("#providerKindTabs [data-provider-kind-tab]").forEach((button) => {
+      const active = button.dataset.providerKindTab === kind;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function availableFreeImageModels() {
+    const items = Array.isArray(freeImageCatalog?.image_items) ? freeImageCatalog.image_items : [];
+    const installed = new Set(
+      visibleProviderServices()
+        .filter((item) => item.is_free && item.service_kind === "image")
+        .map((item) => item.model),
+    );
+    return items.filter((name) => !installed.has(name));
+  }
+
+  function renderProviderKindGuidance() {
+    const box = $("#providerKindGuidance");
+    const form = $("#providerForm");
+    if (!box || !form) return;
+    const kind = currentServiceKind();
+    const preset = form.elements.preset.value;
+
+    let className = "provider-kind-guidance";
+    let html = "";
+
+    if (kind === "embedding") {
+      if (preset === "siliconflow") {
+        const portalUrl = presetRecord("siliconflow")?.portal_url || SILICONFLOW_PORTAL_URL;
+        className = "provider-kind-guidance is-recommended";
+        html = `
+          <strong>推荐免费向量模型（长期记忆插件必需）</strong>
+          <p>硅基流动提供免费向量模型（默认已填 <code>BAAI/bge-m3</code>）。必须配置可用向量模型后，才可使用“长期记忆”和“本地知识库”插件。请前往官网注册账号并新建 API Key 后粘贴到下方：</p>
+          <div class="provider-guidance-actions">
+            <button type="button" class="button secondary small" id="openProviderPortal" data-portal-preset="siliconflow">前往硅基流动官网注册 / 新建 API Key ↗</button>
+            <span class="provider-guidance-url">${escapeHtml(portalUrl)}</span>
+          </div>`;
+      } else {
+        html = `
+          <strong>向量模型用于长期记忆与本地知识库</strong>
+          <p>配置可用向量模型后，才可使用“长期记忆”插件。没有自备向量接口时，可在上方模型供应商选择「硅基流动 SiliconFlow（免费向量推荐）」注册免费 API Key。</p>`;
+      }
+    } else if (kind === "image") {
+      if (isFreeImagePreset()) {
+        if (!freeImageCatalog || freeImageCatalog.loading) {
+          className = "provider-kind-guidance is-recommended";
+          html = `
+            <strong>推荐：官方 Sub2 免费生图（免填 API Key）</strong>
+            <p>正在读取官方免费生图模型与本月额度…</p>`;
+        } else if (freeImageCatalog.error) {
+          className = "provider-kind-guidance is-warning";
+          html = `
+            <strong>暂未读取到官方免费生图</strong>
+            <p>${escapeHtml(freeImageCatalog.error)} 也可在上方切换其他图片模型供应商填写自己的 API Key。</p>
+            <div class="provider-guidance-actions">
+              <button type="button" class="button secondary small" id="retryFreeImageCatalog">重新读取免费生图</button>
+            </div>`;
+        } else {
+          const quota = freeImageCatalog.image_quota;
+          const eligible = quota ? quota.eligible !== false : true;
+          const available = availableFreeImageModels();
+          const allItems = Array.isArray(freeImageCatalog.image_items) ? freeImageCatalog.image_items : [];
+          if (!eligible) {
+            const limitText = quota && Number.isInteger(quota.limit) ? `（每月 ${quota.limit} 张）` : "";
+            className = "provider-kind-guidance is-warning";
+            html = `
+              <strong>官方 Sub2 免费生图仅对正式订阅开放</strong>
+              <p>官方免费生图${limitText}仅对月付/年付正式订阅开放。可前往「订阅与授权」升级正式套餐，或在上方切换其他图片模型供应商填写自己的 API Key。</p>`;
+          } else if (!allItems.length) {
+            className = "provider-kind-guidance is-warning";
+            html = `
+              <strong>当前暂无可用的官方免费生图模型</strong>
+              <p>请在上方切换其他图片模型供应商填写自己的接口与 API Key。</p>`;
+          } else if (!available.length) {
+            className = "provider-kind-guidance is-recommended";
+            html = `
+              <strong>官方 Sub2 免费生图已添加</strong>
+              <p>可用的官方免费生图模型均已在列表中，可直接前往「功能中心 → 图片生成」选用。如需添加自己的生图接口，请在上方切换其他图片模型供应商。</p>`;
+          } else {
+            const quotaCopy = quota && Number.isInteger(quota.limit)
+              ? `本月剩余 ${quota.remaining}/${quota.limit} 张，下月 1 日重置，失败不扣额度。`
+              : "免填密钥，由官方 Sub2 通道自动鉴权。";
+            className = "provider-kind-guidance is-recommended";
+            html = `
+              <strong>推荐：官方 Sub2 免费生图（免填 API Key）</strong>
+              <p>已自动对接官方 Sub2 免费生图通道，不展示也无需填写 API Key，直接点击下方「保存免费图片模型」即可使用。${quotaCopy}</p>`;
+          }
+        }
+      } else {
+        html = `
+          <strong>自备图片模型</strong>
+          <p>请填写你的生图接口地址、模型名称与 API Key。如已开通月付/年付正式订阅，也可在上方选择「官方免费生图（Sub2 推荐）」免填密钥直接使用。</p>`;
+      }
+    }
+
+    if (!html) {
+      if (!box.hidden) box.hidden = true;
+      if (box.dataset.renderKey) {
+        box.dataset.renderKey = "";
+        box.innerHTML = "";
+      }
+      return;
+    }
+    const renderKey = `${className}|${html}`;
+    if (box.dataset.renderKey !== renderKey) {
+      box.className = className;
+      box.innerHTML = html;
+      box.dataset.renderKey = renderKey;
+    }
+    box.hidden = false;
+  }
+
+  function renderProviderKindMismatch() {
+    const box = $("#providerKindMismatch");
+    const form = $("#providerForm");
+    if (!box || !form || isFreeImagePreset()) {
+      if (box) {
+        box.hidden = true;
+        if (box.dataset.renderKey) { box.dataset.renderKey = ""; box.innerHTML = ""; }
+      }
+      return;
+    }
+    const kind = currentServiceKind();
+    const model = String(form.elements.model.value || "").trim();
+    if (!model) {
+      box.hidden = true;
+      if (box.dataset.renderKey) { box.dataset.renderKey = ""; box.innerHTML = ""; }
+      return;
+    }
+    let suggested = "";
+    if (kind !== "embedding" && EMBEDDING_MODEL_RE.test(model)) suggested = "embedding";
+    else if (kind !== "image" && IMAGE_MODEL_RE.test(model)) suggested = "image";
+    if (!suggested) {
+      box.hidden = true;
+      if (box.dataset.renderKey) { box.dataset.renderKey = ""; box.innerHTML = ""; }
+      return;
+    }
+    const renderKey = `${kind}|${suggested}|${model}`;
+    if (box.dataset.renderKey !== renderKey) {
+      const label = KIND_META[suggested].label;
+      box.innerHTML = `
+        <span>检测到 <code>${escapeHtml(model)}</code> 更像是${label}，当前选中的是${KIND_META[kind].label}。</span>
+        <button type="button" class="button secondary small" data-provider-switch-kind="${suggested}">一键切换为${label}</button>`;
+      box.dataset.renderKey = renderKey;
+    }
+    box.hidden = false;
+  }
+
+  function syncFreeImageEditorState() {
+    const form = $("#providerForm");
+    if (!form) return;
+    const freeMode = isFreeImagePreset();
+    const kind = currentServiceKind();
+    $("#providerThinkingRow").hidden = kind !== "chat";
+    const apiBaseInput = form.elements.api_base;
+    const modelInput = form.elements.model;
+    const apiKeyInput = form.elements.api_key;
+    const revealBtn = $("#revealProviderKey");
+    const discoverBtn = $("#discoverProviderModels");
+    const saveBtn = $("#saveProvider");
+    const baseHint = $("#providerBaseHint");
+
+    if (!freeMode) {
+      apiBaseInput.disabled = false;
+      apiBaseInput.required = true;
+      apiBaseInput.placeholder = "https://api.example.com/v1";
+      if (baseHint) baseHint.textContent = "兼容接口地址会自动补齐 /v1 并去重；已有版本路径会保留。";
+      modelInput.disabled = false;
+      modelInput.readOnly = false;
+      modelInput.placeholder = KIND_META[kind]?.placeholder || "例如 qwen-plus 或 image-1";
+      if (discoverBtn) discoverBtn.hidden = false;
+      apiKeyInput.disabled = false;
+      apiKeyInput.placeholder = "填写 API Key 或 Token Plan；已保存内容不会回显";
+      if (revealBtn) {
+        revealBtn.hidden = false;
+        revealBtn.disabled = false;
+      }
+      if (!providerSaveBusy && !providerMutationBusy) saveBtn.disabled = false;
+      renderProviderSaveIntent(
+        providerWillBeDefault(kind, form.elements.provider_id.value),
+        kind,
+      );
+      renderProviderKindGuidance();
+      renderProviderKindMismatch();
+      return;
+    }
+
+    // Sub2 managed free image mode: never display or allow typing an API key.
+    apiBaseInput.disabled = true;
+    apiBaseInput.required = false;
+    apiBaseInput.value = freeImageCatalog?.api_base || "";
+    apiBaseInput.placeholder = "官方 Sub2 免费生图通道（保存时自动绑定）";
+    if (baseHint) baseHint.textContent = "由官方 Sub2 免费生图通道自动接管，无需手动填写地址。";
+
+    apiKeyInput.value = "";
+    apiKeyInput.type = "password";
+    apiKeyInput.disabled = true;
+    apiKeyInput.placeholder = "已自动回填官方 Sub2 免费通道（不展示密钥，直接保存即可）";
+    if (revealBtn) {
+      revealBtn.textContent = "显示";
+      revealBtn.setAttribute("aria-pressed", "false");
+      revealBtn.disabled = true;
+      revealBtn.hidden = true;
+    }
+    if (discoverBtn) discoverBtn.hidden = true;
+
+    const quota = freeImageCatalog?.image_quota;
+    const eligible = quota ? quota.eligible !== false : true;
+    const available = availableFreeImageModels();
+
+    if (!freeImageCatalog || freeImageCatalog.loading) {
+      modelInput.value = "";
+      modelInput.placeholder = "正在读取官方免费生图模型…";
+      modelInput.readOnly = true;
+      modelInput.disabled = true;
+      $("#providerModelHint").textContent = "正在读取官方免费生图列表…";
+      $("#apiKeyHint").textContent = "免填密钥，由官方 Sub2 免费生图通道自动鉴权，直接保存即可。";
+      saveBtn.disabled = true;
+    } else if (freeImageCatalog.error) {
+      modelInput.value = "";
+      modelInput.placeholder = "暂未读取到免费生图模型";
+      modelInput.readOnly = true;
+      modelInput.disabled = true;
+      $("#providerModelHint").textContent = "";
+      $("#apiKeyHint").textContent = "免填密钥，由官方 Sub2 免费生图通道自动鉴权。";
+      saveBtn.disabled = true;
+    } else if (!eligible || !available.length) {
+      const allItems = Array.isArray(freeImageCatalog.image_items) ? freeImageCatalog.image_items : [];
+      modelInput.value = allItems[0] || "";
+      modelInput.readOnly = true;
+      modelInput.disabled = true;
+      $("#providerModelHint").textContent = "";
+      $("#apiKeyHint").textContent = !eligible
+        ? "免填密钥；需月付/年付正式订阅后可使用，或切换上方其他供应商自备 API Key。"
+        : "官方免费生图模型均已添加，可在「功能中心 → 图片生成」中直接使用。";
+      saveBtn.disabled = true;
+    } else {
+      if (!available.includes(modelInput.value)) modelInput.value = available[0];
+      state.providerModels = available.length > 1 ? [...available] : [];
+      state.providerModelFiltering = false;
+      state.providerModelFocus = -1;
+      modelInput.readOnly = true;
+      modelInput.disabled = false;
+      $("#providerModelHint").textContent = available.length > 1
+        ? "点击输入框可切换可用的官方免费生图模型，直接保存即可。"
+        : "已自动选中官方免费生图模型，直接点击下方保存即可。";
+      $("#apiKeyHint").textContent = quota && Number.isInteger(quota.limit)
+        ? `免填密钥，由官方 Sub2 免费生图通道自动鉴权（不展示、无需填写）；本月剩 ${quota.remaining}/${quota.limit} 张。`
+        : "免填密钥，由官方 Sub2 免费生图通道自动鉴权（不展示、无需填写），直接保存即可。";
+      if (!providerSaveBusy && !providerMutationBusy) saveBtn.disabled = false;
+    }
+
+    saveBtn.textContent = "保存免费图片模型";
+    renderProviderKindGuidance();
+    renderProviderKindMismatch();
+  }
+
+  async function loadFreeImageCatalog(force = false) {
+    if (freeImageCatalog && !force && !freeImageCatalog.error && !freeImageCatalog.loading) {
+      syncFreeImageEditorState();
+      return;
+    }
+    const requestGen = ++freeImageCatalogGeneration;
+    const editorGen = providerEditorGeneration;
+    freeImageCatalog = {loading: true, api_base: "", image_items: [], image_quota: null, error: ""};
+    syncFreeImageEditorState();
+    try {
+      const catalog = await api("get_free_models");
+      if (requestGen !== freeImageCatalogGeneration || editorGen !== providerEditorGeneration) return;
+      freeImageCatalog = {
+        loading: false,
+        api_base: String(catalog?.api_base || ""),
+        image_items: Array.isArray(catalog?.image_items) ? catalog.image_items : [],
+        image_quota: catalog?.image_quota && typeof catalog.image_quota === "object" ? catalog.image_quota : null,
+        error: "",
+      };
+    } catch (error) {
+      if (requestGen !== freeImageCatalogGeneration || editorGen !== providerEditorGeneration) return;
+      freeImageCatalog = {
+        loading: false,
+        api_base: "",
+        image_items: [],
+        image_quota: null,
+        error: error?.message || "读取官方免费生图失败，请确认已完成订阅授权后重试。",
+      };
+    }
+    if (isFreeImagePreset()) syncFreeImageEditorState();
+  }
+
+  async function openProviderPortal(presetId) {
+    try {
+      await api("open_provider_portal", presetId);
+      if (presetId === "siliconflow") {
+        toast("已在浏览器打开硅基流动官网，新建 API Key 后复制粘贴回来即可。");
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  }
+
   function markProviderClean(status = "尚未保存", snapshot = providerFormSnapshot()) {
     state.providerBaseline = snapshot;
     state.providerDirty = false;
@@ -68,7 +497,15 @@ window.createModelServices = function (helpers) {
     }
     clearProviderTest();
     syncProviderIcon();
+    renderProviderKindMismatch();
     const form = $("#providerForm");
+    if (isFreeImagePreset()) {
+      state.providerDirty = false;
+      const badge = $("#providerEditorStatus");
+      badge.className = "status-badge checking";
+      badge.textContent = "免填密钥 · 直接保存";
+      return;
+    }
     const keyChanged = Boolean(form?.elements.api_key.value);
     state.providerDirty = keyChanged || providerFormSnapshot() !== state.providerBaseline;
     const badge = $("#providerEditorStatus");
@@ -313,7 +750,44 @@ window.createModelServices = function (helpers) {
   async function saveProvider(event) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (providerSaveBusy || providerMutationBusy || !requiredValues(form)) return;
+    if (providerSaveBusy || providerMutationBusy) return;
+    if (isFreeImagePreset()) {
+      const model = String(form.elements.model.value || "").trim();
+      if (!model) {
+        $("#providerNote").textContent = "暂未读取到可用的官方免费生图模型，请重试或切换其他图片模型供应商。";
+        return;
+      }
+      const generation = providerEditorGeneration;
+      const button = $('button[type="submit"]', form);
+      providerSaveBusy = true;
+      beginProviderMutation();
+      button.disabled = true;
+      button.textContent = "正在保存免费图片模型…";
+      $("#providerNote").textContent = "正在绑定官方 Sub2 免费生图模型…";
+      try {
+        const data = await api("add_free_model", model, "image");
+        freeImageCatalog = null;
+        upsertSavedProvider({...data, is_free: true});
+        await refreshProviderServices("免费生图模型已添加", {
+          confirmed: (item) => item.id === data.id,
+        });
+        if (generation === providerEditorGeneration && state.providerScreen === "editor") {
+          markProviderClean("已保存");
+          showProviderOverview(true);
+        }
+      } catch (error) {
+        reportError(error);
+        if (generation === providerEditorGeneration) $("#providerNote").textContent = error.message;
+      } finally {
+        providerSaveBusy = false;
+        finishProviderMutation();
+        if (generation === providerEditorGeneration && state.providerScreen === "editor") {
+          syncFreeImageEditorState();
+        }
+      }
+      return;
+    }
+    if (!requiredValues(form)) return;
     const generation = providerEditorGeneration;
     const submitted = Object.fromEntries(new FormData(form));
     const button = $('button[type="submit"]', form);
@@ -364,7 +838,7 @@ window.createModelServices = function (helpers) {
     // Model names are also used by relays; only an official endpoint gets a brand.
     const host = providerEndpointHost(service.api_base);
     return (state.bootstrap?.provider_presets || []).find((preset) =>
-      host && providerIconFiles[preset.id] && providerEndpointHost(preset.api_base) === host,
+      host && (providerIconFiles[preset.id] || preset.id === "siliconflow") && providerEndpointHost(preset.api_base) === host,
     )?.id || "custom";
   }
 
@@ -468,25 +942,83 @@ window.createModelServices = function (helpers) {
 
   function applyProviderPreset(presetId) {
     const form = $("#providerForm");
-    const preset = (state.bootstrap?.provider_presets || []).find((item) => item.id === presetId);
-    if (!preset) return;
+    if (!form) return;
+    const kind = currentServiceKind();
+    clearProviderModels();
+    $("#providerModelHint").textContent = "";
+    $("#providerNote").textContent = "";
+    if (presetId === FREE_IMAGE_PRESET_ID && kind === "image" && !form.elements.provider_id.value) {
+      syncProviderIcon();
+      syncFreeImageEditorState();
+      void loadFreeImageCatalog(false);
+      return;
+    }
+    const preset = presetRecord(presetId);
+    if (!preset) {
+      syncFreeImageEditorState();
+      return;
+    }
     form.elements.api_base.value = preset.api_base || "";
-    form.elements.model.value = form.elements.service_kind.value === "chat" ? preset.model || "" : "";
-    form.elements.service_kind.disabled = false;
+    form.elements.model.value = presetDefaultModel(presetId, kind);
     syncProviderIcon();
+    syncFreeImageEditorState();
     syncProviderServiceKind();
+    if (!form.elements.provider_id.value) {
+      $("#apiKeyHint").textContent = "API Key / Token Plan 只保存在本机，不会回显";
+    }
   }
 
   function syncProviderServiceKind() {
     const form = $("#providerForm");
-    const kind = form.elements.service_kind.value;
+    const kind = currentServiceKind();
+    syncProviderKindTabs(kind);
     $("#providerThinkingRow").hidden = kind !== "chat";
     clearProviderModels();
-    $("#providerModelHint").textContent = "";
+    if (!isFreeImagePreset()) $("#providerModelHint").textContent = "";
     syncProviderThinkingControl();
-    renderProviderSaveIntent(
-      providerWillBeDefault(kind, form.elements.provider_id.value), kind,
-    );
+    syncFreeImageEditorState();
+  }
+
+  function selectProviderKind(kind, {forcePreset = false} = {}) {
+    if (!KIND_META[kind]) return;
+    const form = $("#providerForm");
+    if (!form) return;
+    const isEditing = Boolean(form.elements.provider_id.value);
+    const previousKind = currentServiceKind();
+    if (kind === previousKind && !forcePreset) return;
+    const wasFreeImage = isFreeImagePreset();
+    const wasUntouchedNew = !isEditing && !state.providerDirty && !form.elements.api_key.value;
+
+    form.elements.service_kind.value = kind;
+    syncProviderKindTabs(kind);
+    if (!isEditing) {
+      $("#providerEditorTitle").textContent = KIND_META[kind].title;
+    }
+
+    if (forcePreset || wasUntouchedNew || wasFreeImage) {
+      const chosen = rebuildPresetSelect(kind, KIND_META[kind].defaultPreset, {isEditing});
+      applyProviderPreset(chosen);
+      if (!isEditing) {
+        if (isFreeImagePreset()) {
+          state.providerDirty = false;
+          const badge = $("#providerEditorStatus");
+          badge.className = "status-badge checking";
+          badge.textContent = "免填密钥 · 直接保存";
+        } else {
+          markProviderClean("尚未保存");
+        }
+      } else {
+        updateProviderDirty();
+      }
+      return;
+    }
+
+    // Preserve user-entered endpoint, model, and API key when switching type mid-edit.
+    const currentPreset = form.elements.preset.value;
+    rebuildPresetSelect(kind, currentPreset, {isEditing});
+    syncProviderIcon();
+    syncProviderServiceKind();
+    updateProviderDirty();
   }
 
   function isFactoryProvider(service) {
@@ -517,37 +1049,60 @@ window.createModelServices = function (helpers) {
     $("#saveProvider").textContent = makeDefault ? "保存并设为回复模型" : "保存模型服务";
   }
 
-  function beginNewProvider(presetId = "deepseek") {
+  function beginNewProvider(presetId = "deepseek", serviceKind = "") {
     const form = $("#providerForm");
+    const resolvedKind = KIND_META[serviceKind]
+      ? serviceKind
+      : (activeProviderFilter !== "all" && KIND_META[activeProviderFilter] ? activeProviderFilter : "chat");
+    const resolvedPreset = serviceKind
+      ? (presetId || KIND_META[resolvedKind].defaultPreset)
+      : (resolvedKind === "chat" ? (presetId || "deepseek") : KIND_META[resolvedKind].defaultPreset);
     form.reset();
     form.elements.provider_id.value = "";
-    form.elements.preset.value = presetId;
-    applyProviderPreset(presetId);
-    $("#providerEditorTitle").textContent = "新建模型服务";
+    form.elements.service_kind.value = resolvedKind;
+    syncProviderKindTabs(resolvedKind);
+    const chosen = rebuildPresetSelect(resolvedKind, resolvedPreset, {isEditing: false});
+    $("#providerEditorTitle").textContent = KIND_META[resolvedKind].title;
     $("#apiKeyHint").textContent = "API Key / Token Plan 只保存在本机，不会回显";
     $("#testProvider").hidden = true;
     $("#deleteProvider").hidden = true;
     $("#providerNote").textContent = "";
-    renderProviderSaveIntent(
-      providerWillBeDefault(form.elements.service_kind.value, ""),
-      form.elements.service_kind.value,
-    );
-    markProviderClean("尚未保存");
     showProviderEditor();
+    applyProviderPreset(chosen);
+    if (isFreeImagePreset()) {
+      state.providerDirty = false;
+      const badge = $("#providerEditorStatus");
+      badge.className = "status-badge checking";
+      badge.textContent = "免填密钥 · 直接保存";
+    } else {
+      renderProviderSaveIntent(
+        providerWillBeDefault(form.elements.service_kind.value, ""),
+        form.elements.service_kind.value,
+      );
+      markProviderClean("尚未保存");
+    }
+  }
+
+  function beginNewProviderForKind(serviceKind) {
+    const kind = KIND_META[serviceKind] ? serviceKind : "chat";
+    beginNewProvider(KIND_META[kind].defaultPreset, kind);
   }
 
   function editProvider(providerId) {
     const service = (state.bootstrap?.providers || []).find((item) => item.id === providerId);
     if (!service) { beginNewProvider(); return; }
     const form = $("#providerForm");
+    const kind = KIND_META[service.service_kind] ? service.service_kind : "chat";
     form.elements.provider_id.value = service.id;
-    form.elements.preset.value = providerPresetFor(service);
-    form.elements.service_kind.value = service.service_kind || "chat";
-    $("#providerThinkingRow").hidden = (service.service_kind || "chat") !== "chat";
+    form.elements.service_kind.value = kind;
+    syncProviderKindTabs(kind);
+    rebuildPresetSelect(kind, providerPresetFor(service), {isEditing: true});
+    $("#providerThinkingRow").hidden = kind !== "chat";
     form.elements.api_base.value = service.api_base || "";
     form.elements.model.value = service.model || "";
     form.elements.api_key.value = "";
     syncProviderIcon();
+    syncFreeImageEditorState();
     syncProviderThinkingControl(service.thinking_enabled !== false);
     clearProviderModels();
     $("#providerModelHint").textContent = "";
@@ -559,6 +1114,23 @@ window.createModelServices = function (helpers) {
     renderProviderSaveIntent(Boolean(service.is_default), service.service_kind || "chat");
     markProviderClean("已保存");
     showProviderEditor();
+  }
+
+  function setProviderFilter(filterKind) {
+    activeProviderFilter = filterKind === "all" || KIND_META[filterKind] ? filterKind : "all";
+    renderProviderServices();
+  }
+
+  function openModelServicesForKind(kind) {
+    const targetKind = KIND_META[kind] ? kind : "chat";
+    const hasConfigured = visibleProviderServices().some(
+      (item) => (item.service_kind || "chat") === targetKind,
+    );
+    activeProviderFilter = targetKind;
+    renderProviderServices();
+    if (!hasConfigured) {
+      beginNewProviderForKind(targetKind);
+    }
   }
 
   const cardSignatures = new WeakMap();
@@ -674,6 +1246,26 @@ window.createModelServices = function (helpers) {
     cardSignatures.set(card, signature);
   }
 
+  function updateProviderFilterBar(items) {
+    const counts = {all: items.length, chat: 0, image: 0, embedding: 0, voice: 0};
+    items.forEach((item) => {
+      const kind = KIND_META[item.service_kind] ? item.service_kind : "chat";
+      counts[kind] += 1;
+    });
+    const labels = {all: "全部", chat: "聊天模型", image: "图片模型", embedding: "向量模型", voice: "语音模型"};
+    $$("#providerKindFilter [data-provider-filter]").forEach((button) => {
+      const key = button.dataset.providerFilter;
+      const active = key === activeProviderFilter;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+      const count = counts[key] ?? 0;
+      const text = count > 0 || key === "all"
+        ? `${labels[key]} <span class="kind-count">${count}</span>`
+        : labels[key];
+      if (button.innerHTML !== text) button.innerHTML = text;
+    });
+  }
+
   function renderProviderServices() {
     const list = $("#providerServiceList");
     const items = visibleProviderServices();
@@ -684,6 +1276,7 @@ window.createModelServices = function (helpers) {
     const badge = "status-badge " + (current ? "success" : "checking");
     if (status.className !== badge) status.className = badge;
     setText(status, `${items.length} 项服务`);
+    updateProviderFilterBar(items);
     providerGridMotion ??= window.managerMotion?.trackGrid(list);
 
     if (!items.length) {
@@ -691,7 +1284,11 @@ window.createModelServices = function (helpers) {
         list.innerHTML = `<div class="provider-empty-state">
           <div class="provider-empty-visual" aria-hidden="true"><span></span><i></i><span></span></div>
           <h3>还没有模型服务</h3>
-          <button class="button primary" type="button" data-provider-create>新建模型服务</button>
+          <div class="provider-empty-actions">
+            <button class="button primary" type="button" data-provider-create>新建聊天模型</button>
+            <button class="button secondary" type="button" data-provider-create-kind="image">新建图片模型</button>
+            <button class="button secondary" type="button" data-provider-create-kind="embedding">新建向量模型</button>
+          </div>
         </div>`;
       }
     } else {
@@ -705,7 +1302,7 @@ window.createModelServices = function (helpers) {
           <div class="provider-service-cards">
             <button class="provider-add-card" type="button" data-motion-key="provider-add" data-provider-create>
               <span class="provider-add-icon" aria-hidden="true">${icon("i-plus")}</span>
-              <strong>添加模型服务</strong><small>连接其他兼容模型</small>
+              <strong>添加模型服务</strong><small>连接其他模型</small>
             </button>
           </div>`;
         grid = $(".provider-service-cards", list);
@@ -717,9 +1314,15 @@ window.createModelServices = function (helpers) {
       // The server may put the new default first. Keep mounted cards in their original slots.
       const existing = new Map($$("[data-provider-card]", grid).map((card) => [card.dataset.providerCard, card]));
       const add = $(".provider-add-card", grid);
+      const addMeta = KIND_META[activeProviderFilter];
+      setText($("strong", add), addMeta ? addMeta.addLabel : "添加模型服务");
+      setText($("small", add), addMeta ? addMeta.addHint : "选择聊天、图片或向量模型");
       for (const item of items) {
         const card = existing.get(item.id) || createProviderCard(item);
         patchProviderCard(card, item);
+        const kind = item.service_kind || "chat";
+        const shouldHide = activeProviderFilter !== "all" && kind !== activeProviderFilter;
+        if (card.hidden !== shouldHide) card.hidden = shouldHide;
         if (!card.parentNode) grid.insertBefore(card, add);
         existing.delete(item.id);
       }
@@ -800,7 +1403,12 @@ window.createModelServices = function (helpers) {
         updateProviderDirty();
       }
       const items = Array.isArray(data.items) ? data.items : [];
-      state.providerModels = [...new Set(items.map((model) => String(model).trim()).filter(Boolean))];
+      const deduped = [...new Set(items.map((model) => String(model).trim()).filter(Boolean))];
+      const kind = values.service_kind || "chat";
+      const matcher = kind === "embedding" ? EMBEDDING_MODEL_RE : kind === "image" ? IMAGE_MODEL_RE : null;
+      state.providerModels = matcher
+        ? [...deduped.filter((m) => matcher.test(m)), ...deduped.filter((m) => !matcher.test(m))]
+        : deduped;
       state.providerModelFiltering = false;
       state.providerModelFocus = -1;
       renderProviderModelOptions(true);
@@ -1024,6 +1632,7 @@ window.createModelServices = function (helpers) {
     addFreeModel,
     applyProviderPreset,
     beginNewProvider,
+    beginNewProviderForKind,
     bindProviderModelCombobox,
     clearProviderModels,
     clearProviderTest,
@@ -1034,13 +1643,18 @@ window.createModelServices = function (helpers) {
     guardProviderDraft,
     isProviderSaving: () => providerSaveBusy || providerMutationBusy || providerReadBusy || providerTests.isBusy(),
     inferProviderModalities,
+    loadFreeImageCatalog,
+    openModelServicesForKind,
+    openProviderPortal,
     providerCapabilityLabel,
     providerThinkingSupported,
     reloadProviderServices,
     renderProviderServices,
     requestProviderOverview,
     saveProvider,
+    selectProviderKind,
     setProviderDefault,
+    setProviderFilter,
     setProviderThinking,
     showProviderOverview,
     syncProviderServiceKind,

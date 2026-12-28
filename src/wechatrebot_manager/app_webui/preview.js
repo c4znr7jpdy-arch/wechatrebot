@@ -228,15 +228,16 @@ window.createPreviewApi = function (helpers) {
       status.message = "微信连接和机器人服务运行正常。";
     }
     const previewPresets = [
-      {id: "deepseek", name: "DeepSeek", api_base: "https://api.deepseek.com", model: "deepseek-flash", service_kind: "chat", modalities: ["text", "image", "audio"], description: "DeepSeek 官方兼容接口；默认填入 DeepSeek Flash。"},
-      {id: "glm", name: "智谱 GLM", api_base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6v", service_kind: "chat", modalities: ["text", "image", "audio"], description: "智谱 GLM 兼容接口；默认填入 GLM-4.6V。"},
-      {id: "xiaomi_mimo", name: "小米 MiMo", api_base: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", service_kind: "chat", modalities: ["text", "image", "audio"], description: "小米 MiMo 兼容接口；默认填入 MiMo-V2.5。"},
-      {id: "qwen", name: "通义千问 Qwen", api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", service_kind: "chat", modalities: ["text", "image", "audio"], description: "阿里云百炼兼容接口；默认填入 qwen-plus。"},
-      {id: "volcengine", name: "火山引擎豆包", api_base: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-lite-260215", service_kind: "chat", modalities: ["text", "image", "audio"], description: "火山方舟兼容接口；默认填入豆包 Seed 2.0。"},
-      {id: "hunyuan", name: "腾讯混元", api_base: "https://tokenhub.tencentmaas.com/v1", model: "hy3-preview", service_kind: "chat", modalities: ["text", "image", "audio"], description: "腾讯 TokenHub 混元兼容接口；默认填入 hy3-preview。"},
-      {id: "gemini_proxy", name: "Gemini", api_base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.8-flash", service_kind: "chat", modalities: ["text", "image", "audio"], description: "Gemini 官方兼容接口；默认填入 gemini-3.8-flash。"},
-      {id: "sub2", name: "Sub2 兼容服务", api_base: "", model: "", service_kind: "chat", modalities: ["text", "image", "audio"], description: "填写 Sub2 兼容接口地址和模型名称；按所选服务的实际能力使用。"},
-      {id: "custom", name: "其他兼容服务", api_base: "", model: "", service_kind: "chat", modalities: ["text", "image", "audio"], description: "填写中转站或其他兼容接口地址、模型名称和凭据。"},
+      {id: "deepseek", name: "DeepSeek", api_base: "https://api.deepseek.com", model: "deepseek-flash", service_kind: "chat", supported_kinds: ["chat"], default_models: {chat: "deepseek-flash"}, modalities: ["text", "image", "audio"], description: "DeepSeek 官方兼容接口；默认填入 DeepSeek Flash。"},
+      {id: "siliconflow", name: "硅基流动 SiliconFlow", api_base: "https://api.siliconflow.cn/v1", model: "BAAI/bge-m3", service_kind: "embedding", supported_kinds: ["embedding", "chat", "image"], default_models: {embedding: "BAAI/bge-m3", chat: "Qwen/Qwen2.5-7B-Instruct", image: "Kwai-Kolors/Kolors"}, modalities: ["embedding"], portal_url: "https://cloud.siliconflow.cn/account/ak", description: "硅基流动提供免费向量模型（如 BAAI/bge-m3），前往官网注册并新建 API Key 即可使用。"},
+      {id: "glm", name: "智谱 GLM", api_base: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4.6v", service_kind: "chat", supported_kinds: ["chat", "embedding", "image"], default_models: {chat: "glm-4.6v", embedding: "embedding-3", image: "cogview-4"}, modalities: ["text", "image", "audio"], description: "智谱 GLM 兼容接口；默认填入 GLM-4.6V。"},
+      {id: "xiaomi_mimo", name: "小米 MiMo", api_base: "https://api.xiaomimimo.com/v1", model: "mimo-v2.5", service_kind: "chat", supported_kinds: ["chat", "voice"], default_models: {chat: "mimo-v2.5"}, modalities: ["text", "image", "audio"], description: "小米 MiMo 兼容接口；默认填入 MiMo-V2.5。"},
+      {id: "qwen", name: "通义千问 Qwen", api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", service_kind: "chat", supported_kinds: ["chat", "embedding", "image", "voice"], default_models: {chat: "qwen-plus", embedding: "text-embedding-v3", image: "wanx2.1-t2i-turbo"}, modalities: ["text", "image", "audio"], description: "阿里云百炼兼容接口；默认填入 qwen-plus。"},
+      {id: "volcengine", name: "火山引擎豆包", api_base: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-seed-2-0-lite-260215", service_kind: "chat", supported_kinds: ["chat", "embedding", "image"], default_models: {chat: "doubao-seed-2-0-lite-260215", embedding: "doubao-embedding-large-text-240915", image: "doubao-seedream-3-0-t2i-250415"}, modalities: ["text", "image", "audio"], description: "火山方舟兼容接口；默认填入豆包 Seed 2.0。"},
+      {id: "hunyuan", name: "腾讯混元", api_base: "https://tokenhub.tencentmaas.com/v1", model: "hy3-preview", service_kind: "chat", supported_kinds: ["chat", "embedding", "image"], default_models: {chat: "hy3-preview", embedding: "hunyuan-embedding"}, modalities: ["text", "image", "audio"], description: "腾讯 TokenHub 混元兼容接口；默认填入 hy3-preview。"},
+      {id: "gemini_proxy", name: "Gemini", api_base: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.8-flash", service_kind: "chat", supported_kinds: ["chat", "embedding", "image"], default_models: {chat: "gemini-3.8-flash", embedding: "gemini-embedding-001", image: "imagen-3.0-generate-002"}, modalities: ["text", "image", "audio"], description: "Gemini 官方兼容接口；默认填入 gemini-3.8-flash。"},
+      {id: "sub2", name: "Sub2 兼容服务", api_base: "", model: "", service_kind: "chat", supported_kinds: ["chat", "embedding", "image", "voice"], default_models: {}, modalities: ["text", "image", "audio"], description: "填写 Sub2 兼容接口地址和模型名称；按所选服务的实际能力使用。"},
+      {id: "custom", name: "其他兼容服务", api_base: "", model: "", service_kind: "chat", supported_kinds: ["chat", "embedding", "image", "voice"], default_models: {}, modalities: ["text", "image", "audio"], description: "填写中转站或其他兼容接口地址、模型名称和凭据。"},
     ];
     const previewExperience = {
       onboarding_complete: true,
@@ -575,7 +576,7 @@ window.createPreviewApi = function (helpers) {
         previewLicense.can_run = true; setPreviewRuntime(true); return ok({accepted: true});
       },
       stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); },
-      force_stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); }, select_wechat: () => ok(status), open_wechat_download: () => ok({opened: true}), open_subscription_shop: () => ok({opened: true, url: "https://wzyp.cn/shop/3TTR9XK4"}),
+      force_stop_robot: () => { previewLicense.can_run = false; setPreviewRuntime(false); return ok({accepted: true}); }, select_wechat: () => ok(status), open_wechat_download: () => ok({opened: true}), open_subscription_shop: () => ok({opened: true, url: "https://wzyp.cn/shop/3TTR9XK4"}), open_provider_portal: (presetId) => ok({opened: true, url: presetId === "siliconflow" ? "https://cloud.siliconflow.cn/account/ak" : ""}),
       get_features: () => ok({plugins: features, engine_online: true}),
       get_robot_core: () => ok(corePreviewDetail()),
       save_robot_core: (config, _revision, identity) => {
@@ -707,6 +708,7 @@ window.createPreviewApi = function (helpers) {
       complete_onboarding: () => { previewExperience.onboarding_complete = true; return ok({onboarding_complete: true}, "基础设置已完成。"); },
       get_providers: () => ok(structuredClone(previewProviders)),
       get_free_models: () => ok({
+        api_base: "https://example.invalid/free-model/v1",
         items: ["demo-chat-fast", "demo-chat-pro"],
         image_items: ["gpt-image-2.6"],
         image_quota: {limit: 30, used: 2, remaining: 28, period: "2026-12", eligible: true, paid_only: true},

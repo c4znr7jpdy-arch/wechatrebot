@@ -1342,9 +1342,24 @@
       if (["api_base", "model", "thinking_enabled"].includes(event.target.name)) syncProviderThinkingControl();
     });
     $("#providerPreset").addEventListener("change", (event) => { applyProviderPreset(event.currentTarget.value); updateProviderDirty(); });
-    $("#providerServiceKind").addEventListener("change", () => {
-      syncProviderServiceKind();
-      updateProviderDirty();
+    $("#providerKindTabs").addEventListener("click", (event) => {
+      const tab = event.target.closest("[data-provider-kind-tab]");
+      if (tab) selectProviderKind(tab.dataset.providerKindTab);
+    });
+    $("#providerKindBar").addEventListener("click", (event) => {
+      const filterBtn = event.target.closest("[data-provider-filter]");
+      if (filterBtn) { setProviderFilter(filterBtn.dataset.providerFilter); return; }
+      const createKind = event.target.closest("[data-provider-create-kind]");
+      if (createKind) beginNewProviderForKind(createKind.dataset.providerCreateKind);
+    });
+    $("#providerKindGuidance").addEventListener("click", (event) => {
+      const portal = event.target.closest("[data-portal-preset]");
+      if (portal) { void openProviderPortal(portal.dataset.portalPreset); return; }
+      if (event.target.closest("#retryFreeImageCatalog")) void loadFreeImageCatalog(true);
+    });
+    $("#providerKindMismatch").addEventListener("click", (event) => {
+      const switcher = event.target.closest("[data-provider-switch-kind]");
+      if (switcher) selectProviderKind(switcher.dataset.providerSwitchKind);
     });
     $("#closeProviderEditor").addEventListener("click", requestProviderOverview);
     $("#cancelProviderEdit").addEventListener("click", requestProviderOverview);
@@ -1366,8 +1381,10 @@
       if (test) { testProviderCard(test.dataset.providerTest); return; }
       const embeddingDefault = event.target.closest("[data-provider-embedding-default]");
       if (embeddingDefault) { setDefaultEmbeddingProvider(embeddingDefault.dataset.providerEmbeddingDefault, embeddingDefault); return; }
+      const createKind = event.target.closest("[data-provider-create-kind]");
+      if (createKind) { beginNewProviderForKind(createKind.dataset.providerCreateKind); return; }
       const create = event.target.closest("[data-provider-create]");
-      if (create) { beginNewProvider("deepseek"); return; }
+      if (create) { beginNewProvider(); return; }
       const edit = event.target.closest("[data-provider-edit]");
       if (edit) { editProvider(edit.dataset.providerEdit); return; }
       const makeDefault = event.target.closest("[data-provider-default]");
@@ -1535,6 +1552,7 @@
     icon: (...args) => icon(...args),
     loadGroups: (...args) => loadGroups(...args),
     navigate: (...args) => navigate(...args),
+    openModelServicesForKind: (...args) => openModelServicesForKind(...args),
     openScheduledFromFeature: (...args) => openScheduledFromFeature(...args),
     reportError: (...args) => reportError(...args),
     setSettingsSection: (...args) => setSettingsSection(...args),
@@ -1622,7 +1640,7 @@
     toast: (...args) => toast(...args),
   });
 
-  const { addFreeModel, applyProviderPreset, beginNewProvider, bindProviderModelCombobox, clearProviderModels, clearProviderTest, deleteProvider, deleteSelectedProvider, discoverProviderModels, editProvider, guardProviderDraft, inferProviderModalities, isProviderSaving, providerCapabilityLabel, providerThinkingSupported, reloadProviderServices, renderProviderServices, requestProviderOverview, saveProvider, setProviderDefault, setProviderThinking, showProviderOverview, syncProviderServiceKind, syncProviderThinkingControl, testSelectedProvider, testProviderCard, testAllProviders, setDefaultEmbeddingProvider, updateProviderDirty } = createPageController("createModelServices", {
+  const { addFreeModel, applyProviderPreset, beginNewProvider, beginNewProviderForKind, bindProviderModelCombobox, clearProviderModels, clearProviderTest, deleteProvider, deleteSelectedProvider, discoverProviderModels, editProvider, guardProviderDraft, inferProviderModalities, isProviderSaving, loadFreeImageCatalog, openModelServicesForKind, openProviderPortal, providerCapabilityLabel, providerThinkingSupported, reloadProviderServices, renderProviderServices, requestProviderOverview, saveProvider, selectProviderKind, setProviderDefault, setProviderFilter, setProviderThinking, showProviderOverview, syncProviderServiceKind, syncProviderThinkingControl, testSelectedProvider, testProviderCard, testAllProviders, setDefaultEmbeddingProvider, updateProviderDirty } = createPageController("createModelServices", {
     $,
     $$,
     api: (...args) => api(...args),
