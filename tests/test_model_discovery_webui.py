@@ -33,7 +33,7 @@ def test_discovery_ignores_replaced_requests(browser, manager_url, tmp_path, cha
         if change == "preset":
             page.locator("#providerPreset").select_option("qwen")
         elif change == "kind":
-            page.locator("#providerServiceKind").select_option("embedding")
+            page.locator('#providerKindTabs [data-provider-kind-tab="embedding"]').click()
         elif change == "endpoint":
             page.locator('#providerForm [name="api_base"]').fill("https://review.example/v1")
         elif change == "key":
@@ -169,7 +169,7 @@ def test_provider_save_preserves_newer_draft(browser, manager_url, tmp_path, cha
                 page.locator("#modalConfirm").click()
             page.locator("[data-provider-create]").click()
             page.locator("#providerPreset").select_option("custom")
-            page.locator("#providerServiceKind").select_option("image")
+            page.locator('#providerKindTabs [data-provider-kind-tab="image"]').click()
             page.locator('#providerForm [name="api_base"]').fill("https://review.example/v1")
         page.locator("#providerModelInput").fill("newer-draft-model")
         page.locator("#providerApiKey").fill("preview-only-newer-draft")

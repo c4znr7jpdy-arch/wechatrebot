@@ -154,7 +154,9 @@ def test_provider_and_purpose_are_independent(browser, manager_url, tmp_path, sk
         page.locator("#providerModelInput").fill("text-embedding-v4")
         page.locator("#providerApiKey").fill("preview-only-qwen")
         for kind in ("embedding", "image", "voice", "chat", "embedding"):
-            page.locator("#providerServiceKind").select_option(kind)
+            page.locator(f'#providerKindTabs [data-provider-kind-tab="{kind}"]').click()
+            expect(page.locator("#providerServiceKind")).to_have_value(kind)
+            expect(page.locator(f'#providerKindTabs [data-provider-kind-tab="{kind}"]')).to_have_attribute("aria-pressed", "true")
             expect(page.locator("#providerPreset")).to_have_value("qwen")
             expect(page.locator("#providerPresetIcon")).to_have_attribute("data-preset", "qwen")
             expect(endpoint).to_have_value(original_url)
