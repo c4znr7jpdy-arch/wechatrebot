@@ -41,15 +41,15 @@ def test_public_self_service_apis_and_unactivated_connection_do_not_enable_autom
 
 def test_claim_returns_bound_signed_trial_without_a_run_grant(trial_setup):
     client, service, clock, _ = trial_setup
-    service.valid_until = clock.server + 86400
+    service.valid_until = clock.server + 172800
     status = client.claim_trial("wxid_trial")
     assert status["authorized"] and status["account"] == "wxid_trial"
-    assert status["plan"] == "trial" and status["valid_until"] == clock.server + 86400
+    assert status["plan"] == "trial" and status["valid_until"] == clock.server + 172800
     assert not status["can_run"]
     assert service.calls[-1][1]["body"] == {
-        "account": "wxid_trial", "machine_id": "a" * 64, "trial_seconds": 86400,
+        "account": "wxid_trial", "machine_id": "a" * 64, "trial_seconds": 172800,
     }
-    clock.advance(86400)
+    clock.advance(172800)
     status = client.snapshot("wxid_trial")
     assert status["state"] == "expired" and not status["can_run"]
     assert status["message"] == "你的试用已结束，可联系群主购买"
@@ -104,7 +104,7 @@ def test_untrusted_eligibility_is_strictly_validated(trial_setup, corruption):
     ({"account": ""}, "invalid_lease"),
     ({"plan": "month"}, "invalid_lease"),
     ({"status": "revoked"}, "invalid_lease"),
-    ({"valid_until": 1_800_086_401}, "invalid_lease"),
+    ({"valid_until": 1_800_172_801}, "invalid_lease"),
     ({"request_nonce": "b" * 32}, "lease_replayed"),
 ])
 def test_claim_rejects_signed_but_wrong_trial_contract(trial_setup, corruption, error):
