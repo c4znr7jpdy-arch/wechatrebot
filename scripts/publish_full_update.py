@@ -181,23 +181,32 @@ def _copy_or_link(source: Path, target: Path) -> None:
         shutil.copy2(source, target)
 
 
+def render_native_installer_instructions(version: str) -> str:
+    clean_version = version.strip().lstrip("vV")
+    return (
+        f"WechatRebot v{clean_version}\n\n"
+        "使用说明：\n"
+        "1. 先安装指定版本的微信  版本号：v4.1.8.27，电脑不可存在多个微信目录，因为该程序是允许多开的，你的小号在当机器人，你的大号不影响  下载地址：https://dldir1v6.qq.com/weixin/Universal/Windows/WeChatWin_4.1.8.exe\n"
+        "2. 双击桌面WeChat ReBot 打开程序\n"
+        "3. 在程序的“订阅与授权”中，填入您购买的激活码（或点击下方的免费试用2天）\n"
+        "4. 在“运行中心”启动机器人，程序会自动找寻你的微信目录并自动打开，扫码进入微信，等待启动完成，页面会有绿色的√\n"
+        "5. 激活后，进入“机器人总设置”-“模型服务”-“添加模型服务”，使用自己的apikey或者使用作者提供的免费llm和免费生图（最高每月30张）；继续配置人格、联网搜索（提供了白嫖方式）\n"
+        "6. 进入“群聊&私聊配置”，配置各个群聊的可用功能\n"
+        "7. 其他功能进群咨询或自行探索\n"
+    )
+
+
 def _wrap_native_installer(
     setup: Path,
     output_root: Path,
     version: str,
     payload: Path,
 ) -> tuple[Path, Path]:
+    _ = payload
     archive_root = output_root / "distribution"
     archive_root.mkdir(parents=True, exist_ok=True)
     archive_path = archive_root / f"WeChatReBot-{version}-Windows-x64-online.zip"
-    instructions = (
-        f"小妹 {version} Windows 在线安装包\n\n"
-        f"1. 完整解压本 ZIP。\n2. 双击 {setup.name}，按安装向导操作。\n"
-        f"3. 安装时保持联网，将另外下载约 {payload.stat().st_size / 1024**2:.1f} MB 运行组件。\n"
-        "已有安装可升级或修复，无需先卸载。修改安装目录前请备份原有数据。\n"
-        "支持 Windows 10/11 x64；微信版本 4.1.8.27；需要 Edge WebView2。\n"
-        "本安装程序未做 Windows 代码签名；文件完整性由公开 SHA-256 校验。\n"
-    )
+    instructions = render_native_installer_instructions(version)
     with zipfile.ZipFile(
         archive_path,
         "w",
