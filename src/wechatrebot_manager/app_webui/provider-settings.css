@@ -629,9 +629,9 @@ html[data-theme="dark"] #providerServiceList {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 3px;
-  min-height: 58px;
-  padding: 10px 12px;
+  gap: 2px;
+  min-height: 48px;
+  padding: 8px 12px;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: var(--surface-2);
@@ -999,6 +999,18 @@ html[data-theme="dark"] #page-settings #providerModelCombobox .model-options {
 
 #page-settings #providerForm #saveProvider {
   min-width: 172px;
+}
+
+body.has-update-card #page-settings #providerEditorPage {
+  padding-bottom: 180px;
+}
+
+body.has-update-card #page-settings #providerForm .provider-actions {
+  justify-content: flex-start;
+}
+
+body.has-update-card #page-settings #providerForm #providerNote {
+  order: 2;
 }
 
 @media (max-width: 720px) {
