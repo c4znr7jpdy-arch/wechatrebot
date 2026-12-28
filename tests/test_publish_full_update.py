@@ -213,3 +213,38 @@ def test_native_customer_package_uses_onedir_shell_when_provided(
     assert "--shell-dir" in commands[0]
     assert "--shell-id" in commands[0]
     assert "--manager-exe" not in commands[0]
+
+
+def test_wrap_native_installer_writes_versioned_usage_instructions(tmp_path: Path) -> None:
+    module = _publisher()
+    setup = tmp_path / "WeChatReBot-Setup-1.0.56.exe"
+    setup.write_bytes(b"MZsetup")
+    payload = tmp_path / "payload.wrb"
+    payload.write_bytes(b"payload")
+    output = tmp_path / "out"
+
+    archive_path, checksum_path = module._wrap_native_installer(
+        setup, output, "1.0.56", payload
+    )
+
+    assert archive_path.is_file()
+    assert checksum_path.is_file()
+    with zipfile.ZipFile(archive_path) as archive:
+        assert set(archive.namelist()) == {setup.name, "安装说明.txt"}
+        raw = archive.read("安装说明.txt")
+
+    assert raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig")
+    expected = (
+        "WechatRebot v1.0.56\n\n"
+        "使用说明：\n"
+        "1. 先安装指定版本的微信  版本号：v4.1.8.27，电脑不可存在多个微信目录，因为该程序是允许多开的，你的小号在当机器人，你的大号不影响  下载地址：https://dldir1v6.qq.com/weixin/Universal/Windows/WeChatWin_4.1.8.exe\n"
+        "2. 双击桌面WeChat ReBot 打开程序\n"
+        "3. 在程序的“订阅与授权”中，填入您购买的激活码（或点击下方的免费试用2天）\n"
+        "4. 在“运行中心”启动机器人，程序会自动找寻你的微信目录并自动打开，扫码进入微信，等待启动完成，页面会有绿色的√\n"
+        "5. 激活后，进入“机器人总设置”-“模型服务”-“添加模型服务”，使用自己的apikey或者使用作者提供的免费llm和免费生图（最高每月30张）；继续配置人格、联网搜索（提供了白嫖方式）\n"
+        "6. 进入“群聊&私聊配置”，配置各个群聊的可用功能\n"
+        "7. 其他功能进群咨询或自行探索\n"
+    )
+    assert text == expected
+    assert module.render_native_installer_instructions("v1.0.55").startswith("WechatRebot v1.0.55\n\n")
