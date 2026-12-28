@@ -14,7 +14,7 @@ from test_license_rebinding_store import bound, change, status
 
 def card(env, *, mode="duration", **kwargs):
     return env.store.issue_code(reference=secrets.token_hex(8), now=env.now, mode=mode,
-                                **({"plan": "month"} if mode == "duration" else {}), **kwargs)
+                                **({"plan": "month"} if mode == "duration" and "plan" not in kwargs else {}), **kwargs)
 
 
 def preview(env, code, record=None):
@@ -385,3 +385,51 @@ def test_batch_issuance_is_atomic_deduped_and_year_metrics_use_588(env, monkeypa
         env.store.issue_codes_batch(
             reference="WRB-20261223093001-ABCDEF0123456789", quantity=5, now=env.now, mode="duration", plan="month")
     assert env.store.inspect()["codes"] == 3
+
+
+def test_same_plan_and_active_yearly_with_monthly_card_stack_time_and_credits(env):
+    # Monthly + monthly accumulates 1 month and +1 rebind/+1 migration.
+    monthly = bound(env, "month")
+    second_month = card(env, plan="month")
+    projected = preview(env, second_month, monthly)
+    assert (projected["mode"], projected["plan"]) == ("renewal", "month")
+    assert (projected["rebind_before"], projected["rebind_after"]) == (1, 2)
+    assert (projected["migration_before"], projected["migration_after"]) == (1, 2)
+    renewed_month = redeem(env, second_month)
+    assert renewed_month["plan"] == "month"
+    assert renewed_month["valid_until"] == timestamp("2026-03-31T10:20:30")
+    assert status(env, renewed_month)["rebind_remaining"] == 2
+    assert env.store.migration_quota(renewed_month["id"])["migration_remaining"] == 2
+
+    # Upgrade to yearly + second yearly card accumulates 12 months and +10 rebind/+10 migration each.
+    first_year = redeem(env, card(env, plan="year"))
+    assert first_year["plan"] == "year"
+    assert first_year["valid_until"] == timestamp("2027-03-31T10:20:30")
+    assert status(env, first_year)["rebind_remaining"] == 12
+    second_year_code = card(env, plan="year")
+    year_preview = preview(env, second_year_code, first_year)
+    assert (year_preview["rebind_before"], year_preview["rebind_after"]) == (12, 22)
+    assert (year_preview["migration_before"], year_preview["migration_after"]) == (12, 22)
+    second_year = redeem(env, second_year_code)
+    assert second_year["plan"] == "year"
+    assert second_year["valid_until"] == timestamp("2028-03-31T10:20:30")
+    assert status(env, second_year)["rebind_remaining"] == 22
+
+    # Active yearly + monthly card extends by 1 month and +1 credit without downgrading the yearly plan label.
+    extra_month = card(env, plan="month")
+    keep_preview = preview(env, extra_month, second_year)
+    assert keep_preview["mode"] == "renewal" and keep_preview["plan"] == "month"
+    assert "保留年付套餐" in keep_preview["message"]
+    assert (keep_preview["rebind_before"], keep_preview["rebind_after"]) == (22, 23)
+    kept_year = redeem(env, extra_month)
+    assert kept_year["plan"] == "year"
+    assert kept_year["valid_until"] == timestamp("2028-04-30T10:20:30")
+    assert status(env, kept_year)["rebind_remaining"] == 23
+    assert env.store.migration_quota(kept_year["id"])["migration_remaining"] == 23
+
+    # After yearly subscription expires, a monthly card starts a fresh monthly period from now.
+    env.now = kept_year["valid_until"] + 60
+    resumed_month = redeem(env, card(env, plan="month"))
+    assert resumed_month["id"] == kept_year["id"] and resumed_month["plan"] == "month"
+    assert resumed_month["valid_until"] == timestamp("2028-05-30T10:21:30")
+    assert status(env, resumed_month)["rebind_remaining"] == 24

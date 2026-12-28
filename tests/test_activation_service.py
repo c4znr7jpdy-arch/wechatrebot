@@ -89,12 +89,13 @@ def test_admin_reference_is_idempotent_and_error_does_not_expose_code(env):
 def test_preview_is_non_consuming_and_new_grant_starts_at_redemption(env):
     code = issue(env, plan="trial")
     preview = env.store.preview(env.device, {"code": code["code"], "machine_id": env.device}, env.now)
-    assert preview["valid_until"] == env.now + 86400 and preview["license_id"] == ""
+    assert preview["valid_until"] == env.now + 172800 and preview["license_id"] == ""
     assert env.store.inspect()["licenses"] == 0
     record = env.store.redeem(env.device, env.pub, {"code": code["code"], "preview_id": preview["preview_id"], "machine_id": env.device}, env.now + 10)
-    assert record["valid_until"] == env.now + 86410 and record["account"] == ""
+    assert record["valid_until"] == env.now + 172810 and record["account"] == ""
     payload = lease_payload(record, "a" * 32, env.now + 10)
-    assert payload["lease_until"] == record["valid_until"]
+    assert payload["lease_until"] == env.now + 86410
+    assert payload["valid_until"] == record["valid_until"]
 
 
 def test_same_device_redeem_retry_restores_after_code_expiry_without_more_time(env):
@@ -160,9 +161,9 @@ def test_trial_to_paid_anchor_uses_start_of_paid_period(env):
     env.now = timestamp("2026-01-31T23:30:00")
     original = redeem(env, issue(env, plan="trial"))
     renewed = redeem(env, issue(env, mode="renewal", license_id=original["id"]))
-    assert renewed["valid_until"] == timestamp("2026-03-01T23:30:00")
+    assert renewed["valid_until"] == timestamp("2026-03-02T23:30:00")
     renewed = redeem(env, issue(env, mode="renewal", license_id=original["id"]))
-    assert renewed["valid_until"] == timestamp("2026-04-01T23:30:00")
+    assert renewed["valid_until"] == timestamp("2026-04-02T23:30:00")
 
 
 def test_renewal_target_owner_and_existing_new_code_mismatch_are_rejected(env):
@@ -568,7 +569,7 @@ async def test_api_full_trial_expiry_renewal_bind_and_revocation(api, env):
     _, data, _ = await request(api, env, "bind", {"license_id": license_id, "account": "wxid_bot"})
     bound = verify_lease(data["data"]["lease"], keys, env.device)
     assert bound["account"] == "wxid_bot" and bound["revision"] == 2
-    env.now += 86400
+    env.now += 172800
     _, data, _ = await request(api, env, "refresh", {"license_id": license_id})
     expired = verify_lease(data["data"]["lease"], keys, env.device)
     assert expired["lease_until"] == expired["valid_until"] == env.now

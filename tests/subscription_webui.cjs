@@ -38,7 +38,7 @@ function harness(overrides = {}) {
   const snapshot = {enabled: true, configured: true, state: 'unactivated', authorized: false,
     can_run: false, can_connect: false, account: '', current_account: '', license_id: '', device_id: '',
     plan: '', valid_until: 0, remaining_seconds: 0,
-    plans: [{id: 'trial', name: '免费试用', seconds: 86400, price_fen: 0},
+    plans: [{id: 'trial', name: '免费试用', seconds: 172800, price_fen: 0},
       {id: 'month', name: '月付', price_fen: 6900}, {id: 'year', name: '年付', price_fen: 58800}], ...overrides};
   const bindingStatus = {revision: 17, rebind_limit: 5, rebind_used: 2, rebind_remaining: 3, can_rebind: true};
   const contact = {state: 'ready', group_name: bundledContact.group_name,
@@ -210,6 +210,10 @@ async function activationAndRecovery() {
   await h.ui.onNavigate('subscription');
   assert.equal(h.element('#licenseStateTitle').textContent, '订阅已生效');
   assert.equal(h.element('#licenseStatusPanel').dataset.tone, 'success');
+  assert.equal(h.element('#licenseActivateTrial').textContent, '无需试用');
+  assert.equal(h.element('#licenseActivateTrial').disabled, true);
+  assert.match(h.element('#licensePlans').innerHTML, /data-plan="month"[^>]*>[\s\S]*当前套餐[\s\S]*续费购买/);
+  assert.match(h.element('#licensePlans').innerHTML, /data-plan="year"[^>]*>[\s\S]*升级年付/);
   assert.equal(h.element('#licensePausedInfo').hidden, true);
   assert.equal(await h.ui.beforeStart(), true, 'A valid matching lease need not already have a run grant');
   assert.equal(h.confirmations.length, 0, 'An already-bound matching account requires no repeated consent');
@@ -1385,7 +1389,7 @@ async function freeTrialRequiresLiveAccountAndQueriesOnlyWhenNeeded() {
     assert.equal(account, 'wxid_trial_a');
     await new Promise(resolve => { release = resolve; });
     Object.assign(h.snapshot, {state: 'ready', authorized: true, can_connect: true,
-      license_id: 'trial-license', account, plan: 'trial', valid_until: 1800000000, remaining_seconds: 86399});
+      license_id: 'trial-license', account, plan: 'trial', valid_until: 1800000000, remaining_seconds: 172799});
     return structuredClone(h.snapshot);
   };
   h.snapshot.current_account = 'wxid_trial_a';
@@ -1395,8 +1399,8 @@ async function freeTrialRequiresLiveAccountAndQueriesOnlyWhenNeeded() {
   assert.equal(h.calls.filter(([method]) => method === 'activate_free_trial').length, 1);
   release(); await pending;
   assert.equal(h.element('#licenseActivateTrial').textContent, '试用进行中');
-  assert.match(h.confirmations[0].message, /24 小时/);
-  assert.match(h.element('#licenseRemaining').textContent, /23 小时 59 分/);
+  assert.match(h.confirmations[0].message, /2 天（48 小时）/);
+  assert.match(h.element('#licenseRemaining').textContent, /1 天 23 小时 59 分/);
   assert.match(h.element('#licenseTrialStatus').textContent, /免费试用进行中，结束时间/);
   assert.equal(h.calls.some(([method]) => method === 'start_robot'), false, 'Trial activation must not start automation');
   const trialQueries = h.calls.filter(([method]) => method === 'get_trial_status').length;

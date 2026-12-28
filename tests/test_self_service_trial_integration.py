@@ -68,7 +68,7 @@ async def test_lost_claim_response_recovers_original_deadline(trial_http):
         await asyncio.to_thread(case.client.claim_trial, ACCOUNT)
     assert error.value.code == "service_unavailable"
     original = case.store.inspect(owner_ref=ACCOUNT)["licenses"][0]
-    assert original["valid_until"] == case.clock.server + 86400
+    assert original["valid_until"] == case.clock.server + 172800
     assert not case.client.snapshot(ACCOUNT)["authorized"]
 
     case.clock.advance(100)
@@ -77,7 +77,7 @@ async def test_lost_claim_response_recovers_original_deadline(trial_http):
     recovered = await asyncio.to_thread(case.client.claim_trial, ACCOUNT)
     assert recovered["license_id"] == original["id"]
     assert recovered["valid_until"] == original["valid_until"]
-    assert recovered["remaining_seconds"] == 86300
+    assert recovered["remaining_seconds"] == 172700
     assert recovered["account"] == ACCOUNT and not recovered["can_run"]
     assert case.store.inspect()["licenses"] == 1
 
@@ -104,7 +104,7 @@ async def test_same_machine_reinstall_recovers_only_the_original_account(trial_h
     assert recovered["device_id"] != original_device
     assert recovered["license_id"] == original["license_id"]
     assert recovered["valid_until"] == original["valid_until"]
-    assert recovered["remaining_seconds"] == 86280
+    assert recovered["remaining_seconds"] == 172680
     assert recovered["account"] == ACCOUNT and not recovered["can_run"]
     assert case.store.inspect()["licenses"] == 1
 
@@ -138,7 +138,11 @@ async def test_trial_expiry_blocks_runtime_until_paid_renewal_and_explicit_start
     with pytest.raises(LicenseError):
         guard.require()
     running = case.client.authorize_run(ACCOUNT)
-    case.clock.advance(86399)
+    case.clock.advance(86300)
+    # Refresh before 24h offline lease expiry extends lease across the 2-day trial.
+    refreshed = await asyncio.to_thread(case.client.refresh)
+    assert refreshed["authorized"] and refreshed["can_run"]
+    case.clock.advance(86499)
     assert guard.require()["can_run"]
     case.clock.advance(1)
     assert case.client.snapshot(ACCOUNT)["state"] == "expired"

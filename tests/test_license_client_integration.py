@@ -101,7 +101,7 @@ async def test_http_activation_trial_expiry_renewal_and_revocation(setup, tmp_pa
         license_id = result["license_id"]
         await asyncio.to_thread(client.bind, "wxid_http_customer")
         assert client.authorize_run("wxid_http_customer")["can_run"]
-        clock.advance(86400)
+        clock.advance(172800)
         assert client.snapshot("wxid_http_customer")["state"] == "expired"
         renewal = store.issue_code(
             owner_ref="qq-owner", reference="order-month", now=clock.server,

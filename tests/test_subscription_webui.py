@@ -1,5 +1,6 @@
 """Run the delivered subscription UI's activation and expiry regressions."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -41,14 +42,15 @@ def test_preview_free_trial_connects_and_activates_without_start(browser, manage
         expect(page.locator("#licenseActivateTrial")).to_be_enabled()
         expect(page.locator('[data-plan="trial"] #licenseTrialStatus')).to_have_count(1)
         expect(page.locator('[data-plan="trial"] #licenseTrialRetry')).to_have_count(1)
-        expect(page.locator('[data-plan="trial"]')).to_contain_text("24 小时")
+        expect(page.locator('[data-plan="trial"]')).to_contain_text("2 天")
+        expect(page.locator('[data-plan="trial"]')).to_contain_text("2 天（48 小时）")
         page.locator("#licenseCheckModel").click()
         expect(page.locator("#licenseModelCheck")).to_contain_text("配置")
         expect(page.locator("#licenseActivateTrial")).to_be_enabled()
         page.locator("#licenseActivateTrial").click()
         expect(page.locator("#modalTitle")).to_have_text("确认激活免费试用")
         expect(page.locator("#modalMessage")).to_contain_text("接下来登录的微信号")
-        expect(page.locator("#modalMessage")).to_contain_text("24 小时")
+        expect(page.locator("#modalMessage")).to_contain_text("2 天（48 小时）")
         expect(page.locator("#modalSubject")).to_be_hidden()
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalBackdrop")).to_be_hidden()
@@ -720,6 +722,55 @@ def test_rebind_refresh_button_aligns_with_quota_across_skins(browser, manager_u
                     assert metrics["rebind"]["height"] <= 26, (skin, theme, metrics)
                     assert abs(metrics["refreshSvg"]["cy"] - metrics["rebind"]["cy"]) <= 1.0, (skin, theme, metrics)
                     assert abs(metrics["refreshSvg"]["cy"] - metrics["rebindSvg"]["cy"]) <= 1.0, (skin, theme, metrics)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors, errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_paid_subscription_cards_mark_current_plan_and_avoid_confusing_trial_label(browser, manager_url, tmp_path, theme):
+    page = browser.new_page(viewport={"width": 1380, "height": 900})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.add_init_script(f"localStorage.setItem('wechatrebot-theme', '{theme}')")
+        page.goto(manager_url + "&demo=subscription&license=active")
+        expect(page.locator("#page-subscription")).to_be_visible()
+        page.locator("#licenseOptions").evaluate("el => el.open = true")
+
+        # Active monthly plan: trial button says 无需试用 (not 已订阅), monthly card shows 当前套餐 + 续费购买, yearly shows 升级年付.
+        trial_card = page.locator('[data-plan="trial"]')
+        month_card = page.locator('[data-plan="monthly"]')
+        year_card = page.locator('[data-plan="yearly"]')
+        expect(trial_card).to_contain_text("2 天")
+        expect(trial_card.locator("#licenseActivateTrial")).to_have_text("无需试用")
+        expect(trial_card.locator("#licenseActivateTrial")).to_be_disabled()
+        expect(month_card).to_have_class(re.compile(r"\bis-current\b"))
+        expect(month_card.locator(".subscription-plan-badge")).to_have_text("当前套餐")
+        expect(month_card.locator("[data-license-plan]")).to_have_text("续费购买")
+        expect(year_card.locator(".subscription-plan-badge")).to_have_count(0)
+        expect(year_card.locator("[data-license-plan]")).to_have_text("升级年付")
+        page.screenshot(path=str(tmp_path / f"subscription-paid-month-{theme}.png"))
+
+        # Upgrade to yearly, then renew with monthly card: yearly badge/tier stays active while quota stacks.
+        page.locator("#licenseCode").fill("WRB-YEARLY-DEMO")
+        page.locator("#licenseCodeForm button[type=submit]").click()
+        page.locator("#licenseConfirmRedeem").click()
+        expect(page.locator("#licensePlan")).to_have_text("年付")
+        expect(year_card).to_have_class(re.compile(r"\bis-current\b"))
+        expect(year_card.locator(".subscription-plan-badge")).to_have_text("当前套餐")
+        expect(year_card.locator("[data-license-plan]")).to_have_text("续费购买")
+        expect(month_card.locator("[data-license-plan]")).to_have_text("立即购买")
+        expect(trial_card.locator("#licenseActivateTrial")).to_have_text("无需试用")
+
+        page.locator("#licenseCode").fill("WRB-MONTHLY-DEMO")
+        page.locator("#licenseCodeForm button[type=submit]").click()
+        page.locator("#licenseConfirmRedeem").click()
+        expect(page.locator("#licensePlan")).to_have_text("年付")
+        expect(page.locator("#licenseRebindQuota")).to_have_text("12")
+        expect(year_card.locator(".subscription-plan-badge")).to_have_text("当前套餐")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors, errors
     finally:
