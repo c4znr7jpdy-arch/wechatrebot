@@ -184,13 +184,13 @@ def test_model_updates_keep_existing_cards_and_logos(browser, manager_url, tmp_p
         open_models(page, manager_url + "&style=codex-black")
         expect(page.locator("html")).to_have_attribute("data-skin", "codex-black")
         expect(page.locator(".provider-logo img")).to_have_count(1)
-        for kind in ("chat", "embedding"):
+        for kind, expected_source in (("chat", "deepseek"), ("embedding", "siliconflow")):
             page.locator("[data-provider-create]").click()
-            page.locator("#providerServiceKind").select_option(kind)
+            page.locator(f'#providerKindTabs [data-provider-kind-tab="{kind}"]').click()
             model = f"motion-{kind}"
             page.locator("#providerModelInput").fill(model)
             page.locator("#providerApiKey").fill("preview-only")
-            update_in_place(page, page.locator("#saveProvider"), added=f"deepseek/{model}",
+            update_in_place(page, page.locator("#saveProvider"), added=f"{expected_source}/{model}",
                             capture=tmp_path / "save" if kind == "chat" else None)
             expect(page.locator("#providerEditorStatus")).to_have_text("已保存")
             page.locator("#closeProviderEditor").click()
@@ -208,7 +208,7 @@ def test_model_updates_keep_existing_cards_and_logos(browser, manager_url, tmp_p
             button = page.locator(f'footer [data-provider-default="custom/{target}"]')
             update_in_place(page, button, capture=tmp_path / "switch" if i == 0 else None)
             expect(page.locator(".provider-service.active")).to_have_attribute("data-provider-card", f"custom/{target}")
-        for target in ("custom/2", "deepseek/motion-embedding"):
+        for target in ("custom/2", "siliconflow/motion-embedding"):
             update_in_place(page, page.locator(f'footer [data-provider-embedding-default="{target}"]'))
             expect(page.locator(".provider-service.active")).to_have_count(2)
             for active in ("custom/6", target):
