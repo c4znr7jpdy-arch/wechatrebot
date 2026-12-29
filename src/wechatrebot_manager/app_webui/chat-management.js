@@ -214,6 +214,8 @@ window.createChatManagement = function (helpers) {
     });
     $("#groupManagementPanel").hidden = tab !== "groups";
     $("#privateManagementPanel").hidden = tab !== "private";
+    $("#groupSearchBox").hidden = tab !== "groups";
+    $("#contactSearchBox").hidden = tab !== "private";
     $("#refreshGroups").hidden = tab !== "groups";
     $("#refreshContacts").hidden = tab !== "private";
     if (tab === "groups" && !state.groupsLoaded) await loadGroups(true);
@@ -314,11 +316,13 @@ window.createChatManagement = function (helpers) {
     } else {
       syncGroupPolicyPolling();
     }
-    for (const selector of ["#groupManagementPanel", "#privateManagementPanel"]) {
+    for (const selector of ["#groupManagementPanel", "#privateManagementPanel", "#groupSearchBox", "#contactSearchBox"]) {
       const panel = $(selector);
       panel.inert = blocked;
       panel.setAttribute("aria-disabled", String(blocked));
     }
+    $("#groupSearch").disabled = blocked;
+    $("#contactSearch").disabled = blocked;
     $("#refreshGroups").disabled = blocked || state.groupsBusy;
     $("#refreshContacts").disabled = blocked || state.contactsBusy;
     return changed;

@@ -362,13 +362,17 @@
           <div class="page-heading compact visually-hidden"><div><h1 id="groupHeading">群聊&amp;私聊配置</h1></div></div>
           <div class="contacts-shell">
             <div class="contacts-accordion-bar">
+              <div class="contacts-search-row">
+                <label class="search-box wide" id="groupSearchBox"><svg><use href="#i-search"/></svg><input id="groupSearch" type="search" placeholder="搜索群名称或群标识" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空搜索">×</button></label>
+                <label class="search-box wide" id="contactSearchBox" hidden><svg><use href="#i-search"/></svg><input id="contactSearch" type="search" placeholder="搜索昵称、备注、微信号或地区" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空联系人搜索">×</button></label>
+                <div class="directory-actions">
+                  <button class="directory-refresh-icon" id="refreshGroups" type="button" data-action-bound disabled title="刷新群列表" aria-label="刷新群列表"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="header-btn-sr">刷新群列表</span></button>
+                  <button class="directory-refresh-icon" id="refreshContacts" type="button" data-action-bound disabled hidden title="刷新联系人" aria-label="刷新联系人"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="header-btn-sr">刷新联系人</span></button>
+                </div>
+              </div>
               <div class="management-tabs" role="tablist" aria-label="群聊与私聊配置分类">
                 <button type="button" id="groupManagementTab" role="tab" aria-controls="groupManagementPanel" aria-selected="true" tabindex="0" data-chat-management-tab="groups" class="active" data-action-bound disabled><svg class="contacts-chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg><span class="contacts-tab-label">群聊</span><em class="contacts-tab-count" id="groupTabCount"></em></button>
                 <button type="button" id="privateManagementTab" role="tab" aria-controls="privateManagementPanel" aria-selected="false" tabindex="-1" data-chat-management-tab="private" data-action-bound disabled><svg class="contacts-chevron" aria-hidden="true"><use href="#i-chevron-right"/></svg><span class="contacts-tab-label">联系人</span><em class="contacts-tab-count" id="contactTabCount"></em></button>
-              </div>
-              <div class="directory-actions">
-                <button class="directory-refresh-icon" id="refreshGroups" type="button" data-action-bound disabled title="刷新群列表" aria-label="刷新群列表"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="header-btn-sr">刷新群列表</span></button>
-                <button class="directory-refresh-icon" id="refreshContacts" type="button" data-action-bound disabled hidden title="刷新联系人" aria-label="刷新联系人"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="header-btn-sr">刷新联系人</span></button>
               </div>
             </div>
             <div class="chat-management-panels">
@@ -376,7 +380,6 @@
                 <div class="group-layout">
                   <section class="group-table-panel panel" aria-label="群聊列表">
                     <div class="group-toolbar">
-                      <label class="search-box wide" id="groupSearchBox"><svg><use href="#i-search"/></svg><input id="groupSearch" type="search" placeholder="搜索群名称或群标识" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空搜索">×</button></label>
                       <section class="directory-status" id="groupDirectoryStatus" role="status" aria-live="polite">
                         <div><strong>尚未读取群聊</strong><span>打开本页后会读取一次，也可以随时手动刷新。</span></div>
                       </section>
@@ -398,7 +401,6 @@
                 <div class="contact-layout">
                   <section class="contact-table-panel panel" aria-label="私聊联系人列表">
                     <div class="group-toolbar">
-                      <label class="search-box wide" id="contactSearchBox"><svg><use href="#i-search"/></svg><input id="contactSearch" type="search" placeholder="搜索昵称、备注、微信号或地区" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空联系人搜索">×</button></label>
                       <section class="directory-status" id="contactDirectoryStatus" role="status" aria-live="polite">
                         <div><strong>尚未读取联系人</strong><span>请切换到私聊管理。</span></div>
                       </section>

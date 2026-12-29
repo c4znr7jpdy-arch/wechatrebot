@@ -67,8 +67,8 @@
 #page-groups .contact-layout { display: grid; grid-template-columns: minmax(250px, 31%) minmax(0, 1fr); gap: 24px; align-items: start; }
 #page-groups .group-table-panel,
 #page-groups .contact-table-panel { min-width: 0; overflow: hidden; }
-#page-groups .group-toolbar { display: block; padding: 16px; }
-#page-groups .group-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 12px; flex-direction: row; align-items: center; min-width: 0; }
+#page-groups .group-toolbar { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 7px 12px; }
+#page-groups .group-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin-top: 0; flex-direction: row; align-items: center; min-width: 0; }
 #page-groups .group-meta span { font-size: 11px; }
 #page-groups .group-table,
 #page-groups .contact-table { min-width: 0; width: 100%; table-layout: fixed; }

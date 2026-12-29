@@ -1798,6 +1798,13 @@ html[data-skin="soft"] #page-groups .contacts-accordion-bar {
   border-bottom: 1px solid var(--line);
 }
 
+html[data-skin="soft"] #page-groups .contacts-search-row .search-box,
+html[data-skin="soft"] #page-groups .directory-refresh-icon {
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
 html[data-skin="soft"] #page-groups .management-tabs {
   gap: 2px;
   padding: 0;
@@ -1879,7 +1886,7 @@ html[data-skin="soft"] #page-groups .contact-inspector {
 }
 
 html[data-skin="soft"] #page-groups .group-toolbar {
-  padding: 10px 10px 8px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--line);
   background: var(--list-surface);
 }

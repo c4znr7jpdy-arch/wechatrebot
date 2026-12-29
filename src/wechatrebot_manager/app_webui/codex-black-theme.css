@@ -328,7 +328,9 @@ html[data-skin="codex-black"] #page-history .conversation-list-sticky {
   border-bottom-color: var(--line);
 }
 html[data-skin="codex-black"] #page-history .conversation-refresh-btn,
-html[data-skin="codex-black"] #page-history .conversation-search-row .search-box {
+html[data-skin="codex-black"] #page-history .conversation-search-row .search-box,
+html[data-skin="codex-black"] #page-groups .directory-refresh-icon,
+html[data-skin="codex-black"] #page-groups .contacts-search-row .search-box {
   background: var(--search-surface);
   border-color: transparent;
 }
