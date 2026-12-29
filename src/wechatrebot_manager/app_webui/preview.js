@@ -685,6 +685,35 @@ window.createPreviewApi = function (helpers) {
         return ok({account_id: "wxid_demo_account", items: structuredClone(older.slice(-pageSize)), has_more: older.length > pageSize});
       },
       delete_conversation: () => ok({deleted: 34}), delete_history_before: () => ok({deleted: 120}), export_history: () => ok({path: "D:\\聊天记录.csv"}),
+      pick_chat_attachment: (kind = "image") => ok({cancelled: true, kind, preview: true}),
+      send_chat_message: (conversationId, payload = {}, expectedAccountId = "") => {
+        if (expectedAccountId && expectedAccountId !== "wxid_demo_account") {
+          return ok({sent: false, account_changed: true});
+        }
+        const kind = String(payload?.kind || "text").trim().toLowerCase();
+        const text = kind === "text" ? String(payload?.text || "").trim()
+          : kind === "image" ? "[图片]"
+          : `[文件] ${String(payload?.file_name || payload?.file_path || "").split(/[\\/]/).pop() || ""}`.trim();
+        if (!text) return Promise.resolve({ok: false, error: {title: "消息发送失败", message: "请输入要发送的消息内容。"}});
+        const now = Math.floor(Date.now() / 1000);
+        const nextId = previewHistoryMessages.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1;
+        previewHistoryMessages.push({
+          id: nextId,
+          conversation_id: conversationId,
+          role: "assistant",
+          sender_id: "wxid_demo_account",
+          sender_name: "小妹",
+          content: text,
+          timestamp: now,
+        });
+        const target = previewHistoryItems.find((item) => item.conversation_id === conversationId);
+        if (target) {
+          target.message_count = (Number(target.message_count) || 0) + 1;
+          target.last_timestamp = now;
+          target.last_content = `小妹：${text}`;
+        }
+        return ok({account_id: "wxid_demo_account", target_id: conversationId, kind, message_id: String(nextId), create_time: now, sent: true});
+      },
       get_schedules: () => ok({running: 0, paused: 0, items: []}),
       get_legacy_schedule_migrations: () => ok({items: []}),
       preview_legacy_schedule_migration: () => { throw new Error("请先选择属于当前账号的旧任务。"); },

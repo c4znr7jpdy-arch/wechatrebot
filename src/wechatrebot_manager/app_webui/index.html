@@ -55,6 +55,10 @@
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
     <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+    <symbol id="i-smile" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4 4 0 0 0 7 0"/><circle cx="9" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="m21 16-5-5-6 6-2.5-2.5L3 19"/></symbol>
+    <symbol id="i-at" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-3.6 7.2"/></symbol>
   </svg>
 
   <div class="app-shell">
@@ -354,23 +358,56 @@
         </section>
 
         <section class="page" id="page-history" aria-labelledby="historyHeading">
-          <div class="page-heading compact"><div><h1 id="historyHeading">消息中心</h1></div><div class="button-row"><button class="button secondary" id="refreshHistory" type="button" data-action-bound disabled>刷新</button><button class="button secondary" id="exportHistory" data-action-bound disabled><svg><use href="#i-download"/></svg>导出记录</button></div></div>
-          <div class="history-toolbar panel">
-              <div class="segmented" id="historyKinds"><button class="active" data-kind="all" data-action-bound disabled>全部</button><button data-kind="private" data-action-bound disabled>个人聊天</button><button data-kind="group" data-action-bound disabled>群聊</button></div>
-              <label class="search-box wide" id="historySearchBox"><svg><use href="#i-search"/></svg><input id="historySearch" type="search" placeholder="搜索昵称、微信号或内容" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空搜索">×</button></label>
-            <input type="hidden" id="historyStart"><input type="hidden" id="historyEnd"><button class="button secondary" type="button" id="historyDateRange" aria-haspopup="dialog">不限时间 · 最新消息</button>
-                <button class="button ghost small" id="historyFilter" data-action-bound disabled>筛选</button>
-          </div>
-          <div class="history-summary" id="historySummary"></div>
-          <div class="history-layout panel">
-            <aside class="conversation-list" id="conversationList"><div class="loading-row">正在整理聊天记录…</div></aside>
+          <div class="page-heading compact visually-hidden"><div><h1 id="historyHeading">消息中心</h1></div></div>
+          <div class="history-layout panel inspector-collapsed">
+            <aside class="conversation-list" id="conversationList">
+              <div class="conversation-list-sticky">
+                <div class="conversation-search-row">
+                  <label class="search-box" id="historySearchBox"><svg><use href="#i-search"/></svg><input id="historySearch" type="search" placeholder="搜索昵称、微信号或内容" autocomplete="off"><button type="button" class="clear-search" data-action-bound disabled aria-label="清空搜索">×</button></label>
+                  <button class="conversation-refresh-btn" id="refreshHistory" type="button" data-action-bound disabled title="刷新会话与群列表"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="header-btn-sr">刷新</span></button>
+                </div>
+                <div class="conversation-filter-row">
+                  <div class="segmented" id="historyKinds"><button class="active" data-kind="all" data-action-bound disabled>全部</button><button data-kind="private" data-action-bound disabled>个人聊天</button><button data-kind="group" data-action-bound disabled>群聊</button></div>
+                  <button class="button ghost small" id="historyFilter" type="button" data-action-bound disabled hidden>筛选</button>
+                </div>
+                <div class="history-summary" id="historySummary"></div>
+              </div>
+              <div class="conversation-list-items" id="conversationListItems"><div class="loading-row">正在整理聊天记录…</div></div>
+            </aside>
             <section class="message-pane">
-              <header id="conversationHeader"><div><strong>请选择聊天</strong><span>消息内容会显示在这里</span></div></header>
-              <div class="message-list" id="messageList"><div class="empty-state compact"><div class="empty-symbol">聊</div><p>选择左侧聊天对象查看记录</p></div></div>
-              <div class="older-messages-status" id="olderMessagesStatus" role="status" aria-live="polite" hidden>正在加载更早消息…</div>
-              <button class="new-message-button" id="newMessageButton" type="button" data-action-bound disabled hidden>查看新消息</button>
+              <header id="conversationHeader">
+                <div class="conversation-header-info" id="conversationHeaderInfo"><div><strong>请选择聊天</strong><span>消息内容会显示在这里</span></div></div>
+                <div class="conversation-header-actions" id="conversationHeaderActions">
+                  <input type="hidden" id="historyStart"><input type="hidden" id="historyEnd">
+                  <button class="header-icon-btn" type="button" id="historyDateRange" aria-haspopup="dialog" title="按日期筛选 · 不限时间 · 最新消息"><svg aria-hidden="true"><use href="#i-calendar"/></svg><span class="header-btn-sr">不限时间 · 最新消息</span></button>
+                  <button class="header-icon-btn" type="button" id="exportHistory" data-action-bound disabled title="导出聊天记录"><svg aria-hidden="true"><use href="#i-download"/></svg><span class="header-btn-sr">导出记录</span></button>
+                  <button class="header-icon-btn history-drawer-toggle" type="button" id="toggleHistoryInspector" aria-label="展开或收起聊天信息与规则" title="聊天信息与规则" aria-expanded="false"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+                </div>
+              </header>
+              <div class="message-stream-region">
+                <div class="message-list" id="messageList"><div class="empty-state compact"><div class="empty-symbol">聊</div><p>选择左侧聊天对象查看记录</p></div></div>
+                <div class="older-messages-status" id="olderMessagesStatus" role="status" aria-live="polite" hidden>正在加载更早消息…</div>
+                <button class="new-message-button" id="newMessageButton" type="button" data-action-bound disabled hidden>查看新消息</button>
+              </div>
+              <section class="history-composer" id="historyComposer" aria-label="发送消息">
+                <div class="composer-toolbar">
+                  <div class="composer-tools">
+                    <button type="button" class="composer-tool-btn" id="composerEmojiBtn" title="表情" aria-label="插入表情" aria-expanded="false"><svg aria-hidden="true"><use href="#i-smile"/></svg></button>
+                    <button type="button" class="composer-tool-btn" id="composerImageBtn" title="发送图片" aria-label="发送图片"><svg aria-hidden="true"><use href="#i-image"/></svg></button>
+                    <button type="button" class="composer-tool-btn" id="composerFileBtn" title="发送文件" aria-label="发送文件"><svg aria-hidden="true"><use href="#i-folder"/></svg></button>
+                    <button type="button" class="composer-tool-btn" id="composerAtBtn" title="提及群成员 (@)" aria-label="提及群成员" aria-expanded="false" hidden><svg aria-hidden="true"><use href="#i-at"/></svg></button>
+                  </div>
+                  <div class="composer-popover" id="composerEmojiPopover" role="dialog" aria-label="选择表情" hidden></div>
+                  <div class="composer-popover composer-at-popover" id="composerAtPopover" role="dialog" aria-label="选择要提及的群成员" hidden></div>
+                </div>
+                <textarea id="historyComposerInput" class="composer-input" rows="3" maxlength="4000" placeholder="输入消息内容，Enter 发送，Shift+Enter 换行" aria-label="消息输入框"></textarea>
+                <div class="composer-footer">
+                  <span class="composer-hint" id="historyComposerHint"></span>
+                  <button type="button" class="composer-send-btn" id="historySendBtn" disabled>发送</button>
+                </div>
+              </section>
             </section>
-            <aside class="conversation-inspector" id="conversationInspector"><h2>尚未选择</h2><p>选择一个聊天后，可以查看分类、微信号与消息数量。</p></aside>
+            <aside class="conversation-inspector" id="conversationInspector" aria-label="聊天信息与规则"><h2>尚未选择</h2><p>选择一个聊天后，可以查看分类、微信号与机器人规则。</p></aside>
           </div>
         </section>
 

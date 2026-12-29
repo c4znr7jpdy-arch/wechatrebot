@@ -38,10 +38,12 @@ window.createChatProfiles = function (helpers) {
     return {missing, markup: `<option value="">全局默认</option>${templates.map((template) => `<option value="${esc(template.id)}" ${template.id === binding ? "selected" : ""}>${esc(template.name)}</option>`).join("")}${missing ? `<option value="${esc(binding)}" selected>原配置方案暂不可用</option>` : ""}<option value="__manage_templates__">管理配置模板…</option>`};
   }
 
-  async function mount(container, id, kind, account) {
+  async function mount(container, id, kind, account, options = {}) {
     if (!container || !account) return;
-    const current = () => container.isConnected && account === (kind === "group" ? state.groupAccount : state.contactAccount)
-      && id === (kind === "group" ? state.selectedGroup : state.selectedContact);
+    const current = typeof options.isCurrent === "function"
+      ? () => container.isConnected && Boolean(options.isCurrent())
+      : () => container.isConnected && account === (kind === "group" ? state.groupAccount : state.contactAccount)
+        && id === (kind === "group" ? state.selectedGroup : state.selectedContact);
     container.innerHTML = '<p class="subtle" role="status">正在读取配置方案…</p>';
     try {
       const [profiles, chats, statuses] = await readProfiles(account);

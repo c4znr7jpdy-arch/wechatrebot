@@ -1,0 +1,201 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+index b617269..b47218e 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -306,6 +306,7 @@ class BridgeApplication:
+             manager_hook=self.hook,
+             manager_query_token=self.settings.manager_query_token,
+             manager_history_images=self.history_images,
++            manager_history=self.history,
+         )
+         self._callback_runner = web.AppRunner(app, access_log=None)
+         await self._callback_runner.setup()
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+index e327c04..ca0a896 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+@@ -6,6 +6,7 @@ import inspect
+ import ipaddress
+ from json import JSONDecodeError
+ import logging
++from pathlib import Path
+ from collections.abc import Mapping
+ from typing import Any
+ 
+@@ -14,11 +15,17 @@ from aiohttp import ContentTypeError, web
+ from wechatrebot_manager.licensing.protocol import LicenseError
+ from wechatrebot_manager.licensing.runtime_guard import runtime_guard
+ 
++from .models import OutboundCommand
++
+ 
+ logger = logging.getLogger(__name__)
+ _MANAGER_MEMBER_LIMIT = 500
+ _MANAGER_CONTACT_LIMIT = 40
+ _MANAGER_CONTACT_DIRECTORY_LIMIT = 5000
++_MANAGER_SEND_MAX_TEXT = 4000
++_MANAGER_SEND_MAX_IMAGE_BYTES = 20 * 1024 * 1024
++_MANAGER_SEND_MAX_FILE_BYTES = 100 * 1024 * 1024
++_MANAGER_SEND_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+ _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
+ 
+ 
+@@ -30,7 +37,9 @@ def _manager_error(message: str, status: int) -> web.Response:
+     return _manager_response({"ok": False, "error": message}, status)
+ 
+ 
+-def _manager_license_error(exc: LicenseError, account_id: str) -> web.Response:
++def _manager_license_error(
++    exc: LicenseError, account_id: str, subject: str = "群二维码"
++) -> web.Response:
+     # The final hook guard also uses automation_paused for expired/revoked
+     # authorization. Only a fresh, matching authorized pause gets this hint.
+     state = runtime_guard().status(account_id)
+@@ -39,10 +48,10 @@ def _manager_license_error(exc: LicenseError, account_id: str) -> web.Response:
+             and state.get("account") == account_id):
+         return _manager_response({"ok": False, "error": {
+             "code": "LIC-automation_paused",
+-            "message": "自动化已暂停，群二维码暂不可用。请在运行中心点击启动机器人后重试。",
++            "message": f"自动化已暂停，{subject}暂不可用。请在运行中心点击启动机器人后重试。",
+             "retryable": False,
+         }}, 403)
+-    return _manager_error("当前无法验证群二维码访问权限，请检查授权状态后重试。", 403)
++    return _manager_error(f"当前无法验证{subject}访问权限，请检查授权状态后重试。", 403)
+ 
+ 
+ def _manager_text(value: Any) -> str:
+@@ -295,6 +304,7 @@ def create_callback_app(
+     manager_hook: Any | None = None,
+     manager_query_token: str = "",
+     manager_history_images: Any | None = None,
++    manager_history: Any | None = None,
+ ) -> web.Application:
+     app = web.Application(client_max_size=max_body_bytes)
+ 
+@@ -594,6 +604,119 @@ def create_callback_app(
+             "account_id": account, "items": [item], "total": 1,
+         }})
+ 
++    async def manager_send(request: web.Request) -> web.Response:
++        account_id, denied = await authorize_manager(request)
++        if denied is not None:
++            return denied
++        if manager_hook is None or not hasattr(manager_hook, "send_text"):
++            return _manager_error("消息发送接口暂不可用，请更新连接组件", 503)
++        try:
++            payload = await request.json()
++        except web.HTTPRequestEntityTooLarge:
++            raise
++        except (ContentTypeError, JSONDecodeError, ValueError):
++            return _manager_error("发送参数格式无效", 400)
++        if not isinstance(payload, Mapping):
++            return _manager_error("发送参数格式无效", 400)
++        target_id = _manager_text(payload.get("target_id"))
++        is_group = _valid_group_id(target_id)
++        if not is_group and not _valid_contact_id(target_id):
++            return _manager_error("聊天对象标识无效", 400)
++        kind = _manager_text(payload.get("kind") or "text").lower()
++        if kind not in {"text", "image", "file"}:
++            return _manager_error("不支持的消息发送类型", 400)
++        sender_name = _manager_text(payload.get("sender_name"))[:64]
++        text = ""
++        at_list: list[str] = []
++        resolved_path: Path | None = None
++        if kind == "text":
++            raw_text = payload.get("text")
++            text = raw_text.strip() if isinstance(raw_text, str) else ""
++            if not text or len(text) > _MANAGER_SEND_MAX_TEXT:
++                return _manager_error("请输入 1 到 4000 字以内的消息内容", 400)
++            raw_at = payload.get("at_list")
++            if is_group and isinstance(raw_at, list):
++                for item in raw_at[:50]:
++                    candidate = _manager_text(item)
++                    if candidate == "notify@all" or _valid_contact_id(candidate):
++                        if candidate not in at_list:
++                            at_list.append(candidate)
++        else:
++            raw_path = _manager_text(payload.get("file_path"))
++            if not raw_path:
++                return _manager_error("请选择要发送的本地文件", 400)
++            try:
++                resolved_path = Path(raw_path).expanduser().resolve()
++                if not resolved_path.is_file():
++                    return _manager_error("所选文件不存在或无法读取", 400)
++                file_size = resolved_path.stat().st_size
++            except OSError:
++                return _manager_error("所选文件无法访问", 400)
++            if kind == "image":
++                if resolved_path.suffix.lower() not in _MANAGER_SEND_IMAGE_SUFFIXES:
++                    return _manager_error("仅支持发送 PNG、JPG、GIF、WEBP 或 BMP 图片", 400)
++                if not 1 <= file_size <= _MANAGER_SEND_MAX_IMAGE_BYTES:
++                    return _manager_error("图片大小需在 20 MB 以内", 400)
++            elif not 1 <= file_size <= _MANAGER_SEND_MAX_FILE_BYTES:
++                return _manager_error("文件大小需在 100 MB 以内", 400)
++        try:
++            runtime_guard().require_active(account_id)
++            if not await account_still_current(account_id):
++                return _manager_error("当前微信账号已变化，请刷新后重试", 409)
++            media_paths: tuple[Path, ...] = ()
++            if kind == "text":
++                if is_group and at_list and hasattr(manager_hook, "send_at_text"):
++                    result = await manager_hook.send_at_text(target_id, text, at_list)
++                    command = OutboundCommand(
++                        kind="at_text", target=target_id, text=text, mentions=tuple(at_list)
++                    )
++                else:
++                    result = await manager_hook.send_text(target_id, text)
++                    command = OutboundCommand(kind="text", target=target_id, text=text)
++            elif kind == "image":
++                assert resolved_path is not None
++                result = await manager_hook.send_image(target_id, resolved_path)
++                command = OutboundCommand(kind="image", target=target_id, source=str(resolved_path))
++                media_paths = (resolved_path,)
++            else:
++                assert resolved_path is not None
++                result = await manager_hook.send_file(target_id, resolved_path)
++                command = OutboundCommand(
++                    kind="file", target=target_id, source=str(resolved_path), title=resolved_path.name
++                )
++        except LicenseError as exc:
++            return _manager_license_error(exc, account_id, subject="消息发送")
++        except Exception:
++            logger.exception("manager chat send failed")
++            return _manager_error("消息发送失败，请确认微信在线后重试", 502)
++        if not getattr(result, "ok", False):
++            detail = _manager_text(getattr(result, "message", ""))
++            return _manager_error(detail or "微信未能发送该消息，请稍后重试", 502)
++        message_id = _manager_text(getattr(result, "message_id", ""))
++        create_time = getattr(result, "create_time", None)
++        if manager_history is not None:
++            try:
++                manager_history.record_outbound(
++                    target_id,
++                    is_group,
++                    [command],
++                    message_id=message_id,
++                    create_time=create_time,
++                    sender_id=account_id,
++                    sender_name=sender_name,
++                    media_paths=media_paths,
++                )
++            except Exception:
++                logger.warning("manager send history record failed", exc_info=True)
++        return _manager_response({"ok": True, "data": {
++            "account_id": account_id,
++            "target_id": target_id,
++            "kind": kind,
++            "message_id": message_id,
++            "create_time": create_time,
++            "sent": True,
++        }})
++
+     async def receive(request: web.Request) -> web.Response:
+         try:
+             payload = await request.json()
+@@ -723,5 +846,6 @@ def create_callback_app(
+     app.router.add_get("/api/manager/contacts", manager_contacts)
+     app.router.add_get("/api/manager/contacts/{user_id}", manager_contact_detail)
+     app.router.add_get("/api/manager/history/{message_id}/images/{image_index}", manager_history_image)
++    app.router.add_post("/api/manager/send", manager_send)
+     app.router.add_post("/send_raw_xml", send_raw_xml)
+     return app

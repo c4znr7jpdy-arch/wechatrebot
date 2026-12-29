@@ -382,3 +382,83 @@ class GroupDirectoryService:
             "image_data_url": source,
             "quality": quality if isinstance(quality, str) and quality in {"original", "cached"} else "cached",
         }
+
+    def send_message(
+        self,
+        account_id: str,
+        conversation_id: str,
+        payload: dict[str, object],
+    ) -> dict[str, object]:
+        """Send a chat message through the account-authenticated bridge route."""
+        if not isinstance(conversation_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_.:@-]{1,256}", conversation_id
+        ):
+            raise GroupDirectoryError("聊天对象标识无效，请刷新消息中心后重试。")
+        with self._lock:
+            port, token, account = self._connection()
+            if not account_id or account_id != account:
+                raise GroupDirectoryError("微信账号已变化，请刷新消息中心后重试。")
+        body_bytes = json.dumps(
+            {"target_id": conversation_id, **payload}, ensure_ascii=False
+        ).encode("utf-8")
+        request = Request(
+            f"http://127.0.0.1:{port}/api/manager/send",
+            data=body_bytes,
+            method="POST",
+            headers={
+                "X-WeChatReBot-Token": token,
+                "X-WeChatReBot-Account": account,
+                "Content-Type": "application/json; charset=utf-8",
+                "Accept": "application/json",
+                "Cache-Control": "no-cache",
+            },
+        )
+        try:
+            with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=25) as response:
+                raw = response.read(65537)
+                if len(raw) > 65536:
+                    raise ValueError()
+                body = json.loads(raw.decode("utf-8"))
+        except HTTPError as exc:
+            failure = None
+            try:
+                with exc:
+                    denied = exc.read(4097)
+                if len(denied) <= 4096:
+                    failure = json.loads(denied.decode("utf-8"))
+            except (OSError, ValueError, UnicodeError, RecursionError):
+                failure = None
+            error = failure.get("error") if isinstance(failure, dict) else None
+            if (
+                exc.code == 403
+                and isinstance(error, dict)
+                and failure.get("ok") is False
+                and error.get("code") == "LIC-automation_paused"
+                and error.get("retryable") is False
+            ):
+                raise LicenseError(
+                    "automation_paused",
+                    "自动化已暂停，消息发送暂不可用。请在运行中心点击启动机器人后重试。",
+                ) from None
+            if exc.code == 409:
+                self._verify_current_account(port, account, state_locked=False)
+                raise GroupDirectoryUnavailable("微信账号状态暂时不可用，请稍后重试。") from None
+            detail = (
+                error.get("message") if isinstance(error, dict) else error
+            )
+            if isinstance(detail, str) and detail.strip():
+                raise GroupDirectoryError(detail.strip()) from None
+            if exc.code in {401, 403, 404, 503}:
+                raise GroupDirectoryError("消息发送接口尚不可用，请确认机器人已启动并连接微信。") from None
+            raise GroupDirectoryError("消息发送失败，请稍后重试。") from None
+        except (OSError, URLError, ValueError, UnicodeError):
+            raise GroupDirectoryError("消息发送超时或连接已断开，请确认微信在线后重试。") from None
+        data = body.get("data") if isinstance(body, dict) else None
+        if (
+            not isinstance(data, dict)
+            or body.get("ok") is not True
+            or data.get("account_id") != account
+            or data.get("sent") is not True
+        ):
+            raise GroupDirectoryError("未收到微信发送确认，请刷新消息记录核对。")
+        return data

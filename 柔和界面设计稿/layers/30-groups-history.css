@@ -309,10 +309,10 @@ html[data-skin="soft"] #page-history .history-toolbar {
 html[data-skin="soft"] #page-history .history-summary { color: var(--muted); }
 
 html[data-skin="soft"] #page-history .history-layout {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: none;
   overflow: hidden;
 }
 
@@ -323,6 +323,50 @@ html[data-skin="soft"] #page-history .conversation-list {
   background: var(--surface-2);
 }
 
+html[data-skin="soft"] #page-history .conversation-list-sticky {
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+
+html[data-skin="soft"] #page-history .conversation-search-row .search-box,
+html[data-skin="soft"] #page-history .conversation-refresh-btn {
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+html[data-skin="soft"] #page-history .history-composer {
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+
+html[data-skin="soft"] #page-history .composer-send-btn {
+  border-radius: var(--radius-pill);
+}
+
+html[data-skin="soft"] #page-history .composer-send-btn.ready:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--blue-600);
+}
+
+html[data-skin="soft"] #page-history .drawer-feature-chip {
+  border-radius: var(--radius-pill);
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+html[data-skin="soft"] #page-history .drawer-feature-chip.selected {
+  color: var(--blue-700);
+  border-color: var(--blue-line);
+  background: var(--blue-100);
+}
+
+html[data-skin="soft"] #page-history .drawer-action-btn,
+html[data-skin="soft"] #page-history .drawer-save-btn {
+  border-radius: var(--radius-pill);
+}
+
 html[data-skin="soft"] #page-history .conversation-list button,
 html[data-skin="soft"] #page-history .conversation-list article {
   border-bottom: 0;
@@ -330,8 +374,8 @@ html[data-skin="soft"] #page-history .conversation-list article {
 }
 
 html[data-skin="soft"] #page-history .conversation-item {
-  width: calc(100% - 16px);
-  margin: 3px 8px;
+  width: calc(100% - 12px);
+  margin: 2px 6px;
   border-radius: var(--radius-sm);
   transition: background-color .16s ease, color .16s ease;
 }
@@ -372,7 +416,8 @@ html[data-skin="soft"] #page-history #conversationHeader {
   background: var(--surface);
 }
 html[data-skin="soft"] #page-history #conversationHeader strong { color: var(--ink); }
-html[data-skin="soft"] #page-history #conversationHeader span { color: var(--muted); }
+html[data-skin="soft"] #page-history #conversationHeader .header-policy-pill.online { color: var(--green-700); background: var(--green-100); }
+html[data-skin="soft"] #page-history #conversationHeader .header-policy-pill.paused { color: var(--muted); background: var(--surface-muted); }
 html[data-skin="soft"] #page-history .history-drawer-toggle {
   border-radius: var(--radius-pill);
   color: var(--muted);

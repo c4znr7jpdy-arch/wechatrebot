@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import math
+from pathlib import Path
 import sqlite3
 from typing import Any
 
@@ -573,6 +574,107 @@ class ChatApiMixin:
                 "title": "原图暂不可用",
                 "message": "图片记录读取失败，已显示缩略图。" if isinstance(exc, sqlite3.Error) else str(exc),
             }}
+
+    def pick_chat_attachment(
+        self, kind: str = "image", expected_account_id: str = ""
+    ) -> dict[str, object]:
+        try:
+            account_id = self._history_data_identity()
+            if not account_id:
+                return self._ok({"cancelled": True, "requires_login": True})
+            if expected_account_id and expected_account_id != account_id:
+                return self._ok({"cancelled": True, "account_changed": True})
+            if self._window is None:
+                raise ValueError("文件选择窗口尚未就绪。")
+            normalized_kind = "file" if str(kind or "").strip().lower() == "file" else "image"
+            import webview
+
+            dialog_type = getattr(webview, "OPEN_DIALOG", None)
+            if dialog_type is None:
+                dialog_type = webview.FileDialog.OPEN
+            file_types = (
+                ("图片文件 (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)",)
+                if normalized_kind == "image"
+                else ("所有文件 (*.*)",)
+            )
+            result = self._window.create_file_dialog(
+                dialog_type,
+                allow_multiple=False,
+                file_types=file_types,
+            )
+            if not result:
+                return self._ok({"cancelled": True})
+            selected = result[0] if isinstance(result, (list, tuple)) else result
+            path = Path(str(selected)).expanduser().resolve()
+            if not path.is_file():
+                raise ValueError("所选文件不存在或无法读取。")
+            return self._ok({
+                "cancelled": False,
+                "kind": normalized_kind,
+                "path": str(path),
+                "name": path.name,
+                "size": path.stat().st_size,
+            })
+        except (OSError, ValueError) as exc:
+            return self._failed(exc)
+
+    def send_chat_message(
+        self,
+        conversation_id: str,
+        payload: dict[str, Any] | None = None,
+        expected_account_id: str = "",
+    ) -> dict[str, object]:
+        try:
+            account_id = self._history_data_identity()
+            if not account_id:
+                return self._ok({"sent": False, "requires_login": True})
+            if expected_account_id and expected_account_id != account_id:
+                return self._ok({"sent": False, "account_changed": True})
+            target_id = str(conversation_id or "").strip()
+            if not target_id:
+                raise ValueError("请先选择一个群聊或联系人。")
+            values = payload if isinstance(payload, dict) else {}
+            kind = str(values.get("kind") or "text").strip().lower()
+            if kind not in {"text", "image", "file"}:
+                raise ValueError("不支持的发送类型。")
+            sender_name = load_robot_settings(self._install_root).profile.display_name
+            request_payload: dict[str, object] = {
+                "kind": kind,
+                "sender_name": sender_name,
+            }
+            if kind == "text":
+                text = str(values.get("text") or "").strip()
+                if not text:
+                    raise ValueError("请输入要发送的消息内容。")
+                if len(text) > 4000:
+                    raise ValueError("单条消息请控制在 4000 字以内。")
+                request_payload["text"] = text
+                at_list = values.get("at_list")
+                if isinstance(at_list, list):
+                    mentions = [str(item).strip() for item in at_list if str(item).strip()]
+                    if mentions:
+                        request_payload["at_list"] = mentions[:50]
+            else:
+                file_path = str(values.get("file_path") or "").strip()
+                if not file_path:
+                    raise ValueError("请选择要发送的文件。")
+                request_payload["file_path"] = file_path
+            result = self._groups.send_message(account_id, target_id, request_payload)
+            try:
+                self._history.sync()
+            except (OSError, sqlite3.Error):
+                pass
+            return self._ok(result)
+        except LicenseError as exc:
+            paused = exc.code == "automation_paused"
+            result = self._license_failed(exc, record=not paused)
+            if paused:
+                result["error"]["retryable"] = False
+            return result
+        except GroupDirectoryError as exc:
+            return {"ok": False, "error": {"title": "消息发送失败", "message": str(exc)}}
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            return self._failed(exc)
 
     def delete_conversation(
         self, conversation_id: str, expected_account_id: str = ""

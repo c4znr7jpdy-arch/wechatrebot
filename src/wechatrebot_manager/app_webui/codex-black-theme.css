@@ -29,8 +29,8 @@ html[data-skin="codex-black"] {
   --code-ink: #A9CAFF;
   --nav-icon: #A3ABB8;
   --nav-hover: #1E1E26;
-  --nav-active: #2A2A34;
-  --nav-active-ink: #F8FAFC;
+  --nav-active: #0B0B0E;
+  --nav-active-ink: #4ADE80;
   --bubble-other: #1C1C23;
   --bubble-other-border: #32323D;
   --bubble-self: #2A2A35;
@@ -110,8 +110,8 @@ html[data-skin="codex-black"][data-theme="dark"] {
   --line: #2D2D37;
   --line-strong: #454552;
   --nav-hover: #191920;
-  --nav-active: #25252E;
-  --nav-active-ink: #F8FAFC;
+  --nav-active: #060608;
+  --nav-active-ink: #4ADE80;
   --bubble-other: #17171D;
   --bubble-other-border: #2D2D37;
   --bubble-self: #24242E;
@@ -144,7 +144,7 @@ html[data-skin="codex-black"] :is(.brand-copy span, .brand-block p, .nav-label, 
   .plugin-meta, .rail-empty, .window-heading span, .rail-heading span) { color: var(--muted); }
 html[data-skin="codex-black"] :is(.nav-item, .plugin-item) { color: var(--ink-2); }
 html[data-skin="codex-black"] :is(.nav-item, .plugin-item):hover { color: var(--ink); background: var(--nav-hover); }
-html[data-skin="codex-black"] :is(.nav-item, .plugin-item).active { color: var(--ink); background: var(--nav-active); }
+html[data-skin="codex-black"] :is(.nav-item, .plugin-item).active { color: var(--nav-active-ink); background: var(--nav-active); }
 html[data-skin="codex-black"] .plugin-item.active .plugin-meta { color: var(--ink-2); }
 html[data-skin="codex-black"] .topbar { color: var(--ink); background: var(--topbar-surface); border-color: var(--line); }
 html[data-skin="codex-black"] :is(.panel, .modal, .home-entry, .help-feature-card, .feature-page-panel iframe,
@@ -313,6 +313,40 @@ html[data-skin="codex-black"] #page-history .history-drawer-toggle[aria-expanded
 }
 html[data-skin="codex-black"] #page-history .conversation-list {
   background: var(--list-surface);
+}
+html[data-skin="codex-black"] #page-history .conversation-list-sticky {
+  background: var(--list-surface);
+  border-bottom-color: var(--line);
+}
+html[data-skin="codex-black"] #page-history .conversation-refresh-btn,
+html[data-skin="codex-black"] #page-history .conversation-search-row .search-box {
+  background: var(--search-surface);
+  border-color: transparent;
+}
+html[data-skin="codex-black"] #page-history .history-composer {
+  background: var(--message-canvas);
+  border-top-color: var(--line);
+}
+html[data-skin="codex-black"] #page-history .composer-send-btn.ready:not(:disabled) {
+  color: var(--primary-ink);
+  background: var(--blue-600);
+}
+html[data-skin="codex-black"] #page-history .drawer-feature-chip {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-history .drawer-feature-chip.selected {
+  color: var(--green-700);
+  background: var(--green-100);
+  border-color: var(--green-600);
+}
+html[data-skin="codex-black"] #page-history .wechat-switch input:checked + .wechat-switch-track {
+  background: var(--green-600);
+}
+html[data-skin="codex-black"] #page-history .drawer-save-btn.dirty:not(:disabled) {
+  color: var(--primary-ink);
+  background: var(--blue-600);
 }
 html[data-skin="codex-black"] #page-history .conversation-item:hover {
   background: var(--list-hover);

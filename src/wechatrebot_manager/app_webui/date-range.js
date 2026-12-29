@@ -12,9 +12,14 @@ window.initializeHistoryDateRange = function (onApply) {
   let draftStart = start.value, draftEnd = end.value, selecting = "start";
   let month = new Date(today.getFullYear(), today.getMonth(), 1);
   const label = () => {
-    trigger.textContent = start.value && end.value
+    const text = start.value && end.value
       ? `${start.value.replaceAll("-", "/")} — ${end.value.replaceAll("-", "/")}`
       : "不限时间 · 最新消息";
+    const sr = trigger.querySelector?.(".header-btn-sr");
+    if (sr) sr.textContent = text;
+    else trigger.textContent = text;
+    trigger.title = `按日期筛选 · ${text}`;
+    trigger.classList?.toggle("has-filter", Boolean(start.value && end.value));
   };
   function render() {
     document.getElementById("rangeStart").value = draftStart.replaceAll("-", "/");

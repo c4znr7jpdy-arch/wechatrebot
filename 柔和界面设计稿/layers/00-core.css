@@ -33,7 +33,7 @@ html[data-skin="soft"] {
   --search-surface: #f1f2f4;
   --nav-icon: #5f6673;
   --nav-hover: #f5f6f8;
-  --nav-active: #eaf1ff;
+  --nav-active: #ffffff;
   --nav-active-ink: #1f56d9;
   --control-surface: #ffffff;
   --message-canvas: #f7f8fa;
@@ -133,7 +133,7 @@ html[data-skin="soft"][data-theme="dark"] {
   --search-surface: #222934;
   --nav-icon: #a7b0bd;
   --nav-hover: #1d242c;
-  --nav-active: #1b2740;
+  --nav-active: #161b22;
   --nav-active-ink: #8eb8ff;
   --control-surface: #161b22;
   --message-canvas: #12171d;
@@ -281,8 +281,8 @@ html[data-skin="soft"] .nav-item:hover {
 }
 
 html[data-skin="soft"] .nav-item.active {
-  color: var(--blue-700);
-  background: var(--blue-100);
+  color: var(--nav-active-ink);
+  background: var(--nav-active);
 }
 
 /* The shipped active row adds a marker bar; the soft skin uses the pill alone. */
@@ -303,17 +303,17 @@ html[data-skin="soft"] .sidebar-version {
 
 html[data-skin="soft"] .health-dot.online {
   background: var(--green-600);
-  box-shadow: 0 0 0 3px var(--green-100);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] .health-dot.warning {
   background: var(--amber-700);
-  box-shadow: 0 0 0 3px var(--amber-100);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] .health-dot.error {
   background: var(--red-700);
-  box-shadow: 0 0 0 3px var(--red-100);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] .theme-toggle {
@@ -755,8 +755,9 @@ html[data-skin="soft"] .empty-state p {
 html[data-skin="soft"] .modal-backdrop,
 html[data-skin="soft"] .onboarding-backdrop {
   background: var(--veil);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  /* A live blurred backdrop flickers in WebView2 while runtime status repaints. */
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 html[data-skin="soft"] .modal,
@@ -767,13 +768,13 @@ html[data-skin="soft"] .onboarding-dialog {
   box-shadow: var(--shadow-lg);
 }
 
-html[data-skin="soft"] .modal-icon {
-  border-radius: var(--radius-card);
-  background: var(--surface-muted);
-}
-
 html[data-skin="soft"] .modal-actions .button {
   border-radius: var(--radius-pill);
+}
+
+html[data-skin="soft"] .modal-status {
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
 }
 
 html[data-skin="soft"] .modal-progress {
@@ -811,7 +812,7 @@ html[data-skin="soft"] .report-preview-dialog::backdrop {
 }
 
 html[data-skin="soft"] .date-range-dialog,
-html[data-skin="soft"] .report-preview-dialog {
+html[data-skin="soft"] .report-preview-dialog:not(.is-message-preview) {
   border: 1px solid var(--line);
   border-radius: 24px;
   background: var(--surface);
@@ -891,7 +892,7 @@ html[data-skin="soft"] .report-preview-tools output {
   background: var(--surface-muted);
 }
 
-html[data-skin="soft"] .report-preview-viewport {
+html[data-skin="soft"] .report-preview-dialog:not(.is-message-preview) .report-preview-viewport {
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--surface-inset);

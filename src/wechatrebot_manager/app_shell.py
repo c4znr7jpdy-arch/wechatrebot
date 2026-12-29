@@ -137,6 +137,8 @@ PUBLIC_API_METHODS = (
     "save_private_policy",
     "get_messages",
     "get_message_image",
+    "send_chat_message",
+    "pick_chat_attachment",
     "delete_conversation",
     "delete_history_before",
     "export_history",

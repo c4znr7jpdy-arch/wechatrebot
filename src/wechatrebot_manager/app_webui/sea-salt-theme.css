@@ -13,8 +13,8 @@ html[data-skin="sea-salt"] {
   --search-surface: #e8f1f4;
   --nav-icon: #516873;
   --nav-hover: #dce8ee;
-  --nav-active: #2d687e;
-  --nav-active-ink: #ffffff;
+  --nav-active: #e6eef0;
+  --nav-active-ink: #1f5569;
   --blue-700: #24586d;
   --blue-600: #2d687e;
   --blue-100: #e0edf2;
@@ -69,8 +69,8 @@ html[data-skin="sea-salt"][data-theme="dark"] {
   --search-surface: #27414f;
   --nav-icon: #9ab2bd;
   --nav-hover: #233b47;
-  --nav-active: #2d5264;
-  --nav-active-ink: #ffffff;
+  --nav-active: #101e25;
+  --nav-active-ink: #72c4e0;
   --blue-700: #b0d9e8;
   --blue-600: #8fc6da;
   --blue-100: #223f4e;

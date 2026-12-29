@@ -14,8 +14,8 @@
   --topbar-surface: #f5f5f7;
   --nav-icon: #5c5c64;
   --nav-hover: rgba(0, 0, 0, .06);
-  --nav-active: #0d8051;
-  --nav-active-ink: #ffffff;
+  --nav-active: #e8e8ea;
+  --nav-active-ink: #067440;
   --blue-700: #096841;
   --blue-600: #0d8051;
   --blue-100: #e2f5eb;
@@ -80,8 +80,8 @@ html[data-theme="dark"] {
   --topbar-surface: #252528;
   --nav-icon: #9898a0;
   --nav-hover: rgba(255, 255, 255, .07);
-  --nav-active: #0d8051;
-  --nav-active-ink: #ffffff;
+  --nav-active: #28272c;
+  --nav-active-ink: #1fd176;
   --blue-700: #6ee7ac;
   --blue-600: #18a567;
   --blue-100: #17382a;

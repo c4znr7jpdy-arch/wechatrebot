@@ -1273,9 +1273,12 @@
       if (state.historyExporting || !canEditHistory()) return;
       const accountId = state.historyAccount;
       const button = $("#exportHistory");
-      const buttonContent = button.innerHTML;
+      const sr = $(".header-btn-sr", button);
+      const originalText = sr ? sr.textContent : button.innerHTML;
       state.historyExporting = true;
-      button.textContent = "导出中…";
+      button.classList.add("is-busy");
+      if (sr) sr.textContent = "导出中…";
+      else button.textContent = "导出中…";
       setHistoryActionsEnabled(canEditHistory());
       try {
         const result = await api("export_history", "csv", accountId);
@@ -1284,7 +1287,9 @@
       } catch (error) { reportError(error); }
       finally {
         state.historyExporting = false;
-        button.innerHTML = buttonContent;
+        button.classList.remove("is-busy");
+        if (sr) sr.textContent = originalText;
+        else button.innerHTML = originalText;
         setHistoryActionsEnabled(canEditHistory());
       }
     });
@@ -1630,6 +1635,15 @@
         }
       }
     },
+    openCoreTemplates: async () => {
+      await navigate("settings");
+      if (state.activePage !== "settings") return;
+      selectSettingsSection("core");
+      if (state.settingsSection !== "core") return;
+      $("#coreTemplates").open = true;
+      $("#coreTemplates").scrollIntoView({block: "nearest"});
+    },
+    openScheduledForChat: (...args) => openScheduledForChat(...args),
     openContactProfile: (...args) => contactProfile.open(...args),
     api: (...args) => api(...args),
     avatarMarkup: (...args) => avatarMarkup(...args),
@@ -1638,10 +1652,12 @@
     copyText: (...args) => copyText(...args),
     escapeHtml,
     fullTime: (...args) => fullTime(...args),
+    icon: (...args) => icon(...args),
     navigate: (...args) => navigate(...args),
     reportError: (...args) => reportError(...args),
     state,
     toast: (...args) => toast(...args),
+    updatePolicyToggle: (...args) => updatePolicyToggle(...args),
   });
 
   const { SCHEDULED_ACTIONS, guardScheduledDraft, invalidateScheduledContext, invalidateAgentSchedules, loadSchedules, openScheduledEditor, openScheduledForChat, openScheduledFromFeature, renderScheduledEditor, renderScheduledTasks, scheduledTimeText } = createPageController("createScheduledTasks", {
