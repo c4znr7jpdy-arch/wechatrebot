@@ -38,6 +38,7 @@ def open_private_management(page):
 
 def open_private_history(page):
     page.locator('.nav-item[data-page="history"]').click()
+    page.locator("#toggleHistoryInspector").click()
     expect(page.locator("#conversationInspector [data-contact-profile]")).to_be_visible()
     page.get_by_role("button", name="个人聊天", exact=True).click()
     button = page.locator("#conversationInspector [data-contact-profile]")

@@ -56,6 +56,7 @@ def test_group_qrcode_layout_preview_copy_and_failure(browser, manager_url, tmp_
           }}});
         }""", qr_image())
         page.locator('.nav-item[data-page="history"]').click()
+        page.locator("#toggleHistoryInspector").click()
         qr = page.get_by_role("button", name="放大查看群二维码")
         expect(qr).to_be_visible()
         header = page.locator(".inspector-conversation-title")
@@ -158,6 +159,7 @@ def test_group_qrcode_poll_respects_retryability_and_keeps_manual_retry(browser,
           };
         }""", retryable)
         page.locator('.nav-item[data-page="history"]').click()
+        page.locator("#toggleHistoryInspector").click()
         retry = page.get_by_role("button", name="重新获取群二维码")
         expect(retry).to_be_visible()
         expect(retry).to_have_attribute("title", "自动化已暂停，请在运行中心启动后重试。")
@@ -195,6 +197,7 @@ def test_group_qrcode_closes_on_account_change_and_preserves_report_preview(brow
             data:{account_id:account, group_id:group, image_data_url:src}});
         }""", qr_image())
         page.locator('.nav-item[data-page="history"]').click()
+        page.locator("#toggleHistoryInspector").click()
         qr = page.get_by_role("button", name="放大查看群二维码")
         qr.click()
         dialog = page.locator(".report-preview-dialog")

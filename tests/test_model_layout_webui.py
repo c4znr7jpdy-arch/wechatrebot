@@ -109,7 +109,7 @@ def test_provider_icons_stay_readable_in_every_skin(browser, manager_url, skin, 
 
 
 @pytest.mark.parametrize("skin", ["default", "soft"])
-@pytest.mark.parametrize("width,columns", [(1504, 3), (1578, 3), (1920, 3), (1380, 2), (1080, 2), (600, 1)])
+@pytest.mark.parametrize("width,columns", [(1504, 3), (1578, 3), (1920, 3), (1380, 3), (1080, 2), (600, 1)])
 def test_model_grid_fills_width_and_ignores_legacy_panel_size(browser, manager_url, tmp_path, skin, width, columns):
     # 1504 x 861 allows for the native frame within the 1520 x 900 default window.
     page = browser.new_page(viewport={"width": width, "height": 861}, reduced_motion="reduce")

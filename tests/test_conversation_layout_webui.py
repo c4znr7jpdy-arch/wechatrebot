@@ -194,6 +194,7 @@ def test_history_migrates_hidden_legacy_column_when_it_becomes_visible(browser, 
         assert remaining["page-history/conversationInspector"] == [320, 400]
         assert "page-history/conversationList" not in remaining
         page.set_viewport_size({"width": 1500, "height": 1000})
+        page.locator("#toggleHistoryInspector").click()
         grown = history_geometry(page)
         assert grown["columns"][2] == pytest.approx(320, abs=1)
         assert abs(grown["bottomGap"]) <= 1
