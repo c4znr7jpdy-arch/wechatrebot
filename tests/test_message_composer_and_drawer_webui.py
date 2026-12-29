@@ -292,3 +292,131 @@ def test_wechat_contacts_full_bleed_features_run_center_hidden_version_and_three
         assert not errors, errors
     finally:
         page.close()
+
+
+def test_v1059_polish_empty_pane_contacts_1080_features_cards_calendar_backdrop_drawer_focus_and_home_order(
+    browser, manager_url,
+):
+    import re
+    from test_skin_webui import contrast_ratio, wait_for_finite_animations
+
+    page = browser.new_page(viewport={"width": 1080, "height": 990})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.goto(manager_url + "&style=soft")
+        expect(page.locator("#stateTitle")).to_have_text("机器人可用")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+
+        # 1. Soft dark start/stop button contrast >= 4.5 (fixes invisible Start label).
+        if page.locator("html").get_attribute("data-theme") != "dark":
+            page.locator("#themeToggle").click()
+        expect(page.locator("html")).to_have_attribute("data-theme", "dark")
+        page.locator("#primaryAction").click()
+        expect(page.locator("#primaryAction")).to_have_attribute("data-action", "start")
+        wait_for_finite_animations(page)
+        start_colors = page.locator("#primaryAction").evaluate("""el => {
+          const css = getComputedStyle(el);
+          return [css.color, css.backgroundColor];
+        }""")
+        assert contrast_ratio(*start_colors) >= 4.5, start_colors
+        page.locator("#primaryAction").click()
+        expect(page.locator("#primaryAction")).to_have_attribute("data-action", "stop")
+
+        # 2. Run Center order: stages -> signal-strip (within 24px) -> home-lower-section pinned near bottom.
+        page.locator("#homeSetupAlerts").evaluate("el => { el.hidden = true; }")
+        home_order = page.evaluate("""() => {
+          const stages = document.querySelector('#homeSectionEnv').getBoundingClientRect();
+          const sig = document.querySelector('.signal-strip').getBoundingClientRect();
+          const lower = document.querySelector('.home-lower-section').getBoundingClientRect();
+          const ws = document.querySelector('#homeWorkspace').getBoundingClientRect();
+          return {
+            sigGap: Math.round(sig.top - stages.bottom),
+            lowerBelowSig: lower.top >= sig.bottom,
+            bottomGap: Math.round(ws.bottom - lower.bottom),
+          };
+        }""")
+        assert 0 <= home_order["sigGap"] <= 28 and home_order["lowerBelowSig"] and home_order["bottomGap"] <= 36, home_order
+
+        # 3. Contacts at 1080px keeps full-height 272px left rail (no 300px truncation or full-width top bar).
+        page.locator('.nav-item[data-page="groups"]').click()
+        expect(page.locator("#groupRows .group-row").first).to_be_visible()
+        contacts_1080 = page.evaluate("""() => {
+          const bar = document.querySelector('#page-groups .contacts-accordion-bar').getBoundingClientRect();
+          const panel = document.querySelector('#groupManagementPanel .group-table-panel').getBoundingClientRect();
+          const scroll = document.querySelector('.content-scroll').getBoundingClientRect();
+          const insp = document.querySelector('#groupInspector').getBoundingClientRect();
+          return {
+            barW: bar.width,
+            bottomGap: Math.abs(scroll.bottom - panel.bottom),
+            splitGap: Math.abs(insp.left - panel.right),
+          };
+        }""")
+        assert contacts_1080["barW"] <= 280 and contacts_1080["bottomGap"] <= 1 and contacts_1080["splitGap"] <= 1, contacts_1080
+        expect(page.locator("#groupInspector .wechat-empty-canvas svg")).to_be_visible()
+
+        # Switch to codex-black to check Schedules topbar buttons, Feature cards, and Drawer search focus.
+        page.locator('.nav-item[data-page="settings"]').click()
+        page.locator('[data-settings-tab="skin"]').click()
+        page.locator('[data-skin-option][value="codex-black"]').check()
+        expect(page.locator("#skinStatus")).to_contain_text("已应用")
+
+        # 4. Scheduled tasks topbar buttons fit comfortably inside topbar without vertical clipping.
+        page.locator('.nav-item[data-page="schedules"]').click()
+        top_geom = page.evaluate("""() => {
+          const bar = document.querySelector('.topbar').getBoundingClientRect();
+          const ref = document.querySelector('#refreshSchedules').getBoundingClientRect();
+          const add = document.querySelector('#newScheduledTask').getBoundingClientRect();
+          return {
+            refTop: ref.top - bar.top, refBottom: bar.bottom - ref.bottom,
+            addTop: add.top - bar.top, addBottom: bar.bottom - add.bottom,
+          };
+        }""")
+        assert top_geom["refTop"] >= 3 and top_geom["refBottom"] >= 3, top_geom
+        assert top_geom["addTop"] >= 3 and top_geom["addBottom"] >= 3, top_geom
+
+        # 5. Feature Center cards are visually separated and subtitle small is sr-only clipped.
+        page.evaluate("""() => {
+          window.pywebview.api.get_feature_page = async () => ({
+            ok: true, data: {url: 'about:blank', origin: window.location.origin},
+          });
+        }""")
+        page.locator('.nav-item[data-page="features"]').click()
+        expect(page.locator("#featureList .feature-item").first).to_be_visible()
+        feat_cards = page.evaluate("""() => {
+          const items = [...document.querySelectorAll('#featureList .feature-item')];
+          const r0 = items[0].getBoundingClientRect(), r1 = items[1].getBoundingClientRect();
+          const sm = items[0].querySelector('small').getBoundingClientRect();
+          return {gap: r1.top - r0.bottom, border: getComputedStyle(items[0]).borderTopWidth, smW: sm.width};
+        }""")
+        assert feat_cards["gap"] >= 5 and feat_cards["border"] == "1px" and feat_cards["smW"] <= 2, feat_cards
+
+        # 6. Message Center: drawer member search single focus ring, calendar backdrop close, empty WeChat canvas.
+        page.locator('.nav-item[data-page="history"]').click()
+        expect(page.locator("#messageList .message-bubble").first).to_be_visible()
+        page.locator("#toggleHistoryInspector").click()
+        expect(page.locator("#drawerMemberSearch")).to_be_visible()
+        page.locator("#drawerMemberSearch").focus()
+        focus_css = page.locator("#drawerMemberSearch").evaluate(
+            "el => ({outline: getComputedStyle(el).outlineStyle, border: getComputedStyle(el).borderTopWidth})"
+        )
+        assert focus_css["outline"] == "none" and focus_css["border"] == "0px", focus_css
+        page.locator("#closeHistoryInspector").click()
+        expect(page.locator("#conversationInspector")).to_be_hidden()
+
+        page.locator("#historyDateRange").click()
+        expect(page.locator("#historyDateDialog")).to_be_visible()
+        page.mouse.click(12, 12)
+        expect(page.locator("#historyDateDialog")).to_be_hidden()
+
+        page.locator("#historySearch").fill("不存在的会话XYZ999")
+        expect(page.locator("#page-history .message-pane")).to_have_class(re.compile("is-empty"))
+        expect(page.locator("#conversationHeader")).to_be_hidden()
+        expect(page.locator("#historyComposer")).to_be_hidden()
+        expect(page.locator("#messageList .wechat-empty-canvas svg")).to_be_visible()
+
+        assert not errors, errors
+    finally:
+        page.close()
