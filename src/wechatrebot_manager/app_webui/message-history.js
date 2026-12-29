@@ -17,6 +17,7 @@ window.createMessageHistory = function (helpers) {
     escapeHtml,
     fullTime,
     navigate,
+    openChatRules,
     openContactProfile,
     reportError,
     state,
@@ -401,7 +402,7 @@ window.createMessageHistory = function (helpers) {
     const list = $("#conversationList");
     const previousScroll = list.scrollTop;
     let markup = state.conversations.length ? state.conversations.map((item) => `
-      <button class="conversation-item ${state.selectedConversation?.conversation_id === item.conversation_id ? "active" : ""}" data-conversation="${escapeHtml(item.conversation_id)}" data-type="${escapeHtml(item.type)}">
+      <button class="conversation-item ${state.selectedConversation?.conversation_id === item.conversation_id ? "active" : ""}" data-conversation="${escapeHtml(item.conversation_id)}" data-type="${escapeHtml(item.type)}" title="${escapeHtml(item.display_name)}${item.conversation_id ? ` (${escapeHtml(item.conversation_id)})` : ""}">
         ${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}
         <span class="conversation-main"><span class="conversation-line"><strong>${escapeHtml(item.display_name)}</strong><time>${item.last_timestamp ? escapeHtml(new Date(item.last_timestamp * 1000).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", hour12: false})) : "—"}</time></span><small class="conversation-id">${escapeHtml(item.conversation_id)}</small><small class="conversation-preview"><span class="conversation-preview-text">${escapeHtml(item.last_content ? displayMessageContent(item.last_content) : (item.message_count ? `${item.message_count} 条本机消息` : "暂无本机消息"))}</span>${item.type === "group" && item.group_membership === "left" ? '<span class="conversation-left-group" role="img" aria-label="已退群，当前机器人已不在此群，历史消息仍可查看" title="已退群，当前机器人已不在此群，历史消息仍可查看"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M10 12h11m-4-4 4 4-4 4"/></svg></span>' : ""}</small></span>
       </button>`).join("") : '<div class="empty-state compact"><div class="empty-symbol">空</div><h2>没有找到聊天记录</h2><p>调整筛选条件或启动机器人接收新消息。</p></div>';
@@ -422,8 +423,31 @@ window.createMessageHistory = function (helpers) {
   }
 
   function renderConversationHeader(item) {
-    if (!renderHistoryPanel($("#conversationHeader"), `<div class="conversation-header-main">${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}<div><strong>${escapeHtml(item.display_name)}</strong><span>${escapeHtml(item.conversation_id)}</span></div></div><span class="status-badge online"><span></span>${item.message_count} 条消息${item.message_count ? " · 自动更新中" : " · 暂无消息"}</span>`)) return;
-    bindAvatarFallbacks($("#conversationHeader"));
+    const memberSuffix = item.type === "group" && Number.isInteger(item.member_count) && item.member_count > 0
+      ? ` (${item.member_count})` : "";
+    const header = $("#conversationHeader");
+    const updated = renderHistoryPanel(header, `<div class="conversation-header-main">${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}<div><strong>${escapeHtml(item.display_name)}${escapeHtml(memberSuffix)}</strong><span>${escapeHtml(item.conversation_id)}</span></div></div><span class="status-badge online"><span></span>${item.message_count} 条消息${item.message_count ? " · 自动更新中" : " · 暂无消息"}</span><button class="history-drawer-toggle" id="toggleHistoryInspector" type="button" aria-label="展开或收起聊天信息" title="聊天信息" aria-expanded="true"><svg aria-hidden="true"><use href="#i-more"/></svg></button>`);
+    const toggle = $("#toggleHistoryInspector", header);
+    const syncToggle = () => {
+      if (!toggle) return;
+      const layout = $(".history-layout");
+      const compact = window.innerWidth <= 1220;
+      const expanded = compact ? Boolean(layout?.classList.contains("inspector-drawer-open")) : !layout?.classList.contains("inspector-collapsed");
+      toggle.setAttribute("aria-expanded", String(expanded));
+    };
+    syncToggle();
+    if (!updated) return;
+    bindAvatarFallbacks(header);
+    toggle?.addEventListener("click", () => {
+      const layout = $(".history-layout");
+      if (!layout) return;
+      if (window.innerWidth <= 1220) {
+        layout.classList.toggle("inspector-drawer-open");
+      } else {
+        layout.classList.toggle("inspector-collapsed");
+      }
+      syncToggle();
+    });
   }
 
   function messagesSignature(messages) {
@@ -938,7 +962,13 @@ window.createMessageHistory = function (helpers) {
     const profileContactId = item.type === "private" ? item.conversation_id
       : currentSender?.role !== "assistant" && currentSender?.sender_id
         && !["bot", state.historyAccount].includes(currentSender.sender_id) ? currentSender.sender_id : "";
-    const updated = renderHistoryPanel($("#conversationInspector"), `<span class="eyebrow">聊天信息</span><div class="inspector-conversation-title">${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}<div><h2>${escapeHtml(item.display_name)}</h2><p>${escapeHtml(item.conversation_id)}</p></div></div><section class="current-sender"><span>当前消息发送者</span><div>${avatarMarkup("message-avatar", senderName, currentSender?.avatar)}<div><strong>${escapeHtml(senderName)}</strong><small>${escapeHtml(senderId)}</small></div><button class="row-action" type="button" id="copySenderId">复制${currentSender?.wechat_id && currentSender.wechat_id !== currentSender.sender_id ? "微信号" : "微信标识"}</button></div></section><dl class="inspector-list">${identityFacts}<div><dt>该发送者消息</dt><dd>${Number.isInteger(currentSender?.sender_message_count) ? `${currentSender.sender_message_count} 条` : "未统计"}</dd></div><div><dt>该发送者最近消息</dt><dd>${escapeHtml(fullTime(currentSender?.sender_last_timestamp))}</dd></div><div><dt>本会话消息</dt><dd>${item.message_count} 条</dd></div></dl>${item.message_count ? '<div class="inspector-actions"><button class="button danger-ghost small" id="deleteConversation">删除这段记录</button></div>' : '<p class="subtle">群聊当前没有本机消息副本，因此无需清理。</p>'}`, JSON.stringify([item.type, profileContactId]));
+    const rulesButton = typeof openChatRules === "function" && item.conversation_id
+      ? `<button class="button secondary small" type="button" id="openConversationRules">${item.type === "group" ? "配置本群规则" : "配置私聊规则"}</button>`
+      : "";
+    const actionsMarkup = item.message_count
+      ? `<div class="inspector-actions">${rulesButton}<button class="button danger-ghost small" id="deleteConversation">删除这段记录</button></div>`
+      : `<p class="subtle">群聊当前没有本机消息副本，因此无需清理。</p>${rulesButton ? `<div class="inspector-actions">${rulesButton}</div>` : ""}`;
+    const updated = renderHistoryPanel($("#conversationInspector"), `<span class="eyebrow">聊天信息</span><div class="inspector-conversation-title">${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}<div><h2>${escapeHtml(item.display_name)}</h2><p>${escapeHtml(item.conversation_id)}</p></div></div><section class="current-sender"><span>当前消息发送者</span><div>${avatarMarkup("message-avatar", senderName, currentSender?.avatar)}<div><strong>${escapeHtml(senderName)}</strong><small>${escapeHtml(senderId)}</small></div><button class="row-action" type="button" id="copySenderId">复制${currentSender?.wechat_id && currentSender.wechat_id !== currentSender.sender_id ? "微信号" : "微信标识"}</button></div></section><dl class="inspector-list">${identityFacts}<div><dt>该发送者消息</dt><dd>${Number.isInteger(currentSender?.sender_message_count) ? `${currentSender.sender_message_count} 条` : "未统计"}</dd></div><div><dt>该发送者最近消息</dt><dd>${escapeHtml(fullTime(currentSender?.sender_last_timestamp))}</dd></div><div><dt>本会话消息</dt><dd>${item.message_count} 条</dd></div></dl>${actionsMarkup}`, JSON.stringify([item.type, profileContactId]));
     const heading = $("#conversationInspector .inspector-conversation-title");
     heading.querySelector("h2").title = item.display_name;
     heading.querySelector("p").title = item.conversation_id;
@@ -970,6 +1000,9 @@ window.createMessageHistory = function (helpers) {
       actions.append(button);
     }
     bindAvatarFallbacks($("#conversationInspector"));
+    $("#openConversationRules")?.addEventListener("click", () => {
+      void openChatRules?.(item);
+    });
     $("#deleteConversation")?.addEventListener("click", () => {
       const accountId = state.historyAccount;
       if (!canEditHistory(accountId)) return;

@@ -23,8 +23,28 @@ html[data-skin="soft"] {
   --surface-inset: #f7f8fa;
   --surface-hover: #f5f6f8;
   --surface-selected: #eaf1ff;
+  --sidebar-surface: #ffffff;
+  --sidebar-line: #e7e9ee;
+  --list-surface: #fafbfc;
+  --list-hover: #f1f4fa;
+  --list-selected: #eaf1ff;
+  --list-selected-ink: #1f56d9;
+  --list-selected-muted: #4b6cb7;
+  --search-surface: #f1f2f4;
+  --nav-icon: #5f6673;
+  --nav-hover: #f5f6f8;
+  --nav-active: #eaf1ff;
+  --nav-active-ink: #1f56d9;
   --control-surface: #ffffff;
   --message-canvas: #f7f8fa;
+  --bubble-other: #fafbfc;
+  --bubble-other-border: #e7e9ee;
+  --bubble-self: #eaf1ff;
+  --bubble-self-ink: #1f56d9;
+  --bubble-self-border: #c9daff;
+  --new-msg-bg: #ffffff;
+  --new-msg-ink: #1f56d9;
+  --new-msg-border: #c9daff;
   --chart-surface: #ffffff;
   --chart-summary: #f7f8fa;
   --chart-footer: #fbfbfc;
@@ -103,8 +123,28 @@ html[data-skin="soft"][data-theme="dark"] {
   --surface-inset: #12171d;
   --surface-hover: #1d242c;
   --surface-selected: #1f2a3d;
+  --sidebar-surface: #161b22;
+  --sidebar-line: #252c36;
+  --list-surface: #1b2129;
+  --list-hover: #222a35;
+  --list-selected: #1b2740;
+  --list-selected-ink: #8eb8ff;
+  --list-selected-muted: #a7b8d4;
+  --search-surface: #222934;
+  --nav-icon: #a7b0bd;
+  --nav-hover: #1d242c;
+  --nav-active: #1b2740;
+  --nav-active-ink: #8eb8ff;
   --control-surface: #161b22;
   --message-canvas: #12171d;
+  --bubble-other: #1b2129;
+  --bubble-other-border: #252c36;
+  --bubble-self: #1b2740;
+  --bubble-self-ink: #8eb8ff;
+  --bubble-self-border: #2b3f63;
+  --new-msg-bg: #161b22;
+  --new-msg-ink: #8eb8ff;
+  --new-msg-border: #2b3f63;
   --chart-surface: #161b22;
   --chart-summary: #1b2129;
   --chart-footer: #12171d;
@@ -202,17 +242,17 @@ html[data-skin="soft"][data-theme="dark"] .sidebar {
 }
 
 html[data-skin="soft"] .brand-block {
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
 }
 
 html[data-skin="soft"] .brand-mark {
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--surface-2);
   box-shadow: inset 0 0 0 1px var(--line), var(--shadow-sm);
 }
 
 html[data-skin="soft"] .brand-mark img {
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 html[data-skin="soft"] .brand-copy strong {

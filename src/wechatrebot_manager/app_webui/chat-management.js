@@ -1131,6 +1131,8 @@ window.createChatManagement = function (helpers) {
     renderGroupInspector,
     renderGroups,
     selectChatManagementTab,
+    selectContact,
+    selectGroup,
     syncGroupPolicyPolling,
     updateChatManagementAccount,
   };

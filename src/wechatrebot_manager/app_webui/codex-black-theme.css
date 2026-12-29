@@ -5,6 +5,12 @@ html[data-skin="codex-black"] {
   --skin-color-scheme: dark;
   --sidebar-surface: #0B0B0E;
   --sidebar-line: #2C2C35;
+  --list-surface: #14141A;
+  --list-hover: #22222B;
+  --list-selected: #2B2B36;
+  --list-selected-ink: #F8FAFC;
+  --list-selected-muted: #CBD5E1;
+  --search-surface: #1E1E26;
   --canvas: #0F0F12;
   --surface: #18181E;
   --surface-2: #212129;
@@ -21,8 +27,18 @@ html[data-skin="codex-black"] {
   --muted: #B8C0CC;
   --subtle: #A3ABB8;
   --code-ink: #A9CAFF;
+  --nav-icon: #A3ABB8;
   --nav-hover: #1E1E26;
   --nav-active: #2A2A34;
+  --nav-active-ink: #F8FAFC;
+  --bubble-other: #1C1C23;
+  --bubble-other-border: #32323D;
+  --bubble-self: #2A2A35;
+  --bubble-self-ink: #F8FAFC;
+  --bubble-self-border: #4A4A58;
+  --new-msg-bg: #212129;
+  --new-msg-ink: #F8FAFC;
+  --new-msg-border: #4A4A58;
   --focus-outline: #E5E7EB;
   --green-600: #22C55E;
   --green-700: #4ADE80;
@@ -76,6 +92,12 @@ html[data-skin="codex-black"] {
 html[data-skin="codex-black"][data-theme="dark"] {
   --sidebar-surface: #060608;
   --sidebar-line: #272730;
+  --list-surface: #101014;
+  --list-hover: #1D1D25;
+  --list-selected: #252530;
+  --list-selected-ink: #F8FAFC;
+  --list-selected-muted: #CBD5E1;
+  --search-surface: #18181F;
   --canvas: #0A0A0C;
   --surface: #141418;
   --surface-2: #1C1C22;
@@ -89,6 +111,15 @@ html[data-skin="codex-black"][data-theme="dark"] {
   --line-strong: #454552;
   --nav-hover: #191920;
   --nav-active: #25252E;
+  --nav-active-ink: #F8FAFC;
+  --bubble-other: #17171D;
+  --bubble-other-border: #2D2D37;
+  --bubble-self: #24242E;
+  --bubble-self-ink: #F8FAFC;
+  --bubble-self-border: #454552;
+  --new-msg-bg: #1C1C22;
+  --new-msg-ink: #F8FAFC;
+  --new-msg-border: #454552;
   --secondary-line: #3F3F4C;
   --secondary-hover: #272730;
   --secondary-hover-line: #5A5A6B;
@@ -255,6 +286,7 @@ html[data-skin="codex-black"] #page-history .inspector-actions .danger-ghost {
 }
 html[data-skin="codex-black"] #page-history .inspector-actions .danger-ghost:hover { background: var(--red-100); }
 html[data-skin="codex-black"] #page-history :is(.conversation-avatar, .message-avatar, .avatar-frame),
+html[data-skin="codex-black"] #page-history .conversation-item.active .conversation-avatar,
 html[data-skin="codex-black"] #page-groups :is(.group-avatar, .contact-avatar) {
   color: var(--ink);
   background: var(--line-strong);
@@ -266,8 +298,28 @@ html[data-skin="codex-black"] #page-history .conversation-item[data-type="group"
 }
 html[data-skin="codex-black"] #page-history .conversation-item.active {
   color: var(--ink);
-  background: var(--surface-selected);
+  background: var(--list-selected);
   box-shadow: none;
+}
+html[data-skin="codex-black"] #page-history .history-drawer-toggle {
+  color: var(--ink-2);
+  background: transparent;
+  border: 1px solid transparent;
+}
+html[data-skin="codex-black"] #page-history .history-drawer-toggle:hover,
+html[data-skin="codex-black"] #page-history .history-drawer-toggle[aria-expanded="true"] {
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+html[data-skin="codex-black"] #page-history .conversation-list {
+  background: var(--list-surface);
+}
+html[data-skin="codex-black"] #page-history .conversation-item:hover {
+  background: var(--list-hover);
+}
+html[data-skin="codex-black"] #page-features .feature-catalog,
+html[data-skin="codex-black"] #page-groups :is(.group-table-panel, .contact-table-panel) {
+  background: var(--list-surface);
 }
 
 /* Chat directory, schedules, activity, help, onboarding and plugin center surfaces. */

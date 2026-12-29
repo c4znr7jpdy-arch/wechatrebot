@@ -2,7 +2,7 @@
   {
     "id": "default",
     "name": "默认",
-    "description": "保留管理器原有的界面样式。",
+    "description": "仿微信客户端极窄图标侧栏与三栏会话布局，支持浅色与深色模式。",
     "stylesheet": ""
   },
   {

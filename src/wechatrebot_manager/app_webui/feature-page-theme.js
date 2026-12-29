@@ -4,7 +4,9 @@
   const paletteNames = [
     "ink", "ink-2", "muted", "subtle", "line", "line-strong", "radius", "focus-outline",
     "canvas", "surface", "surface-2", "surface-muted", "surface-inset", "surface-hover",
-    "surface-selected", "control-surface", "blue-700", "blue-600", "blue-100",
+    "surface-selected", "control-surface", "list-surface", "list-hover", "list-selected",
+    "list-selected-ink", "list-selected-muted", "search-surface", "sidebar-surface", "sidebar-line",
+    "blue-700", "blue-600", "blue-100", "primary-ink", "primary-hover", "secondary-line",
     "green-700", "green-600", "green-100", "amber-700", "amber-100", "red-700", "red-100",
   ];
 

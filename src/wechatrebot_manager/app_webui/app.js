@@ -559,7 +559,12 @@
     if (global.innerHTML !== globalMarkup) global.innerHTML = globalMarkup;
     const sideDot = $("#sideHealthDot");
     sideDot.className = `health-dot ${online ? "online" : problem ? "error" : waiting || !environment.ready ? "warning" : ""}`;
-    $("#sideHealthText").textContent = online ? "机器人在线" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? "等待操作" : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : "当前未运行";
+    const sideHealthLabel = online ? "机器人在线" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? "等待操作" : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : "当前未运行";
+    $("#sideHealthText").textContent = sideHealthLabel;
+    const sideHealth = $(".sidebar-health");
+    if (sideHealth) sideHealth.title = sideHealthLabel;
+    const brandBlock = $(".brand-block");
+    if (brandBlock) brandBlock.title = `${$("#brandName")?.textContent || "WxRebot"} · ${sideHealthLabel}`;
 
     const orbit = $("#statusOrbit");
     orbit.dataset.state = online ? "online" : problem ? "error" : waiting || confirmingConnection ? "waiting" : status.busy || active ? "starting" : "stopped";
@@ -1567,7 +1572,7 @@
     api: (...args) => api(...args), avatarMarkup, bindAvatarFallbacks, copyText, escapeHtml, state,
   });
 
-  const { clearPendingGroupMemberLoading, hasChatDrafts, isPrivatePolicySaving, invalidateChatManagementContext, loadContacts, loadGroups, renderContacts, renderGroupInspector, renderGroups, selectChatManagementTab, syncGroupPolicyPolling, updateChatManagementAccount } = createPageController("createChatManagement", {
+  const { clearPendingGroupMemberLoading, hasChatDrafts, isPrivatePolicySaving, invalidateChatManagementContext, loadContacts, loadGroups, renderContacts, renderGroupInspector, renderGroups, selectChatManagementTab, selectContact, selectGroup, syncGroupPolicyPolling, updateChatManagementAccount } = createPageController("createChatManagement", {
     $,
     $$,
     CONTACT_PAGE_SIZE,
@@ -1609,6 +1614,22 @@
     HISTORY_MESSAGE_WINDOW_LIMIT,
     HISTORY_PAGE_SIZE,
     HISTORY_PRELOAD_THRESHOLD,
+    openChatRules: async (item) => {
+      if (!item?.conversation_id) return;
+      await navigate("groups");
+      if (state.activePage !== "groups") return;
+      if (item.type === "private") {
+        await selectChatManagementTab("private");
+        if (state.contacts.some((contact) => contact.user_id === item.conversation_id)) {
+          await selectContact(item.conversation_id);
+        }
+      } else {
+        await selectChatManagementTab("groups");
+        if (state.groups.some((group) => group.group_id === item.conversation_id)) {
+          selectGroup(item.conversation_id);
+        }
+      }
+    },
     openContactProfile: (...args) => contactProfile.open(...args),
     api: (...args) => api(...args),
     avatarMarkup: (...args) => avatarMarkup(...args),

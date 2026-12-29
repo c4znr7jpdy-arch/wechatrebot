@@ -353,7 +353,8 @@ html[data-skin="soft"] #page-history .conversation-item.active .conversation-lin
 html[data-skin="soft"] #page-history .conversation-line time { color: var(--subtle); }
 html[data-skin="soft"] #page-history .conversation-main small { color: var(--muted); }
 
-html[data-skin="soft"] #page-history .conversation-avatar {
+html[data-skin="soft"] #page-history .conversation-avatar,
+html[data-skin="soft"] #page-history .conversation-item.active .conversation-avatar {
   color: var(--blue-700);
   background: var(--blue-100);
 }
@@ -372,6 +373,19 @@ html[data-skin="soft"] #page-history #conversationHeader {
 }
 html[data-skin="soft"] #page-history #conversationHeader strong { color: var(--ink); }
 html[data-skin="soft"] #page-history #conversationHeader span { color: var(--muted); }
+html[data-skin="soft"] #page-history .history-drawer-toggle {
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+}
+html[data-skin="soft"] #page-history .history-drawer-toggle:hover,
+html[data-skin="soft"] #page-history .history-drawer-toggle[aria-expanded="true"] {
+  color: var(--blue-700);
+  background: var(--blue-100);
+}
+html[data-skin="soft"] #page-history .conversation-item.active .conversation-line time,
+html[data-skin="soft"] #page-history .conversation-item.active .conversation-main small {
+  color: var(--list-selected-muted);
+}
 
 html[data-skin="soft"] #page-history .message-list { background: var(--message-canvas); }
 

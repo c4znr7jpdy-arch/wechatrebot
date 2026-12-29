@@ -1,12 +1,29 @@
-/* Palette only: use the shared manager layout and independent light/dark mode. */
+/* Palette only: use the shared WeChat desktop layout and independent light/dark mode. */
 html[data-skin="sea-salt"] {
   --navy-950: #e6eef0;
   --navy-900: #fbfdfd;
   --navy-800: #d5e2e7;
+  --sidebar-surface: #e6eef0;
+  --sidebar-line: #d1dfe5;
+  --list-surface: #f4f9fb;
+  --list-hover: #e7f1f5;
+  --list-selected: #2d687e;
+  --list-selected-ink: #ffffff;
+  --list-selected-muted: #d6edf5;
+  --search-surface: #e8f1f4;
+  --nav-icon: #516873;
+  --nav-hover: #dce8ee;
+  --nav-active: #2d687e;
+  --nav-active-ink: #ffffff;
   --blue-700: #24586d;
   --blue-600: #2d687e;
   --blue-100: #e0edf2;
+  --primary-ink: #ffffff;
+  --primary-hover: #24586d;
+  --secondary-line: #acc5d1;
+  --focus-outline: #2d687e;
   --ink: #26363d;
+  --ink-2: #3b4f58;
   --muted: #536872;
   --subtle: #687d87;
   --line: #d7e2e7;
@@ -19,6 +36,14 @@ html[data-skin="sea-salt"] {
   --surface-selected: #dfedf3;
   --control-surface: #ffffff;
   --message-canvas: #f1f7f9;
+  --bubble-other: #fbfdfd;
+  --bubble-other-border: #d7e2e7;
+  --bubble-self: #d4eaf2;
+  --bubble-self-ink: #1a3d4d;
+  --bubble-self-border: #b3d5e2;
+  --new-msg-bg: #fbfdfd;
+  --new-msg-ink: #24586d;
+  --new-msg-border: #acc5d1;
   --chart-surface: #fbfdfd;
   --chart-summary: #f0f7fa;
   --chart-footer: #f8fbfc;
@@ -28,21 +53,33 @@ html[data-skin="sea-salt"] {
   --chart-grid-b: #e0ebf1;
   --canvas: #f0f5f7;
   --topbar-surface: #fbfdfd;
-  --nav-hover: #dce8ee;
-  --nav-active: #2d687e;
-  --primary-hover: #24586d;
-  --secondary-line: #acc5d1;
-  --focus-outline: #2d687e;
 }
 
 html[data-skin="sea-salt"][data-theme="dark"] {
   --navy-950: #101e25;
   --navy-900: #172a34;
   --navy-800: #243e4b;
+  --sidebar-surface: #101e25;
+  --sidebar-line: #293f4b;
+  --list-surface: #1c313c;
+  --list-hover: #26404e;
+  --list-selected: #2d5264;
+  --list-selected-ink: #ffffff;
+  --list-selected-muted: #cde4ee;
+  --search-surface: #27414f;
+  --nav-icon: #9ab2bd;
+  --nav-hover: #233b47;
+  --nav-active: #2d5264;
+  --nav-active-ink: #ffffff;
   --blue-700: #b0d9e8;
   --blue-600: #8fc6da;
   --blue-100: #223f4e;
+  --primary-ink: #10232d;
+  --primary-hover: #b0d9e8;
+  --secondary-line: #4a6878;
+  --focus-outline: #8fc6da;
   --ink: #e6f0f4;
+  --ink-2: #cadce4;
   --muted: #b1c5ce;
   --subtle: #8ba6b3;
   --line: #2d4653;
@@ -55,6 +92,14 @@ html[data-skin="sea-salt"][data-theme="dark"] {
   --surface-selected: #294c5d;
   --control-surface: #142730;
   --message-canvas: #14252e;
+  --bubble-other: #203641;
+  --bubble-other-border: #2f4a58;
+  --bubble-self: #254a5c;
+  --bubble-self-ink: #e8f4f8;
+  --bubble-self-border: #38657b;
+  --new-msg-bg: #1e3a48;
+  --new-msg-ink: #b0d9e8;
+  --new-msg-border: #3b6376;
   --chart-surface: #192c36;
   --chart-summary: #203641;
   --chart-footer: #14252e;
@@ -63,13 +108,5 @@ html[data-skin="sea-salt"][data-theme="dark"] {
   --chart-grid-a: #203641;
   --chart-grid-b: #2c4551;
   --canvas: #11212a;
-  --sidebar-surface: #101e25;
-  --sidebar-line: #293f4b;
   --topbar-surface: #192c36;
-  --nav-hover: #233b47;
-  --nav-active: #2d5264;
-  --primary-ink: #10232d;
-  --primary-hover: #b0d9e8;
-  --secondary-line: #4a6878;
-  --focus-outline: #8fc6da;
 }
