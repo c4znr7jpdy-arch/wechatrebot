@@ -579,7 +579,7 @@ def test_provider_icons_default_save_and_editor_navigation(browser, manager_url,
           const style = getComputedStyle(el);
           return {color: style.color, background: style.backgroundColor};
         }""")
-        assert colors["color"] == ("rgb(166, 198, 255)" if theme == "dark" else "rgb(43, 69, 57)")
+        assert colors["color"] == ("rgb(110, 231, 172)" if theme == "dark" else "rgb(9, 104, 65)")
         assert colors["background"] != "rgba(0, 0, 0, 0)"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.screenshot(path=str(tmp_path / f"model-editor-{theme}.png"))
