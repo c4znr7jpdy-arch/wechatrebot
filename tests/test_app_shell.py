@@ -3295,7 +3295,7 @@ def test_run_application_uses_explicit_webview_api_allowlist(
 
     assert app_shell.run_application(tmp_path) == 0
     assert "js_api" not in create_options
-    assert (create_options["width"], create_options["height"]) == (1520, 900)
+    assert (create_options["width"], create_options["height"]) == (1080, 990)
     assert create_options["min_size"] == (1080, 680)
     assert exposed == list(app_shell.PUBLIC_API_METHODS)
     assert api._window is not None
