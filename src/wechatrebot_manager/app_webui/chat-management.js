@@ -536,7 +536,7 @@ window.createChatManagement = function (helpers) {
     panel.classList.toggle("empty", !group);
     if (!group) {
       const srLabel = state.groups.length ? "选择一个群聊" : "暂时没有群聊 · 选择一个群聊";
-      panel.innerHTML = `<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
+      panel.innerHTML = `<div class="group-inspector-empty wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
       return;
     }
     const memberData = state.groupMembers[group.group_id];
@@ -1042,7 +1042,7 @@ window.createChatManagement = function (helpers) {
     panel.classList.toggle("empty", !contact);
     if (!contact) {
       const srLabel = state.contacts.length ? "选择一个联系人" : "暂时没有联系人 · 选择一个联系人";
-      panel.innerHTML = `<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
+      panel.innerHTML = `<div class="group-inspector-empty wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
       return;
     }
     const detailState = state.contactDetails[contact.user_id];
