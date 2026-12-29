@@ -148,7 +148,9 @@ def open_retained_history(page, *, filters=False):
     expect(page.locator("#conversationHeader")).to_contain_text(GROUP)
     expect(page.locator("#messageList article")).to_have_count(60)
     page.wait_for_function("!historyTestState.historyMessagesLoading && !historyTestState.historyConversationsLoading")
+    page.locator("#toggleHistoryInspector").click()
     page.locator("#messageList .message-avatar-button").nth(58).click()
+    page.keyboard.press("Escape")
     expect(page.locator("#conversationInspector .current-sender")).to_contain_text("选中的成员")
     page.evaluate("""() => {
       const messages = document.querySelector('#messageList'), directory = document.querySelector('#conversationList');
