@@ -420,3 +420,101 @@ def test_v1059_polish_empty_pane_contacts_1080_features_cards_calendar_backdrop_
         assert not errors, errors
     finally:
         page.close()
+
+
+def test_v1060_message_avatar_alignment_with_and_without_time_divider(browser, manager_url):
+    page = browser.new_page(viewport={"width": 1080, "height": 990})
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+    try:
+        page.goto(manager_url + "&style=soft")
+        expect(page.locator("#stateTitle")).to_have_text("机器人可用")
+        if page.locator("#onboardingRecommended").is_visible():
+            page.locator("#onboardingRecommended").click()
+
+        page.locator('.nav-item[data-page="history"]').click()
+        expect(page.locator("#messageList .message-bubble").first).to_be_visible()
+
+        page.evaluate("""() => {
+          const list = document.getElementById('messageList');
+          const img = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="110" height="160"><rect width="110" height="160" fill="#2c84d8"/></svg>'
+          );
+          const hotlist = '抖音热榜 2026/12/29 08:00\\n#词条一\\n#词条二\\n#词条三';
+          const longText = '这是一条用于校验换行与时间分割线对齐的超长机器人消息内容，确保无论长短都紧贴右侧头像。'.repeat(2);
+          list.innerHTML = `
+            <article class="message has-time-divider">
+              <div class="message-time-divider" aria-hidden="true"><span>07:55</span></div>
+              <button class="message-avatar-button" type="button" data-sender-key="u1"><span class="message-avatar">张</span></button>
+              <div class="message-content">
+                <div class="message-meta"><span class="message-author"><button type="button" class="message-author-name message-author-trigger" data-sender-key="u1">张三</button></span><time>07:55</time></div>
+                <div class="message-bubble">带时间分割线的成员消息</div>
+              </div>
+            </article>
+            <article class="message">
+              <button class="message-avatar-button" type="button" data-sender-key="u2"><span class="message-avatar">李</span></button>
+              <div class="message-content">
+                <div class="message-meta"><span class="message-author"><button type="button" class="message-author-name message-author-trigger" data-sender-key="u2">李四</button></span><time>07:56</time></div>
+                <div class="message-bubble">不带时间分割线的成员消息</div>
+              </div>
+            </article>
+            <article class="message assistant has-time-divider">
+              <div class="message-time-divider" aria-hidden="true"><span>08:00</span></div>
+              <span class="message-avatar">妹</span>
+              <div class="message-content">
+                <div class="message-meta"><span class="message-author"><span class="message-author-name">小妹</span></span><time>08:00</time></div>
+                <div class="message-bubble">${hotlist}</div>
+              </div>
+            </article>
+            <article class="message assistant">
+              <span class="message-avatar">妹</span>
+              <div class="message-content">
+                <div class="message-meta"><span class="message-author"><span class="message-author-name">小妹</span></span><time>08:00</time></div>
+                <div class="message-media"><button class="message-image-preview" type="button"><img src="${img}" alt="天气"></button></div>
+              </div>
+            </article>
+            <article class="message assistant has-time-divider">
+              <div class="message-time-divider" aria-hidden="true"><span>08:15</span></div>
+              <span class="message-avatar">妹</span>
+              <div class="message-content">
+                <div class="message-meta"><span class="message-author"><span class="message-author-name">小妹</span></span><time>08:15</time></div>
+                <div class="message-bubble">${longText}</div>
+              </div>
+            </article>
+          `;
+        }""")
+
+        for skin, theme in (("soft", "light"), ("codex-black", "dark"), ("default", "light")):
+            page.evaluate(
+                "([skin, theme]) => { document.documentElement.dataset.skin = skin; document.documentElement.dataset.theme = theme; }",
+                [skin, theme],
+            )
+            rows = page.evaluate("""() => Array.from(document.querySelectorAll('#messageList .message')).map(row => {
+              const assistant = row.classList.contains('assistant');
+              const ar = row.querySelector('.message-avatar').getBoundingClientRect();
+              const cr = row.querySelector('.message-content').getBoundingClientRect();
+              const br = row.querySelector('.message-bubble, .message-media').getBoundingClientRect();
+              const mr = row.querySelector('.message-meta').getBoundingClientRect();
+              return {
+                assistant,
+                hasDivider: row.classList.contains('has-time-divider'),
+                gap: assistant ? ar.left - br.right : br.left - ar.right,
+                metaGap: assistant ? ar.left - mr.right : mr.left - ar.right,
+                topDiff: Math.abs(cr.top - ar.top),
+                edge: assistant ? br.right : br.left,
+              };
+            })""")
+            assert len(rows) == 5, rows
+            for row in rows:
+                assert 8.5 <= row["gap"] <= 11.5, (skin, theme, row)
+                assert 8.5 <= row["metaGap"] <= 11.5, (skin, theme, row)
+                assert row["topDiff"] <= 1.5, (skin, theme, row)
+            assistant_edges = [r["edge"] for r in rows if r["assistant"]]
+            user_edges = [r["edge"] for r in rows if not r["assistant"]]
+            assert max(assistant_edges) - min(assistant_edges) <= 1.0, (skin, assistant_edges)
+            assert max(user_edges) - min(user_edges) <= 1.0, (skin, user_edges)
+
+        assert not errors, errors
+    finally:
+        page.close()
