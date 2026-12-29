@@ -204,7 +204,7 @@ window.createChatManagement = function (helpers) {
     const changed = state.chatManagementTab !== tab;
     state.chatManagementTab = tab;
     const pageRoot = $("#page-groups");
-    if (pageRoot) pageRoot.dataset.activeTab = tab;
+    if (pageRoot?.dataset) pageRoot.dataset.activeTab = tab;
     $$('[data-chat-management-tab]').forEach((button) => {
       const active = button.dataset.chatManagementTab === tab;
       button.classList.toggle("active", active);

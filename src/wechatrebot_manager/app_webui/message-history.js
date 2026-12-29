@@ -1101,7 +1101,7 @@ window.createMessageHistory = function (helpers) {
     const previousHeight = list.scrollHeight;
     const previousScroll = list.scrollTop;
     const olderHtml = older.map((msg, idx) => messageMarkup(msg, {
-      showDivider: shouldShowTimeDivider(msg, idx > 0 ? older[idx - 1] : null),
+      showDivider: typeof shouldShowTimeDivider === "function" && shouldShowTimeDivider(msg, idx > 0 ? older[idx - 1] : null),
     })).join("");
     list.insertAdjacentHTML("afterbegin", olderHtml);
     bindAvatarFallbacks(list);
@@ -1117,7 +1117,7 @@ window.createMessageHistory = function (helpers) {
       state.historyMessageDom.rows = new Map(state.selectedMessages.map((message, index) => [
         String(message.id), {
           node: list.children[index],
-          signature: `${messagesSignature([message])}:${shouldShowTimeDivider(message, index > 0 ? state.selectedMessages[index - 1] : null) ? 1 : 0}`,
+          signature: `${messagesSignature([message])}:${typeof shouldShowTimeDivider === "function" && shouldShowTimeDivider(message, index > 0 ? state.selectedMessages[index - 1] : null) ? 1 : 0}`,
         },
       ]));
     }
