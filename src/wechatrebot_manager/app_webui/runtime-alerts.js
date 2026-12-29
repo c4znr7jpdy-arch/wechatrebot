@@ -74,6 +74,10 @@ window.createRuntimeAlerts = function (helpers) {
     $("#runtimeAlerts").hidden = !snapshot.items.length && !snapshot.closed.length && !muted;
     $("#runtimeAlertCount").textContent = visible.length ? `需关注 ${visible.length}` : "暂无可见提醒";
     $("#runtimeAlertCount").classList.toggle("is-muted", !visible.length);
+    const homeNavAlertsSub = $("#homeNavAlertsSub");
+    if (homeNavAlertsSub) {
+      homeNavAlertsSub.textContent = visible.length ? `需关注 ${visible.length} 项提醒` : "近期运行无异常";
+    }
     $("#runtimeAlertWindow").textContent = `最近 ${Math.max(1, Math.round((snapshot.window_seconds || 3600) / 3600))} 小时异常`;
     const markup = visible.map(itemMarkup).join("");
     if (markup !== listMarkup) {

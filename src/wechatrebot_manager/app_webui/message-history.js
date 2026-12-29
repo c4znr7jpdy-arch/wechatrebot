@@ -48,11 +48,270 @@ window.createMessageHistory = function (helpers) {
   let historyDrawerDrafts = new Map();
   let historyDrawerMembers = new Map();
   let historyDrawerMembersExpanded = new Set();
+  let historyDrawerMemberSearch = new Map();
   let historyDrawerPolicySaving = new Set();
+  let historySenderProfileCache = new Map();
+  let historyDrawerCloseTimer = 0;
+  let historyContextMenu = null;
+  let senderProfileCard = null;
+  let senderProfileGeneration = 0;
   let historyComposerSending = false;
   let historyComposerComposing = false;
   let historyComposerMentions = new Map();
   let historyUiBound = false;
+
+  function formatChatTimestamp(value, nowMs = Date.now()) {
+    if (!value) return "";
+    const date = typeof value === "number" ? new Date(value * 1000) : new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const now = new Date(nowMs);
+    const hh = String(date.getHours()).padStart(2, "0");
+    const mm = String(date.getMinutes()).padStart(2, "0");
+    const clock = `${hh}:${mm}`;
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const msgStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const dayDiff = Math.round((todayStart - msgStart) / 86400000);
+    if (dayDiff === 0) return clock;
+    if (dayDiff === 1) return `昨天 ${clock}`;
+    if (dayDiff === 2) return `前天 ${clock}`;
+    if (date.getFullYear() === now.getFullYear()) {
+      return `${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+    }
+    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${clock}`;
+  }
+
+  function formatConversationTime(value, nowMs = Date.now()) {
+    if (!value) return "—";
+    const date = typeof value === "number" ? new Date(value * 1000) : new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    const now = new Date(nowMs);
+    const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const msgStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const dayDiff = Math.round((todayStart - msgStart) / 86400000);
+    if (dayDiff === 0) {
+      return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+    }
+    if (dayDiff === 1) return "昨天";
+    if (dayDiff === 2) return "前天";
+    if (date.getFullYear() === now.getFullYear()) {
+      return `${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
+    }
+    return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function shouldShowTimeDivider(message, previous) {
+    if (!message?.timestamp) return false;
+    if (!previous?.timestamp) return true;
+    const currentSec = Number(message.timestamp);
+    const prevSec = Number(previous.timestamp);
+    if (!Number.isFinite(currentSec) || !Number.isFinite(prevSec)) return false;
+    if (Math.abs(currentSec - prevSec) >= 300) return true;
+    const a = new Date(currentSec * 1000);
+    const b = new Date(prevSec * 1000);
+    return a.getFullYear() !== b.getFullYear() || a.getMonth() !== b.getMonth() || a.getDate() !== b.getDate();
+  }
+
+  function closeHistoryContextMenu() {
+    if (historyContextMenu) {
+      historyContextMenu.hidden = true;
+      historyContextMenu.replaceChildren();
+    }
+  }
+
+  function openHistoryContextMenu(x, y, items) {
+    closeHistoryContextMenu();
+    if (!items?.length) return;
+    if (!historyContextMenu) {
+      historyContextMenu = document.createElement("div");
+      historyContextMenu.id = "historyContextMenu";
+      historyContextMenu.className = "wechat-context-menu";
+      historyContextMenu.setAttribute("role", "menu");
+      historyContextMenu.hidden = true;
+      document.body.append(historyContextMenu);
+    }
+    historyContextMenu.innerHTML = items.map((entry, idx) => {
+      if (entry.divider) return '<div class="wechat-context-divider" role="separator"></div>';
+      return `<button type="button" class="wechat-context-item${entry.danger ? " danger" : ""}" role="menuitem" data-menu-idx="${idx}">${entry.icon ? icon(entry.icon) : ""}<span>${escapeHtml(entry.label)}</span></button>`;
+    }).join("");
+    historyContextMenu.hidden = false;
+    historyContextMenu.style.left = "0px";
+    historyContextMenu.style.top = "0px";
+    const rect = historyContextMenu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    historyContextMenu.style.left = `${left}px`;
+    historyContextMenu.style.top = `${top}px`;
+    $$(".wechat-context-item", historyContextMenu).forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const entry = items[Number(btn.dataset.menuIdx)];
+        closeHistoryContextMenu();
+        entry?.onSelect?.();
+      });
+    });
+  }
+
+  function closeSenderProfileCard() {
+    senderProfileGeneration += 1;
+    if (senderProfileCard) {
+      senderProfileCard.hidden = true;
+      senderProfileCard.replaceChildren();
+    }
+  }
+
+  function renderSenderProfileCardBody(card, info, options = {}) {
+    const {loading = false, isGroup = false} = options;
+    const displayName = String(
+      info.remark || info.group_nickname || info.nickname || info.name || info.wechat_id || info.user_id || "联系人"
+    ).trim();
+    const alias = String(info.alias || (info.wechat_id && info.wechat_id !== info.user_id ? info.wechat_id : "") || "").trim();
+    const userId = String(info.user_id || info.sender_id || "").trim();
+    const region = [info.country, info.province, info.city].map((v) => String(v || "").trim()).filter(Boolean).join(" ");
+    const genderText = String(info.gender || "").trim();
+    const genderBadge = genderText === "女"
+      ? '<span class="profile-gender female" title="女" aria-label="女">♀</span>'
+      : genderText === "男"
+        ? '<span class="profile-gender male" title="男" aria-label="男">♂</span>'
+        : "";
+    const subLines = [];
+    if (alias) subLines.push(`微信号：${alias}`);
+    else if (userId) subLines.push(`微信标识：${userId}`);
+    if (region) subLines.push(`地区：${region}`);
+
+    const facts = [];
+    const pushFact = (label, raw, mono = false) => {
+      const value = String(raw || "").trim();
+      if (!value) return;
+      facts.push([label, value, mono]);
+    };
+    if (info.remark && info.remark !== displayName) pushFact("备注", info.remark);
+    if (info.nickname && info.nickname !== displayName) pushFact("昵称", info.nickname);
+    if (info.group_nickname && info.group_nickname !== displayName) pushFact("群昵称", info.group_nickname);
+    if (alias && userId && alias !== userId) pushFact("微信标识", userId, true);
+    if (info.signature) pushFact("个性签名", info.signature);
+
+    const mentionLabel = String(info.group_nickname || info.nickname || info.name || displayName).trim();
+    const copyValue = alias || userId;
+    const copyTitle = alias ? "微信号" : "微信标识";
+    const canMention = isGroup && Boolean(userId || mentionLabel);
+    const canChat = Boolean(userId && userId !== "bot" && userId !== state.historyAccount);
+
+    card.innerHTML = `
+      <div class="sender-card-head">
+        ${avatarMarkup("sender-card-avatar", displayName, info.avatar)}
+        <div class="sender-card-identity">
+          <div class="sender-card-name-row">
+            <strong>${escapeHtml(displayName)}</strong>${genderBadge}
+          </div>
+          ${subLines.map((line) => `<p class="sender-card-sub">${escapeHtml(line)}</p>`).join("")}
+        </div>
+        <button type="button" class="sender-card-close" data-card-close aria-label="关闭资料卡片" title="关闭">${icon("i-close")}</button>
+      </div>
+      ${facts.length ? `<dl class="sender-card-facts">${facts.map(([label, val, mono]) => `<div><dt>${escapeHtml(label)}</dt><dd>${mono ? `<code>${escapeHtml(val)}</code>` : escapeHtml(val)}</dd></div>`).join("")}</dl>` : ""}
+      ${loading ? '<div class="sender-card-loading" role="status">正在同步更多资料…</div>' : ""}
+      <div class="sender-card-actions">
+        ${canMention ? `<button type="button" class="sender-card-action" data-card-action="mention">${icon("i-at")}<span>@ 他</span></button>` : ""}
+        ${canChat ? `<button type="button" class="sender-card-action" data-card-action="chat">${icon("i-chat")}<span>私聊配置</span></button>` : ""}
+        ${copyValue ? `<button type="button" class="sender-card-action" data-card-action="copy">${icon("i-copy")}<span>复制${escapeHtml(copyTitle)}</span></button>` : ""}
+      </div>`;
+    bindAvatarFallbacks(card);
+    $("[data-card-close]", card)?.addEventListener("click", closeSenderProfileCard);
+    $('[data-card-action="mention"]', card)?.addEventListener("click", () => {
+      insertMentionIntoComposer(userId, mentionLabel);
+      closeSenderProfileCard();
+    });
+    $('[data-card-action="chat"]', card)?.addEventListener("click", () => {
+      closeSenderProfileCard();
+      void openChatRules?.({type: "private", conversation_id: userId, display_name: displayName});
+    });
+    $('[data-card-action="copy"]', card)?.addEventListener("click", () => {
+      void copyText(copyValue, copyTitle);
+    });
+  }
+
+  function positionFloatingCard(card, anchorEl) {
+    card.style.left = "0px";
+    card.style.top = "0px";
+    const cardRect = card.getBoundingClientRect();
+    const anchorRect = anchorEl?.getBoundingClientRect?.();
+    let left = anchorRect ? anchorRect.right + 10 : Math.round((window.innerWidth - cardRect.width) / 2);
+    let top = anchorRect ? anchorRect.top : Math.round((window.innerHeight - cardRect.height) / 2);
+    if (left + cardRect.width > window.innerWidth - 12) {
+      left = anchorRect ? anchorRect.left - cardRect.width - 10 : window.innerWidth - cardRect.width - 12;
+    }
+    left = Math.max(12, Math.min(left, window.innerWidth - cardRect.width - 12));
+    top = Math.max(12, Math.min(top, window.innerHeight - cardRect.height - 12));
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+  }
+
+  async function openSenderProfileCard(senderInfo, anchorEl) {
+    closeHistoryContextMenu();
+    closeComposerPopovers();
+    if (!senderProfileCard) {
+      senderProfileCard = document.createElement("div");
+      senderProfileCard.id = "senderProfileCard";
+      senderProfileCard.className = "sender-profile-card";
+      senderProfileCard.setAttribute("role", "dialog");
+      senderProfileCard.setAttribute("aria-label", "联系人资料");
+      senderProfileCard.hidden = true;
+      document.body.append(senderProfileCard);
+    }
+    const accountId = state.historyAccount;
+    const isGroup = state.selectedConversation?.type === "group";
+    const userId = String(senderInfo.user_id || senderInfo.sender_id || "").trim();
+    const key = JSON.stringify([accountId, userId]);
+    const cachedContact = (state.contacts || []).find((c) => c.user_id === userId) || {};
+    const groupEntry = isGroup && state.selectedConversation?.conversation_id
+      ? historyDrawerMembers.get(drawerKey(accountId, state.selectedConversation.conversation_id))
+      : null;
+    const cachedMember = (groupEntry?.items || []).find((m) => m.user_id === userId) || {};
+    const profileCache = historySenderProfileCache.get(key);
+    const freshRemote = profileCache && profileCache.expires > Date.now() ? profileCache.item : null;
+
+    const mergedBase = {
+      ...cachedContact,
+      ...cachedMember,
+      ...senderInfo,
+      ...(freshRemote || {}),
+      user_id: userId || senderInfo.wechat_id || "",
+      avatar: freshRemote?.avatar || senderInfo.avatar || cachedMember.avatar || cachedContact.avatar || "",
+      group_nickname: senderInfo.group_nickname || cachedMember.group_nickname || "",
+    };
+    const canFetchRemote = Boolean(
+      !freshRemote && accountId && userId && userId !== "bot" && userId !== accountId && canReadHistory()
+    );
+    const requestGen = ++senderProfileGeneration;
+    senderProfileCard.hidden = false;
+    renderSenderProfileCardBody(senderProfileCard, mergedBase, {loading: canFetchRemote, isGroup});
+    positionFloatingCard(senderProfileCard, anchorEl);
+    if (!canFetchRemote) return;
+    try {
+      const result = await api("get_contact_network_profile", accountId, userId);
+      if (requestGen !== senderProfileGeneration || senderProfileCard.hidden || accountId !== state.historyAccount) return;
+      const item = result?.account_id === accountId && result?.item?.user_id === userId ? result.item : null;
+      if (item) {
+        historySenderProfileCache.set(key, {item, expires: Date.now() + 5 * 60 * 1000});
+        while (historySenderProfileCache.size > 64) {
+          historySenderProfileCache.delete(historySenderProfileCache.keys().next().value);
+        }
+      }
+      renderSenderProfileCardBody(
+        senderProfileCard,
+        {
+          ...mergedBase,
+          ...(item || {}),
+          avatar: item?.avatar || mergedBase.avatar || "",
+          group_nickname: mergedBase.group_nickname || "",
+        },
+        {loading: false, isGroup},
+      );
+      positionFloatingCard(senderProfileCard, anchorEl);
+    } catch (_error) {
+      if (requestGen !== senderProfileGeneration || senderProfileCard.hidden) return;
+      renderSenderProfileCardBody(senderProfileCard, mergedBase, {loading: false, isGroup});
+    }
+  }
 
   function canReadHistory() {
     return Boolean(state.historyAccount && state.status?.runtime?.account_status_available !== false);
@@ -444,7 +703,7 @@ window.createMessageHistory = function (helpers) {
     let markup = state.conversations.length ? state.conversations.map((item) => `
       <button class="conversation-item ${state.selectedConversation?.conversation_id === item.conversation_id ? "active" : ""}" data-conversation="${escapeHtml(item.conversation_id)}" data-type="${escapeHtml(item.type)}" title="${escapeHtml(item.display_name)}${item.conversation_id ? ` (${escapeHtml(item.conversation_id)})` : ""}">
         ${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}
-        <span class="conversation-main"><span class="conversation-line"><strong>${escapeHtml(item.display_name)}</strong><time>${item.last_timestamp ? escapeHtml(new Date(item.last_timestamp * 1000).toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", hour12: false})) : "—"}</time></span><small class="conversation-id">${escapeHtml(item.conversation_id)}</small><small class="conversation-preview"><span class="conversation-preview-text">${escapeHtml(item.last_content ? displayMessageContent(item.last_content) : (item.message_count ? `${item.message_count} 条本机消息` : "暂无本机消息"))}</span>${item.type === "group" && item.group_membership === "left" ? '<span class="conversation-left-group" role="img" aria-label="已退群，当前机器人已不在此群，历史消息仍可查看" title="已退群，当前机器人已不在此群，历史消息仍可查看"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M10 12h11m-4-4 4 4-4 4"/></svg></span>' : ""}</small></span>
+        <span class="conversation-main"><span class="conversation-line"><strong>${escapeHtml(item.display_name)}</strong><time>${escapeHtml(formatConversationTime(item.last_timestamp))}</time></span><small class="conversation-id">${escapeHtml(item.conversation_id)}</small><small class="conversation-preview"><span class="conversation-preview-text">${escapeHtml(item.last_content ? displayMessageContent(item.last_content) : (item.message_count ? `${item.message_count} 条本机消息` : "暂无本机消息"))}</span>${item.type === "group" && item.group_membership === "left" ? '<span class="conversation-left-group" role="img" aria-label="已退群，当前机器人已不在此群，历史消息仍可查看" title="已退群，当前机器人已不在此群，历史消息仍可查看"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M10 12h11m-4-4 4 4-4 4"/></svg></span>' : ""}</small></span>
       </button>`).join("") : '<div class="empty-state compact"><div class="empty-symbol">空</div><h2>没有找到聊天记录</h2><p>调整筛选条件或启动机器人接收新消息。</p></div>';
     if (state.historyConversationSnapshot?.data.has_more) {
       markup += '<button type="button" class="row-action" data-more-conversations>加载更多聊天</button>';
@@ -457,7 +716,46 @@ window.createMessageHistory = function (helpers) {
       try { await loadConversations({append: true}); }
       finally { button.disabled = false; button.textContent = "加载更多聊天"; }
     });
-    $$(".conversation-item", container).forEach((button) => button.addEventListener("click", () => selectConversation(button.dataset.conversation)));
+    $$(".conversation-item", container).forEach((button) => {
+      button.addEventListener("click", () => selectConversation(button.dataset.conversation));
+      button.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        const convId = button.dataset.conversation || "";
+        const item = state.conversations.find((entry) => entry.conversation_id === convId);
+        if (!item) return;
+        const isGroup = item.type === "group";
+        const account = state.historyAccount;
+        const menuItems = [
+          {
+            label: isGroup ? "前往群聊配置" : "前往私聊配置",
+            icon: "i-sliders",
+            onSelect: () => { void openChatRules?.(item); },
+          },
+          {
+            label: isGroup ? "本群定时任务" : "该联系人的定时任务",
+            icon: "i-clock",
+            onSelect: () => { void openScheduledForChat?.({type: item.type, id: item.conversation_id, name: item.display_name}, account); },
+          },
+          {
+            label: isGroup ? "聊天信息与群规则" : "聊天信息与私聊规则",
+            icon: "i-more",
+            onSelect: async () => {
+              if (state.selectedConversation?.conversation_id !== item.conversation_id) {
+                await selectConversation(item.conversation_id);
+              }
+              setHistoryInspectorOpen(true);
+            },
+          },
+          {divider: true},
+          {
+            label: isGroup ? "复制群标识" : "复制微信号",
+            icon: "i-copy",
+            onSelect: () => { void copyText(item.conversation_id, isGroup ? "群标识" : "微信号"); },
+          },
+        ];
+        openHistoryContextMenu(event.clientX, event.clientY, menuItems);
+      });
+    });
     bindAvatarFallbacks(container);
     list.scrollTop = previousScroll;
   }
@@ -618,16 +916,23 @@ window.createMessageHistory = function (helpers) {
     return `${media}${bubble}`;
   }
 
-  function messageMarkup(message) {
+  function messageMarkup(message, {showDivider = false} = {}) {
     const assistant = message.role === "assistant";
     const name = assistant ? (message.sender_name || "机器人") : messageSenderName(message);
-    const identity = !assistant ? messageSenderIdentity(message) : "";
     const senderKey = messageSenderKey(message);
     const selected = !assistant && senderKey && senderKey === state.selectedSenderKey;
+    const relativeTime = formatChatTimestamp(message.timestamp);
+    const exactTime = fullTime(message.timestamp);
+    const dividerHtml = showDivider && relativeTime
+      ? `<div class="message-time-divider" aria-hidden="true"><span>${escapeHtml(relativeTime)}</span></div>`
+      : "";
     const avatar = assistant || !senderKey
       ? avatarMarkup("message-avatar", name, message.avatar)
       : `<button class="message-avatar-button${selected ? " selected" : ""}" type="button" data-sender-key="${escapeHtml(senderKey)}" aria-label="选中消息发送者：${escapeHtml(name)}" aria-pressed="${selected ? "true" : "false"}">${avatarMarkup("message-avatar", name, message.avatar)}</button>`;
-    return `<article class="message ${assistant ? "assistant" : ""}">${avatar}<div class="message-content"><div class="message-meta"><span class="message-author"><span class="message-author-name">${escapeHtml(name)}</span>${identity ? `<small class="message-author-id">${escapeHtml(identity)}</small>` : ""}</span><time>${escapeHtml(fullTime(message.timestamp))}</time></div>${messageBubbleMarkup(message)}</div></article>`;
+    const authorHtml = assistant || !senderKey
+      ? `<span class="message-author-name">${escapeHtml(name)}</span>`
+      : `<button type="button" class="message-author-name message-author-trigger" data-sender-key="${escapeHtml(senderKey)}">${escapeHtml(name)}</button>`;
+    return `<article class="message ${assistant ? "assistant" : ""}${dividerHtml ? " has-time-divider" : ""}">${dividerHtml}${avatar}<div class="message-content"><div class="message-meta"><span class="message-author">${authorHtml}</span><time title="${escapeHtml(exactTime)}">${escapeHtml(relativeTime)}</time></div>${messageBubbleMarkup(message)}</div></article>`;
   }
 
   function updateSelectedSenderButtons() {
@@ -638,15 +943,63 @@ window.createMessageHistory = function (helpers) {
     });
   }
 
-  function selectMessageSender(senderKey) {
+  function findSenderMessage(senderKey) {
+    if (!senderKey) return null;
+    return [...state.selectedMessages].reverse().find((message) => messageSenderKey(message) === senderKey) || null;
+  }
+
+  function selectMessageSender(senderKey, {anchorEl = null, showCard = true} = {}) {
     if (!senderKey) return;
-    const sender = [...state.selectedMessages].reverse().find((message) => messageSenderKey(message) === senderKey);
+    const sender = findSenderMessage(senderKey);
     if (!sender) return;
     state.selectedSenderKey = senderKey;
     saveSelectedHistoryMessages();
     updateSelectedSenderButtons();
-    setHistoryInspectorOpen(true);
-    if (state.selectedConversation) renderConversationInspector(state.selectedConversation);
+    if (state.selectedConversation) renderDrawerSenderSlot(state.selectedConversation);
+    if (showCard) {
+      void openSenderProfileCard({
+        user_id: sender.sender_id || "",
+        wechat_id: sender.wechat_id || "",
+        nickname: sender.wechat_name || sender.sender_name || "",
+        group_nickname: sender.group_nickname || "",
+        name: messageSenderName(sender),
+        avatar: sender.avatar || "",
+      }, anchorEl);
+    }
+  }
+
+  function openSenderContextMenu(event, senderKey, anchorEl) {
+    event.preventDefault();
+    const sender = findSenderMessage(senderKey);
+    if (!sender) return;
+    const name = messageSenderName(sender);
+    const userId = String(sender.sender_id || "").trim();
+    const copyId = String(sender.wechat_id || sender.sender_id || "").trim();
+    const isGroup = state.selectedConversation?.type === "group";
+    const items = [];
+    if (isGroup) {
+      items.push({
+        label: `@ ${name}`,
+        icon: "i-at",
+        onSelect: () => {
+          insertMentionIntoComposer(userId, name);
+        },
+      });
+    }
+    items.push({
+      label: "查看资料卡片",
+      icon: "i-user-card",
+      onSelect: () => selectMessageSender(senderKey, {anchorEl, showCard: true}),
+    });
+    if (copyId) {
+      items.push({divider: true});
+      items.push({
+        label: sender.wechat_id && sender.wechat_id !== sender.sender_id ? "复制微信号" : "复制微信标识",
+        icon: "i-copy",
+        onSelect: () => { void copyText(copyId, sender.wechat_id && sender.wechat_id !== sender.sender_id ? "微信号" : "微信标识"); },
+      });
+    }
+    openHistoryContextMenu(event.clientX, event.clientY, items);
   }
 
   function bindMessageSenderSelection(root = $("#messageList")) {
@@ -676,10 +1029,16 @@ window.createMessageHistory = function (helpers) {
         button.replaceWith(fallback);
       }, {once: true});
     });
-    $$(".message-avatar-button", root).forEach((button) => {
+    $$(".message-avatar-button, .message-author-trigger", root).forEach((button) => {
       if (button.dataset.senderSelectionBound === "true") return;
       button.dataset.senderSelectionBound = "true";
-      button.addEventListener("click", () => selectMessageSender(button.dataset.senderKey || ""));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        selectMessageSender(button.dataset.senderKey || "", {anchorEl: button, showCard: true});
+      });
+      button.addEventListener("contextmenu", (event) => {
+        openSenderContextMenu(event, button.dataset.senderKey || "", button);
+      });
     });
   }
 
@@ -696,13 +1055,15 @@ window.createMessageHistory = function (helpers) {
     const rows = previous?.context === context ? previous.rows : new Map();
     const nextRows = new Map();
     let cursor = list.firstChild;
-    for (const message of messages) {
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
+      const showDivider = shouldShowTimeDivider(message, index > 0 ? messages[index - 1] : null);
       const key = String(message.id);
-      const signature = messagesSignature([message]);
+      const signature = `${messagesSignature([message])}:${showDivider ? 1 : 0}`;
       let row = rows.get(key);
       if (!row || row.signature !== signature) {
         const template = document.createElement("template");
-        template.innerHTML = messageMarkup(message);
+        template.innerHTML = messageMarkup(message, {showDivider});
         row = {node: template.content.firstElementChild, signature};
       }
       if (row.node !== cursor) list.insertBefore(row.node, cursor);
@@ -739,7 +1100,10 @@ window.createMessageHistory = function (helpers) {
     const list = $("#messageList");
     const previousHeight = list.scrollHeight;
     const previousScroll = list.scrollTop;
-    list.insertAdjacentHTML("afterbegin", older.map(messageMarkup).join(""));
+    const olderHtml = older.map((msg, idx) => messageMarkup(msg, {
+      showDivider: shouldShowTimeDivider(msg, idx > 0 ? older[idx - 1] : null),
+    })).join("");
+    list.insertAdjacentHTML("afterbegin", olderHtml);
     bindAvatarFallbacks(list);
     list.scrollTop = previousScroll + (list.scrollHeight - previousHeight);
     state.selectedMessages = mergeMessages(older, state.selectedMessages);
@@ -751,7 +1115,10 @@ window.createMessageHistory = function (helpers) {
     }
     if (state.historyMessageDom) {
       state.historyMessageDom.rows = new Map(state.selectedMessages.map((message, index) => [
-        String(message.id), {node: list.children[index], signature: messagesSignature([message])},
+        String(message.id), {
+          node: list.children[index],
+          signature: `${messagesSignature([message])}:${shouldShowTimeDivider(message, index > 0 ? state.selectedMessages[index - 1] : null) ? 1 : 0}`,
+        },
       ]));
     }
     bindMessageSenderSelection(list);
@@ -1001,10 +1368,14 @@ window.createMessageHistory = function (helpers) {
     historyDrawerDrafts = new Map();
     historyDrawerMembers = new Map();
     historyDrawerMembersExpanded = new Set();
+    historyDrawerMemberSearch = new Map();
     historyDrawerPolicySaving = new Set();
+    historySenderProfileCache = new Map();
     historyChatProfiles?.invalidate?.();
     clearComposerMentions();
     closeComposerPopovers();
+    closeHistoryContextMenu();
+    closeSenderProfileCard();
     syncComposerState();
   }
 
@@ -1013,7 +1384,7 @@ window.createMessageHistory = function (helpers) {
     if (!layout) return false;
     return window.innerWidth <= 1220
       ? layout.classList.contains("inspector-drawer-open")
-      : !layout.classList.contains("inspector-collapsed");
+      : !layout.classList.contains("inspector-collapsed") && !layout.classList.contains("inspector-animating-out");
   }
 
   function syncInspectorToggleAria() {
@@ -1024,10 +1395,36 @@ window.createMessageHistory = function (helpers) {
   function setHistoryInspectorOpen(open) {
     const layout = $(".history-layout");
     if (!layout) return;
+    window.clearTimeout(historyDrawerCloseTimer);
+    historyDrawerCloseTimer = 0;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     if (window.innerWidth <= 1220) {
       layout.classList.toggle("inspector-drawer-open", Boolean(open));
+    } else if (open) {
+      layout.classList.remove("inspector-animating-out");
+      if (layout.classList.contains("inspector-collapsed")) {
+        if (!reducedMotion) layout.classList.add("inspector-animating-in");
+        layout.classList.remove("inspector-collapsed");
+        if (!reducedMotion) {
+          void layout.offsetWidth;
+          window.requestAnimationFrame(() => layout.classList.remove("inspector-animating-in"));
+        }
+      }
     } else {
-      layout.classList.toggle("inspector-collapsed", !open);
+      layout.classList.remove("inspector-animating-in");
+      if (!layout.classList.contains("inspector-collapsed")) {
+        if (reducedMotion) {
+          layout.classList.add("inspector-collapsed");
+        } else {
+          layout.classList.add("inspector-animating-out");
+          historyDrawerCloseTimer = window.setTimeout(() => {
+            historyDrawerCloseTimer = 0;
+            layout.classList.add("inspector-collapsed");
+            layout.classList.remove("inspector-animating-out");
+            syncInspectorToggleAria();
+          }, 210);
+        }
+      }
     }
     syncInspectorToggleAria();
     if (open && state.selectedConversation) {
@@ -1289,7 +1686,22 @@ window.createMessageHistory = function (helpers) {
     $("#historySendBtn")?.addEventListener("click", () => { void sendComposerText(); });
     document.addEventListener("click", (event) => {
       if (!event.target?.closest?.(".composer-toolbar")) closeComposerPopovers();
+      if (!event.target?.closest?.("#historyContextMenu")) closeHistoryContextMenu();
+      if (!event.target?.closest?.("#senderProfileCard") && !event.target?.closest?.(".message-avatar-button, .message-author-trigger")) {
+        closeSenderProfileCard();
+      }
     });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        closeHistoryContextMenu();
+        closeSenderProfileCard();
+      }
+    });
+    window.addEventListener("blur", closeHistoryContextMenu);
+    $("#conversationList")?.addEventListener("scroll", closeHistoryContextMenu, {passive: true});
+    $("#messageList")?.addEventListener("scroll", () => {
+      closeHistoryContextMenu();
+    }, {passive: true});
     syncInspectorToggleAria();
     syncComposerState();
   }
@@ -1339,6 +1751,77 @@ window.createMessageHistory = function (helpers) {
     }
   }
 
+  function renderDrawerMembersGrid(container, item, entry, key) {
+    const total = entry?.total || item.member_count || entry?.items?.length || 0;
+    const expanded = historyDrawerMembersExpanded.has(key);
+    const query = String(historyDrawerMemberSearch.get(key) || "").trim();
+    const keyword = query.toLocaleLowerCase("zh-CN");
+    const items = entry?.items || [];
+    const filtered = keyword
+      ? items.filter((member) => [member.group_nickname, member.name, member.wechat_id, member.user_id]
+        .some((field) => String(field || "").toLocaleLowerCase("zh-CN").includes(keyword)))
+      : items;
+    const visible = keyword ? filtered.slice(0, 60) : (expanded ? filtered.slice(0, 49) : filtered.slice(0, 9));
+    const remaining = keyword ? Math.max(0, filtered.length - visible.length) : Math.max(0, total - visible.length);
+
+    if (!entry || entry.loading) {
+      container.innerHTML = '<div class="drawer-muted-note">正在读取群成员…</div>';
+      return;
+    }
+    if (entry.error) {
+      container.innerHTML = `<div class="drawer-muted-note">${escapeHtml(entry.error)} <button type="button" class="drawer-inline-link" id="retryDrawerMembers">重试</button></div>`;
+      $("#retryDrawerMembers", container)?.addEventListener("click", () => { void loadDrawerMembers(item.conversation_id, true); });
+      return;
+    }
+    if (!items.length) {
+      container.innerHTML = '<div class="drawer-muted-note">当前缓存暂无群成员明细</div>';
+      return;
+    }
+    if (keyword && !filtered.length) {
+      container.innerHTML = '<div class="drawer-muted-note">未找到匹配的群成员</div>';
+      return;
+    }
+    const filterMeta = keyword ? `<div class="drawer-member-filter-meta">匹配 ${filtered.length} / ${items.length} 人</div>` : "";
+    const moreTile = keyword
+      ? (remaining > 0 ? `<div class="drawer-muted-note">仅显示前 60 位匹配成员，请继续输入缩小范围</div>` : "")
+      : remaining > 0
+        ? `<button type="button" class="drawer-member-tile drawer-member-more" id="toggleDrawerMembersMore" aria-expanded="${expanded}"><span class="drawer-member-plus">+</span><span>${expanded ? "收起" : `+${remaining}`}</span></button>`
+        : expanded && items.length > 9
+          ? `<button type="button" class="drawer-member-tile drawer-member-more" id="toggleDrawerMembersMore" aria-expanded="true"><span class="drawer-member-plus">−</span><span>收起</span></button>`
+          : "";
+    container.innerHTML = `${filterMeta}<div class="drawer-member-grid">${visible.map((member) => {
+      const name = member.group_nickname || member.name || member.wechat_id || member.user_id || "成员";
+      const subId = member.wechat_id || member.user_id || "";
+      return `<button type="button" class="drawer-member-tile" data-member-id="${escapeHtml(member.user_id || "")}" data-member-name="${escapeHtml(name)}" title="${escapeHtml(name)}${subId ? ` (${escapeHtml(subId)})` : ""} · 左键查看资料，右键 @ 他">${avatarMarkup("drawer-member-avatar", name, member.avatar)}<span>${escapeHtml(name)}</span></button>`;
+    }).join("")}${!keyword ? moreTile : ""}</div>${keyword ? moreTile : ""}`;
+    bindAvatarFallbacks(container);
+    $("#toggleDrawerMembersMore", container)?.addEventListener("click", () => {
+      if (historyDrawerMembersExpanded.has(key)) historyDrawerMembersExpanded.delete(key);
+      else historyDrawerMembersExpanded.add(key);
+      renderDrawerMembersGrid(container, item, entry, key);
+    });
+    $$(".drawer-member-tile[data-member-id]", container).forEach((btn) => {
+      const memberId = btn.dataset.memberId || "";
+      const memberName = btn.dataset.memberName || "";
+      const memberObj = items.find((m) => m.user_id === memberId) || {user_id: memberId, name: memberName};
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void openSenderProfileCard(memberObj, btn);
+      });
+      btn.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        openHistoryContextMenu(event.clientX, event.clientY, [
+          {label: `@ ${memberName}`, icon: "i-at", onSelect: () => insertMentionIntoComposer(memberId, memberName)},
+          {label: "查看资料卡片", icon: "i-user-card", onSelect: () => { void openSenderProfileCard(memberObj, btn); }},
+          ...(memberObj.wechat_id || memberId ? [
+            {divider: true},
+            {label: memberObj.wechat_id ? "复制微信号" : "复制微信标识", icon: "i-copy", onSelect: () => { void copyText(memberObj.wechat_id || memberId, memberObj.wechat_id ? "微信号" : "微信标识"); }},
+          ] : []),
+        ]);
+      });
+    });
+  }
+
   function renderDrawerMembersSlot() {
     const slot = $("#drawerMembersSection");
     const item = state.selectedConversation;
@@ -1346,35 +1829,43 @@ window.createMessageHistory = function (helpers) {
     const key = drawerKey(state.historyAccount, item.conversation_id);
     const entry = historyDrawerMembers.get(key);
     const total = entry?.total || item.member_count || entry?.items?.length || 0;
-    const expanded = historyDrawerMembersExpanded.has(key);
-    const items = entry?.items || [];
-    const visible = expanded ? items.slice(0, 49) : items.slice(0, 9);
-    const remaining = Math.max(0, total - visible.length);
-    let body = "";
-    if (!entry || entry.loading) {
-      body = '<div class="drawer-muted-note">正在读取群成员…</div>';
-    } else if (entry.error) {
-      body = `<div class="drawer-muted-note">${escapeHtml(entry.error)} <button type="button" class="drawer-inline-link" id="retryDrawerMembers">重试</button></div>`;
-    } else if (!items.length) {
-      body = '<div class="drawer-muted-note">当前缓存暂无群成员明细</div>';
-    } else {
-      body = `<div class="drawer-member-grid">${visible.map((member) => {
-        const name = member.group_nickname || member.name || member.wechat_id || "成员";
-        return `<button type="button" class="drawer-member-tile" data-member-id="${escapeHtml(member.user_id || "")}" data-member-name="${escapeHtml(name)}" title="点击 @ ${escapeHtml(name)}">${avatarMarkup("drawer-member-avatar", name, member.avatar)}<span>${escapeHtml(name)}</span></button>`;
-      }).join("")}${remaining > 0 ? `<button type="button" class="drawer-member-tile drawer-member-more" id="toggleDrawerMembersMore" aria-expanded="${expanded}"><span class="drawer-member-plus">+</span><span>${expanded ? "收起" : `+${remaining}`}</span></button>` : expanded && items.length > 9 ? `<button type="button" class="drawer-member-tile drawer-member-more" id="toggleDrawerMembersMore" aria-expanded="true"><span class="drawer-member-plus">−</span><span>收起</span></button>` : ""}</div>`;
+    const query = String(historyDrawerMemberSearch.get(key) || "");
+    const existingInput = $("#drawerMemberSearch", slot);
+    const existingGrid = $("#drawerMemberGridBody", slot);
+    if (existingInput && existingGrid && slot.dataset.memberKey === key) {
+      const headLabel = $("#drawerMembersTitle", slot);
+      if (headLabel) headLabel.textContent = `群成员${total ? ` (${total})` : ""}`;
+      const refreshBtn = $("#refreshDrawerMembers", slot);
+      if (refreshBtn) refreshBtn.disabled = Boolean(entry?.loading);
+      renderDrawerMembersGrid(existingGrid, item, entry, key);
+      return;
     }
-    slot.innerHTML = `<div class="drawer-section-head"><span>群成员${total ? ` (${total})` : ""}</span>${!entry?.loading ? '<button type="button" class="drawer-inline-link" id="refreshDrawerMembers">刷新</button>' : ""}</div>${body}`;
-    bindAvatarFallbacks(slot);
-    $("#retryDrawerMembers", slot)?.addEventListener("click", () => { void loadDrawerMembers(item.conversation_id, true); });
+    slot.dataset.memberKey = key;
+    slot.innerHTML = `
+      <div class="drawer-section-head"><span id="drawerMembersTitle">群成员${total ? ` (${total})` : ""}</span><button type="button" class="drawer-inline-link" id="refreshDrawerMembers"${entry?.loading ? " disabled" : ""}>刷新</button></div>
+      <label class="drawer-member-search" aria-label="搜索群成员">
+        ${icon("i-search")}
+        <input type="search" id="drawerMemberSearch" placeholder="搜索昵称或 wxid" autocomplete="off" value="${escapeHtml(query)}">
+        <button type="button" class="drawer-member-search-clear" id="clearDrawerMemberSearch" aria-label="清空成员搜索"${query ? "" : " hidden"}>×</button>
+      </label>
+      <div id="drawerMemberGridBody"></div>`;
+    const gridHost = $("#drawerMemberGridBody", slot);
+    const searchInput = $("#drawerMemberSearch", slot);
+    const clearBtn = $("#clearDrawerMemberSearch", slot);
+    renderDrawerMembersGrid(gridHost, item, entry, key);
     $("#refreshDrawerMembers", slot)?.addEventListener("click", () => { void loadDrawerMembers(item.conversation_id, true); });
-    $("#toggleDrawerMembersMore", slot)?.addEventListener("click", () => {
-      if (historyDrawerMembersExpanded.has(key)) historyDrawerMembersExpanded.delete(key);
-      else historyDrawerMembersExpanded.add(key);
-      renderDrawerMembersSlot();
+    const onSearchChange = () => {
+      const value = searchInput.value;
+      historyDrawerMemberSearch.set(key, value);
+      if (clearBtn) clearBtn.hidden = !value;
+      renderDrawerMembersGrid(gridHost, item, historyDrawerMembers.get(key), key);
+    };
+    searchInput?.addEventListener("input", onSearchChange);
+    clearBtn?.addEventListener("click", () => {
+      searchInput.value = "";
+      onSearchChange();
+      searchInput.focus();
     });
-    $$(".drawer-member-tile[data-member-id]", slot).forEach((btn) => btn.addEventListener("click", () => {
-      insertMentionIntoComposer(btn.dataset.memberId || "", btn.dataset.memberName || "");
-    }));
   }
 
   function drawerPolicyDraft(key, data) {

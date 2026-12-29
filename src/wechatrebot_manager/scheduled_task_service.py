@@ -71,11 +71,21 @@ class ScheduledTaskService:
         return result
 
     def _snapshot(self, *, refresh: bool = False) -> tuple[dict, dict, dict]:
+        def safe_directory(fetcher):
+            try:
+                return fetcher()
+            except Exception as exc:
+                return {"items": [], "account_id": "", "stale": True, "message": str(exc)}
+
         with ThreadPoolExecutor(max_workers=3) as executor:
             # Task targets use names and IDs only. Loading every group's portrait
             # here needlessly competes with bridge health and message traffic.
-            group_future = executor.submit(self.groups.list, refresh, include_portraits=False)
-            contact_future = executor.submit(self.contacts.list, refresh)
+            group_future = executor.submit(
+                safe_directory, lambda: self.groups.list(refresh, include_portraits=False)
+            )
+            contact_future = executor.submit(
+                safe_directory, lambda: self.contacts.list(refresh)
+            )
             health_future = executor.submit(self.health)
             return group_future.result(), contact_future.result(), health_future.result()
 
@@ -94,9 +104,12 @@ class ScheduledTaskService:
                 return str(exc) if isinstance(exc, ValueError) else "群分析计划状态无法确认，请稍后重试。"
         clock = item.get("schedule", {}).get("time", "")
         for target in item.get("targets", []):
-            policy = (GroupPolicyService(self.root).get(item["account_id"], target["id"])
-                      if target["type"] == "group"
-                      else PrivateChatPolicyService(self.root).overview(item["account_id"], target["id"])["policy"])
+            try:
+                policy = (GroupPolicyService(self.root).get(item["account_id"], target["id"])
+                          if target["type"] == "group"
+                          else PrivateChatPolicyService(self.root).overview(item["account_id"], target["id"])["policy"])
+            except (OSError, ValueError, sqlite3.Error):
+                return "发送对象的聊天规则暂时无法读取，请检查后重试。"
             if not policy.get("bot_enabled", True):
                 return "有发送对象已关闭机器人功能。"
             if not policy.get("scheduled_enabled", True):

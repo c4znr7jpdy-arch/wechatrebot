@@ -306,7 +306,7 @@ class ChatApiMixin:
             data = (service.feature_permissions(account_id, group_id) if features_only is True
                     else service.overview(account_id, group_id))
             return self._ok(data)
-        except (OSError, ValueError, GroupPolicyError) as exc:
+        except (OSError, ValueError, sqlite3.Error, GroupPolicyError) as exc:
             return self._failed(exc, "15001")
 
     def save_group_policy(
@@ -324,7 +324,7 @@ class ChatApiMixin:
                 expected_revision=revision or None,
             )
             return self._ok(saved, message=str(saved.get("message") or "群聊策略已保存。"))
-        except (OSError, ValueError, GroupPolicyError) as exc:
+        except (OSError, ValueError, sqlite3.Error, GroupPolicyError) as exc:
             return self._failed(exc, "15001")
 
     def preview_group_policy(
@@ -343,7 +343,7 @@ class ChatApiMixin:
                     expected_revision=revision or None,
                 )
             )
-        except (OSError, ValueError, GroupPolicyError) as exc:
+        except (OSError, ValueError, sqlite3.Error, GroupPolicyError) as exc:
             return self._failed(exc, "15001")
 
     def get_contacts(self, refresh: bool = False) -> dict[str, object]:

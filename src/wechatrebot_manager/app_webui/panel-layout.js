@@ -4,8 +4,8 @@
   const HISTORY_KEY = "page-history/history-layout";
   const SPLITS = [
     {selector: ".feature-layout", flexible: 1, minimums: [220, 360]},
-    {selector: ".group-layout", flexible: 0, minimums: [250, 400]},
-    {selector: ".contact-layout", flexible: 0, minimums: [250, 400]},
+    {selector: ".group-layout", flexible: 1, minimums: [240, 400]},
+    {selector: ".contact-layout", flexible: 1, minimums: [240, 400]},
     {selector: ".history-layout", flexible: 1, minimums: [220, 360, 200]},
     {selector: ".core-layout", flexible: 1, minimums: [190, 360]},
   ];

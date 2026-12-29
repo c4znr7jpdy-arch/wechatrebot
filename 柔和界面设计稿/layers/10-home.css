@@ -47,6 +47,32 @@ html[data-skin="soft"] .alert-copy ol {
 
 /* ---------- runtime control: the status disc is the page's focal point ---------- */
 
+html[data-skin="soft"] #page-home .home-directory {
+  background: var(--list-surface);
+  border-right: 1px solid var(--line);
+}
+html[data-skin="soft"] #page-home .home-bot-card {
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border-color: var(--line);
+}
+html[data-skin="soft"] #page-home .home-nav-item {
+  border-radius: var(--radius-sm);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active {
+  color: var(--blue-700);
+  background: var(--blue-100);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active svg,
+html[data-skin="soft"] #page-home .home-nav-item.active strong {
+  color: var(--blue-700);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active small {
+  color: var(--list-selected-muted);
+}
+html[data-skin="soft"] #page-home .home-workspace {
+  background: var(--canvas);
+}
 html[data-skin="soft"] #page-home .runtime-control {
   border-radius: var(--radius);
 }
@@ -174,6 +200,7 @@ html[data-skin="soft"] #page-home .stage-list small {
 /* ---------- entry cards ---------- */
 
 html[data-skin="soft"] .home-entry {
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--surface);
@@ -188,8 +215,10 @@ html[data-skin="soft"] .home-entry:hover {
 }
 
 html[data-skin="soft"] .home-entry > svg:first-child {
+  width: 36px;
+  height: 36px;
   color: var(--blue-700);
-  padding: 10px;
+  padding: 8px;
   border-radius: var(--radius-control);
   background: var(--blue-100);
 }

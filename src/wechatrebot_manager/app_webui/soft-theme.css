@@ -27,27 +27,27 @@
 html[data-skin="soft"] {
   color-scheme: light;
   /* Surfaces: cool near-white instead of the warm grey canvas. */
-  --canvas: #f4f5f7;
+  --canvas: #f0f2f6;
   --surface: #ffffff;
   --surface-2: #fafbfc;
-  --surface-muted: #f1f2f4;
-  --surface-inset: #f7f8fa;
-  --surface-hover: #f5f6f8;
+  --surface-muted: #eef0f4;
+  --surface-inset: #f4f6f9;
+  --surface-hover: #edf1f7;
   --surface-selected: #eaf1ff;
-  --sidebar-surface: #ffffff;
-  --sidebar-line: #e7e9ee;
-  --list-surface: #fafbfc;
-  --list-hover: #f1f4fa;
+  --sidebar-surface: #e6ebf3;
+  --sidebar-line: #d7dee9;
+  --list-surface: #f7f8fb;
+  --list-hover: #edf2fa;
   --list-selected: #eaf1ff;
   --list-selected-ink: #1f56d9;
   --list-selected-muted: #4b6cb7;
-  --search-surface: #f1f2f4;
-  --nav-icon: #5f6673;
-  --nav-hover: #f5f6f8;
-  --nav-active: #ffffff;
+  --search-surface: #eceff5;
+  --nav-icon: #566070;
+  --nav-hover: #dae2ee;
+  --nav-active: transparent;
   --nav-active-ink: #1f56d9;
   --control-surface: #ffffff;
-  --message-canvas: #f7f8fa;
+  --message-canvas: #f0f2f6;
   --bubble-other: #fafbfc;
   --bubble-other-border: #e7e9ee;
   --bubble-self: #eaf1ff;
@@ -127,27 +127,27 @@ html[data-skin="soft"] {
 
 html[data-skin="soft"][data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #0f1319;
-  --surface: #161b22;
-  --surface-2: #1b2129;
-  --surface-muted: #1b2129;
-  --surface-inset: #12171d;
-  --surface-hover: #1d242c;
+  --canvas: #10141a;
+  --surface: #151a22;
+  --surface-2: #1b222c;
+  --surface-muted: #202833;
+  --surface-inset: #10141a;
+  --surface-hover: #212a36;
   --surface-selected: #1f2a3d;
-  --sidebar-surface: #161b22;
-  --sidebar-line: #252c36;
-  --list-surface: #1b2129;
-  --list-hover: #222a35;
+  --sidebar-surface: #222936;
+  --sidebar-line: #2e3747;
+  --list-surface: #181e27;
+  --list-hover: #222a36;
   --list-selected: #1b2740;
   --list-selected-ink: #8eb8ff;
   --list-selected-muted: #a7b8d4;
-  --search-surface: #222934;
-  --nav-icon: #a7b0bd;
-  --nav-hover: #1d242c;
-  --nav-active: #161b22;
+  --search-surface: #232b37;
+  --nav-icon: #a7b3c4;
+  --nav-hover: #2c3545;
+  --nav-active: transparent;
   --nav-active-ink: #8eb8ff;
-  --control-surface: #161b22;
-  --message-canvas: #12171d;
+  --control-surface: #151a22;
+  --message-canvas: #10141a;
   --bubble-other: #1b2129;
   --bubble-other-border: #252c36;
   --bubble-self: #1b2740;
@@ -243,13 +243,13 @@ html[data-skin="soft"] .app-shell {
 
 html[data-skin="soft"] .sidebar {
   color: var(--ink-2);
-  background: var(--surface);
-  border-right: 1px solid var(--line);
-  box-shadow: 6px 0 24px rgba(16, 24, 40, .04);
+  background: var(--sidebar-surface);
+  border-right: 1px solid var(--sidebar-line);
+  box-shadow: none;
 }
 
 html[data-skin="soft"][data-theme="dark"] .sidebar {
-  box-shadow: 6px 0 24px rgba(0, 0, 0, .35);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] .brand-block {
@@ -282,13 +282,13 @@ html[data-skin="soft"] .nav-label {
 }
 
 html[data-skin="soft"] .nav-item {
-  color: var(--muted);
+  color: var(--nav-icon);
   border-radius: var(--radius-sm);
 }
 
 html[data-skin="soft"] .nav-item:hover {
   color: var(--ink);
-  background: var(--surface-hover);
+  background: var(--nav-hover);
 }
 
 html[data-skin="soft"] .nav-item.active {
@@ -996,6 +996,32 @@ html[data-skin="soft"] .alert-copy ol {
 
 /* ---------- runtime control: the status disc is the page's focal point ---------- */
 
+html[data-skin="soft"] #page-home .home-directory {
+  background: var(--list-surface);
+  border-right: 1px solid var(--line);
+}
+html[data-skin="soft"] #page-home .home-bot-card {
+  border-radius: var(--radius-control);
+  background: var(--surface);
+  border-color: var(--line);
+}
+html[data-skin="soft"] #page-home .home-nav-item {
+  border-radius: var(--radius-sm);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active {
+  color: var(--blue-700);
+  background: var(--blue-100);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active svg,
+html[data-skin="soft"] #page-home .home-nav-item.active strong {
+  color: var(--blue-700);
+}
+html[data-skin="soft"] #page-home .home-nav-item.active small {
+  color: var(--list-selected-muted);
+}
+html[data-skin="soft"] #page-home .home-workspace {
+  background: var(--canvas);
+}
 html[data-skin="soft"] #page-home .runtime-control {
   border-radius: var(--radius);
 }
@@ -1123,6 +1149,7 @@ html[data-skin="soft"] #page-home .stage-list small {
 /* ---------- entry cards ---------- */
 
 html[data-skin="soft"] .home-entry {
+  grid-template-columns: 36px minmax(0, 1fr) 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--surface);
@@ -1137,8 +1164,10 @@ html[data-skin="soft"] .home-entry:hover {
 }
 
 html[data-skin="soft"] .home-entry > svg:first-child {
+  width: 36px;
+  height: 36px;
   color: var(--blue-700);
-  padding: 10px;
+  padding: 8px;
   border-radius: var(--radius-control);
   background: var(--blue-100);
 }
@@ -1250,27 +1279,36 @@ html[data-skin="soft"] #page-home .signal-strip small {
 /* The rail is already a .panel, so core supplies the 20px card and soft shadow;
    it only needs the roomier inner padding. */
 html[data-skin="soft"] #page-features .feature-layout {
-  gap: 18px;
+  gap: 0;
 }
 
 html[data-skin="soft"] #page-features .feature-catalog {
-  padding: 18px;
-  background: var(--surface);
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--list-surface);
+  box-shadow: none;
+}
+
+html[data-skin="soft"] #page-features .feature-catalog-sticky {
+  background: var(--list-surface);
+  border-bottom: 1px solid var(--line);
 }
 
 html[data-skin="soft"] #page-features .feature-summary {
-  padding: 14px 2px 10px;
+  padding: 6px 2px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 html[data-skin="soft"] #page-features .feature-filters {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 html[data-skin="soft"] .feature-list {
-  margin: 0 -8px;
-  padding: 2px 8px 10px;
+  margin: 0;
+  padding: 6px 8px 10px;
 }
 
 /* Rows keep the shipped grid and hairline separators; only the fill changes.
@@ -1322,6 +1360,9 @@ html[data-skin="soft"] .feature-state.enabled {
 /* ---------- detail frame and headings ---------- */
 
 html[data-skin="soft"] #page-features .feature-detail {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   background: var(--surface);
 }
 
@@ -1698,30 +1739,36 @@ html[data-skin="soft"] #page-groups .directory-actions {
 
 /* The category strip becomes a soft segmented control: muted track, and the
    selected tab lifts out as a white pill instead of an ink block. */
+html[data-skin="soft"] #page-groups .contacts-accordion-bar {
+  background: var(--list-surface);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
 html[data-skin="soft"] #page-groups .management-tabs {
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface-muted);
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button {
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   color: var(--muted);
-  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+  transition: background-color .16s ease, color .16s ease;
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button:hover {
   color: var(--ink);
-  background: var(--surface-hover);
+  background: var(--list-hover);
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button.active {
   color: var(--blue-700);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  background: var(--blue-100);
+  box-shadow: none;
 }
 
 /* The shipped strip underlines the active tab; the pill fill is the signal here,
@@ -1762,19 +1809,26 @@ html[data-skin="soft"] #page-groups .directory-status.warning strong { color: va
 /* ---------- 双栏面板：表格盘与检查器统一成 20px 圆角与柔和阴影 ---------- */
 
 html[data-skin="soft"] #page-groups .group-table-panel,
-html[data-skin="soft"] #page-groups .contact-table-panel,
+html[data-skin="soft"] #page-groups .contact-table-panel {
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--list-surface);
+  box-shadow: none;
+}
+
 html[data-skin="soft"] #page-groups .group-inspector,
 html[data-skin="soft"] #page-groups .contact-inspector {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-groups .group-toolbar {
-  padding: 16px 18px;
+  padding: 10px 10px 8px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--list-surface);
 }
 
 html[data-skin="soft"] #page-groups .group-meta strong { color: var(--ink); }
@@ -1798,7 +1852,7 @@ html[data-skin="soft"] #page-groups .contact-table th {
 html[data-skin="soft"] #page-groups .group-table td,
 html[data-skin="soft"] #page-groups .contact-table td {
   color: var(--ink-2);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
 }
 
 /* Rows: hover is a soft wash, selection is a pale blue fill with primary text

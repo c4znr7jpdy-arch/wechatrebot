@@ -12,27 +12,36 @@
 /* The rail is already a .panel, so core supplies the 20px card and soft shadow;
    it only needs the roomier inner padding. */
 html[data-skin="soft"] #page-features .feature-layout {
-  gap: 18px;
+  gap: 0;
 }
 
 html[data-skin="soft"] #page-features .feature-catalog {
-  padding: 18px;
-  background: var(--surface);
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--list-surface);
+  box-shadow: none;
+}
+
+html[data-skin="soft"] #page-features .feature-catalog-sticky {
+  background: var(--list-surface);
+  border-bottom: 1px solid var(--line);
 }
 
 html[data-skin="soft"] #page-features .feature-summary {
-  padding: 14px 2px 10px;
+  padding: 6px 2px 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 html[data-skin="soft"] #page-features .feature-filters {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 html[data-skin="soft"] .feature-list {
-  margin: 0 -8px;
-  padding: 2px 8px 10px;
+  margin: 0;
+  padding: 6px 8px 10px;
 }
 
 /* Rows keep the shipped grid and hairline separators; only the fill changes.
@@ -84,6 +93,9 @@ html[data-skin="soft"] .feature-state.enabled {
 /* ---------- detail frame and headings ---------- */
 
 html[data-skin="soft"] #page-features .feature-detail {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   background: var(--surface);
 }
 

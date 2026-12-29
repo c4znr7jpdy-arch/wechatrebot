@@ -808,7 +808,19 @@ window.createScheduledTasks = function (helpers) {
   async function openScheduledForChat(target, accountId) {
     await navigate("schedules");
     if (state.activePage !== "schedules") return;
-    if (accountId !== state.scheduledContext?.account_id) { toast("微信账号已变化，请重新读取聊天目录。", "error"); return; }
+    if (state.scheduledContextRequest) {
+      try { await state.scheduledContextRequest; } catch (_error) { /* handled below */ }
+    }
+    const expectedAccount = accountId || state.historyAccount || "";
+    if (!state.scheduledContext || state.scheduledContext.loading || state.scheduledContext.readFailed
+        || (expectedAccount && state.scheduledContext.account_id !== expectedAccount)) {
+      await loadSchedules();
+    }
+    if (state.activePage !== "schedules") return;
+    if (expectedAccount && expectedAccount !== state.scheduledContext?.account_id) {
+      toast(state.scheduledContext?.message || "定时任务列表暂时无法匹配当前微信账号，请刷新重试。", "error");
+      return;
+    }
     if (state.scheduledEditor && state.scheduledDirty) return;
     state.scheduledChatFilter = target; showScheduledList(); renderScheduledTasks();
   }

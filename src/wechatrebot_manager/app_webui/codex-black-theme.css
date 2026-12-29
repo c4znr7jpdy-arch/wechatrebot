@@ -3,33 +3,33 @@
 /* Both tones use dark controls. The raw theme retains the user's preference for other skins. */
 html[data-skin="codex-black"] {
   --skin-color-scheme: dark;
-  --sidebar-surface: #0B0B0E;
-  --sidebar-line: #2C2C35;
-  --list-surface: #14141A;
-  --list-hover: #22222B;
-  --list-selected: #2B2B36;
+  --sidebar-surface: #222229;
+  --sidebar-line: #34343f;
+  --list-surface: #16161c;
+  --list-hover: #22222b;
+  --list-selected: #2b2b36;
   --list-selected-ink: #F8FAFC;
   --list-selected-muted: #CBD5E1;
-  --search-surface: #1E1E26;
-  --canvas: #0F0F12;
-  --surface: #18181E;
-  --surface-2: #212129;
-  --surface-muted: #24242D;
-  --surface-inset: #131318;
+  --search-surface: #202028;
+  --canvas: #0f0f12;
+  --surface: #141419;
+  --surface-2: #1d1d24;
+  --surface-muted: #24242d;
+  --surface-inset: #0f0f12;
   --control-surface: #131318;
-  --surface-hover: #2A2A34;
-  --surface-selected: #30303C;
-  --topbar-surface: #15151B;
-  --line: #32323D;
-  --line-strong: #4A4A58;
+  --surface-hover: #2a2a34;
+  --surface-selected: #30303c;
+  --topbar-surface: #131318;
+  --line: #2d2d37;
+  --line-strong: #464654;
   --ink: #F8FAFC;
   --ink-2: #E4E6EC;
   --muted: #B8C0CC;
   --subtle: #A3ABB8;
   --code-ink: #A9CAFF;
   --nav-icon: #A3ABB8;
-  --nav-hover: #1E1E26;
-  --nav-active: #0B0B0E;
+  --nav-hover: #2c2c35;
+  --nav-active: #222229;
   --nav-active-ink: #4ADE80;
   --bubble-other: #1C1C23;
   --bubble-other-border: #32323D;
@@ -90,27 +90,27 @@ html[data-skin="codex-black"] {
 }
 
 html[data-skin="codex-black"][data-theme="dark"] {
-  --sidebar-surface: #060608;
-  --sidebar-line: #272730;
-  --list-surface: #101014;
-  --list-hover: #1D1D25;
+  --sidebar-surface: #1a1a21;
+  --sidebar-line: #2c2c36;
+  --list-surface: #111116;
+  --list-hover: #1d1d25;
   --list-selected: #252530;
   --list-selected-ink: #F8FAFC;
   --list-selected-muted: #CBD5E1;
-  --search-surface: #18181F;
-  --canvas: #0A0A0C;
-  --surface: #141418;
-  --surface-2: #1C1C22;
-  --surface-muted: #202027;
-  --surface-inset: #0E0E12;
-  --control-surface: #0E0E12;
+  --search-surface: #191921;
+  --canvas: #0a0a0c;
+  --surface: #0e0e13;
+  --surface-2: #17171e;
+  --surface-muted: #1f1f27;
+  --surface-inset: #0a0a0c;
+  --control-surface: #0e0e12;
   --surface-hover: #24242C;
   --surface-selected: #2B2B35;
-  --topbar-surface: #111115;
-  --line: #2D2D37;
-  --line-strong: #454552;
-  --nav-hover: #191920;
-  --nav-active: #060608;
+  --topbar-surface: #0e0e13;
+  --line: #282832;
+  --line-strong: #41414e;
+  --nav-hover: #24242d;
+  --nav-active: #1a1a21;
   --nav-active-ink: #4ADE80;
   --bubble-other: #17171D;
   --bubble-other-border: #2D2D37;
@@ -352,13 +352,37 @@ html[data-skin="codex-black"] #page-history .conversation-item:hover {
   background: var(--list-hover);
 }
 html[data-skin="codex-black"] #page-features .feature-catalog,
-html[data-skin="codex-black"] #page-groups :is(.group-table-panel, .contact-table-panel) {
+html[data-skin="codex-black"] #page-groups :is(.group-table-panel, .contact-table-panel, .contacts-accordion-bar),
+html[data-skin="codex-black"] #page-home .home-directory {
   background: var(--list-surface);
+  border-radius: 0;
+}
+html[data-skin="codex-black"] #page-features .feature-refresh-btn {
+  color: var(--ink-2);
+  background: var(--search-surface);
+  border: 1px solid var(--line-strong);
+}
+html[data-skin="codex-black"] #page-features .feature-detail,
+html[data-skin="codex-black"] #page-groups :is(.group-inspector, .contact-inspector) {
+  border-radius: 0;
+}
+html[data-skin="codex-black"] #page-home .home-nav-item.active {
+  color: var(--ink);
+  background: var(--surface-selected);
+}
+html[data-skin="codex-black"] #page-home .home-nav-item.active svg,
+html[data-skin="codex-black"] #page-home .home-nav-item.active strong { color: var(--ink); }
+html[data-skin="codex-black"] #page-home .home-nav-item.active small { color: var(--muted); }
+html[data-skin="codex-black"] :is(.wechat-context-menu, .sender-profile-card) {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink);
 }
 
 /* Chat directory, schedules, activity, help, onboarding and plugin center surfaces. */
 html[data-skin="codex-black"] :is(.group-table-panel, .group-inspector, .contact-table-panel, .contact-inspector) { border-color: var(--line); }
-html[data-skin="codex-black"] #page-groups :is(.group-table, .contact-table) { color: var(--ink); background: var(--surface); }
+html[data-skin="codex-black"] #page-groups :is(.group-table, .contact-table) { color: var(--ink); background: transparent; }
+html[data-skin="codex-black"] #page-groups :is(.group-row, .contact-row) { background: transparent; border-radius: 0; }
 html[data-skin="codex-black"] #page-groups :is(.group-row.selected, .contact-row.selected) {
   color: var(--ink);
   background: var(--surface-selected);

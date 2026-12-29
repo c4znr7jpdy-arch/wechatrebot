@@ -554,9 +554,27 @@
     $("#lastCheckText").textContent = `检查于 ${new Date().toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false})}`;
 
     const global = $("#globalStatus");
-    global.className = `status-badge ${online ? "online" : problem ? "error" : waiting ? "warning" : "checking"}`;
-    const globalMarkup = `<span></span>${escapeHtml(online ? "机器人可用" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? status.title : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : environment.ready ? "等待启动" : "环境未就绪")}`;
+    const statusBadgeClass = `status-badge ${online ? "online" : problem ? "error" : waiting ? "warning" : "checking"}`;
+    const statusLabel = online ? "机器人可用" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? status.title : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : environment.ready ? "等待启动" : "环境未就绪";
+    global.className = statusBadgeClass;
+    const globalMarkup = `<span></span>${escapeHtml(statusLabel)}`;
     if (global.innerHTML !== globalMarkup) global.innerHTML = globalMarkup;
+    const homeBadge = $("#homeStatusBadge");
+    if (homeBadge) {
+      homeBadge.className = statusBadgeClass;
+      if (homeBadge.innerHTML !== globalMarkup) homeBadge.innerHTML = globalMarkup;
+    }
+    const homeBotName = $("#homeBotName");
+    if (homeBotName) homeBotName.textContent = `${$("#brandName")?.textContent || "WxRebot"} · ${statusLabel}`;
+    const homeBotAccount = $("#homeBotAccount");
+    if (homeBotAccount) {
+      homeBotAccount.textContent = !accountStatusAvailable ? (active || runtime.connection_ready ? "正在确认微信连接…" : "尚未连接")
+        : runtime.wechat_identity ? `已绑定 ${runtime.wechat_identity}` : "尚未连接微信";
+    }
+    const homeNavStatusSub = $("#homeNavStatusSub");
+    if (homeNavStatusSub) homeNavStatusSub.textContent = statusLabel;
+    const homeNavEnvSub = $("#homeNavEnvSub");
+    if (homeNavEnvSub) homeNavEnvSub.textContent = environment.ready ? `${environment.version || "Weixin"} · 检查通过` : "微信环境待处理";
     const sideDot = $("#sideHealthDot");
     sideDot.className = `health-dot ${online ? "online" : problem ? "error" : waiting || !environment.ready ? "warning" : ""}`;
     const sideHealthLabel = online ? "机器人在线" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? "等待操作" : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : "当前未运行";
@@ -795,7 +813,14 @@
     document.title = `${PAGE_TITLES[page]} · WxRebot`;
     if (content) {
       content.classList.toggle("history-active", page === "history");
+      content.classList.toggle("split-active", new Set(["home", "features", "groups", "history"]).has(page));
       content.scrollTop = retainedPageScroll.get(page) || 0;
+    }
+    if (page !== "history") {
+      const ctxMenu = $("#historyContextMenu");
+      if (ctxMenu) ctxMenu.hidden = true;
+      const profileCard = $("#senderProfileCard");
+      if (profileCard) profileCard.hidden = true;
     }
     await subscription.onNavigate(page);
     if (page === "home") void loadRuntimeAlerts();
@@ -824,7 +849,8 @@
       }
     }
     if (page === "schedules") {
-      if (!state.scheduledContext || state.scheduledContext.loading || state.scheduledContext.readFailed) {
+      if (!state.scheduledContext || state.scheduledContext.loading || state.scheduledContext.readFailed
+          || (state.historyAccount && state.scheduledContext.account_id !== state.historyAccount)) {
         await loadSchedules({background: true});
       }
       if (state.scheduledReturnDraft && state.scheduledEditor) {
@@ -1110,6 +1136,10 @@
       },
     ].filter((item) => item && !state.dismissedHomeSetupAlerts.has(item.id));
     const signature = reminders.map((item) => item.id).join(",");
+    const homeNavSetupSub = $("#homeNavSetupSub");
+    if (homeNavSetupSub) {
+      homeNavSetupSub.textContent = reminders.length ? `待配 ${reminders.length} 项模型服务` : "回复与扩展模型已就绪";
+    }
     if (container.dataset.reminders === signature) return;
     container.dataset.reminders = signature;
     container.innerHTML = reminders.map((item) => `
@@ -1183,8 +1213,23 @@
       try { input.showPicker(); } catch (_error) { /* browser may already have opened it */ }
     });
     $$(".nav-item").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
-    $$('[data-home-page]').forEach((item) => item.addEventListener("click", () => item.dataset.homePage === "settings"
-      ? openModelSettings() : navigate(item.dataset.homePage)));
+    $$('[data-home-page], [data-home-shortcut]').forEach((item) => item.addEventListener("click", () => {
+      const target = item.dataset.homePage || item.dataset.homeShortcut;
+      if (target === "settings") openModelSettings();
+      else if (target) navigate(target);
+    }));
+    $$('[data-home-section]').forEach((button) => button.addEventListener("click", () => {
+      $$('[data-home-section]').forEach((entry) => entry.classList.toggle("active", entry === button));
+      const target = document.getElementById(button.dataset.homeSection);
+      if (target) {
+        if (target.hidden && button.dataset.homeSection === "runtimeAlerts") {
+          toast("当前暂无需要处理的运行提醒。");
+          return;
+        }
+        target.scrollIntoView({behavior: "smooth", block: "start"});
+      }
+    }));
+    $("#homeRefreshBtn")?.addEventListener("click", () => { void refreshStatus(); });
     $("#themeToggle").addEventListener("click", async (event) => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -1625,11 +1670,13 @@
       if (state.activePage !== "groups") return;
       if (item.type === "private") {
         await selectChatManagementTab("private");
+        if (!state.contactsLoaded) await loadContacts(false);
         if (state.contacts.some((contact) => contact.user_id === item.conversation_id)) {
           await selectContact(item.conversation_id);
         }
       } else {
         await selectChatManagementTab("groups");
+        if (!state.groupsLoaded) await loadGroups(true);
         if (state.groups.some((group) => group.group_id === item.conversation_id)) {
           selectGroup(item.conversation_id);
         }

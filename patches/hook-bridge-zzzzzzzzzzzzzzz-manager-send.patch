@@ -132,7 +132,7 @@ index e327c04..ca0a896 100644
 +            elif not 1 <= file_size <= _MANAGER_SEND_MAX_FILE_BYTES:
 +                return _manager_error("文件大小需在 100 MB 以内", 400)
 +        try:
-+            runtime_guard().require_active(account_id)
++            runtime_guard().require(account_id)
 +            if not await account_still_current(account_id):
 +                return _manager_error("当前微信账号已变化，请刷新后重试", 409)
 +            media_paths: tuple[Path, ...] = ()
@@ -162,7 +162,7 @@ index e327c04..ca0a896 100644
 +            logger.exception("manager chat send failed")
 +            return _manager_error("消息发送失败，请确认微信在线后重试", 502)
 +        if not getattr(result, "ok", False):
-+            detail = _manager_text(getattr(result, "message", ""))
++            detail = _manager_text(getattr(result, "error", "") or getattr(result, "message", ""))
 +            return _manager_error(detail or "微信未能发送该消息，请稍后重试", 502)
 +        message_id = _manager_text(getattr(result, "message_id", ""))
 +        create_time = getattr(result, "create_time", None)

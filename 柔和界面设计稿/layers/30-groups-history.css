@@ -19,30 +19,36 @@ html[data-skin="soft"] #page-groups .directory-actions {
 
 /* The category strip becomes a soft segmented control: muted track, and the
    selected tab lifts out as a white pill instead of an ink block. */
+html[data-skin="soft"] #page-groups .contacts-accordion-bar {
+  background: var(--list-surface);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
 html[data-skin="soft"] #page-groups .management-tabs {
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface-muted);
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button {
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   color: var(--muted);
-  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+  transition: background-color .16s ease, color .16s ease;
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button:hover {
   color: var(--ink);
-  background: var(--surface-hover);
+  background: var(--list-hover);
 }
 
 html[data-skin="soft"] #page-groups .management-tabs button.active {
   color: var(--blue-700);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  background: var(--blue-100);
+  box-shadow: none;
 }
 
 /* The shipped strip underlines the active tab; the pill fill is the signal here,
@@ -83,19 +89,26 @@ html[data-skin="soft"] #page-groups .directory-status.warning strong { color: va
 /* ---------- 双栏面板：表格盘与检查器统一成 20px 圆角与柔和阴影 ---------- */
 
 html[data-skin="soft"] #page-groups .group-table-panel,
-html[data-skin="soft"] #page-groups .contact-table-panel,
+html[data-skin="soft"] #page-groups .contact-table-panel {
+  border: 0;
+  border-right: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--list-surface);
+  box-shadow: none;
+}
+
 html[data-skin="soft"] #page-groups .group-inspector,
 html[data-skin="soft"] #page-groups .contact-inspector {
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border: 0;
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: var(--shadow);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-groups .group-toolbar {
-  padding: 16px 18px;
+  padding: 10px 10px 8px;
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--list-surface);
 }
 
 html[data-skin="soft"] #page-groups .group-meta strong { color: var(--ink); }
@@ -119,7 +132,7 @@ html[data-skin="soft"] #page-groups .contact-table th {
 html[data-skin="soft"] #page-groups .group-table td,
 html[data-skin="soft"] #page-groups .contact-table td {
   color: var(--ink-2);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 0;
 }
 
 /* Rows: hover is a soft wash, selection is a pale blue fill with primary text

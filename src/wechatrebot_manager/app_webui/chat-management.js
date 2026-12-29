@@ -203,6 +203,8 @@ window.createChatManagement = function (helpers) {
     if (!new Set(["groups", "private"]).has(tab)) return;
     const changed = state.chatManagementTab !== tab;
     state.chatManagementTab = tab;
+    const pageRoot = $("#page-groups");
+    if (pageRoot) pageRoot.dataset.activeTab = tab;
     $$('[data-chat-management-tab]').forEach((button) => {
       const active = button.dataset.chatManagementTab === tab;
       button.classList.toggle("active", active);
@@ -452,6 +454,8 @@ window.createChatManagement = function (helpers) {
     $("#groupCount").textContent = countUnavailable
       ? "群聊数量暂不可用"
       : keyword ? `${items.length} / ${state.groups.length} 个群聊` : `${state.groups.length} 个群聊`;
+    const groupTabCount = $("#groupTabCount");
+    if (groupTabCount) groupTabCount.textContent = state.groups.length ? String(state.groups.length) : "";
     $("#groupUpdated").textContent = state.groupUpdatedAt ? `${state.groupStale ? "上次成功" : "更新于"} ${fullTime(state.groupUpdatedAt)}` : "尚无可用结果";
     const empty = state.groups.length
       ? "没有符合条件的群聊"
@@ -905,6 +909,8 @@ window.createChatManagement = function (helpers) {
     $("#contactCount").textContent = countUnavailable
       ? "联系人数量暂不可用"
       : keyword ? `${items.length} / ${state.contacts.length} 位联系人` : `${state.contacts.length} 位联系人`;
+    const contactTabCount = $("#contactTabCount");
+    if (contactTabCount) contactTabCount.textContent = state.contacts.length ? String(state.contacts.length) : "";
     $("#contactUpdated").textContent = state.contactUpdatedAt
       ? `${state.contactStale ? "上次成功" : "更新于"} ${fullTime(state.contactUpdatedAt)}`
       : "尚无可用结果";
@@ -939,6 +945,12 @@ window.createChatManagement = function (helpers) {
   }
 
   async function selectContact(contactId) {
+    const items = filteredContacts();
+    const index = items.findIndex((item) => item.user_id === contactId);
+    if (index >= 0) {
+      const targetPage = Math.floor(index / CONTACT_PAGE_SIZE) + 1;
+      if (state.contactPage !== targetPage) state.contactPage = targetPage;
+    }
     if (state.selectedContact === contactId) return;
     state.selectedContact = contactId;
     renderContacts();
