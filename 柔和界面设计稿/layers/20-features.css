@@ -41,27 +41,30 @@ html[data-skin="soft"] #page-features .feature-filters {
 
 html[data-skin="soft"] .feature-list {
   margin: 0;
-  padding: 6px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 10px 14px;
 }
 
-/* Rows keep the shipped grid and hairline separators; only the fill changes.
-   Hover is a rounded tint and the active row is a soft blue wash — the shipped
-   inset marker bar is cleared, never redrawn. */
+/* Rows use distinct soft cards so each feature stands apart at a glance. */
 html[data-skin="soft"] #page-features .feature-item {
-  border-bottom: 1px solid var(--line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-control);
   color: var(--ink);
-  background: transparent;
-  transition: background-color .16s ease, color .16s ease;
+  background: var(--surface);
+  transition: border-color .16s ease, background-color .16s ease, color .16s ease;
 }
 
 html[data-skin="soft"] #page-features .feature-item:hover {
+  border-color: var(--line-strong);
   background: var(--surface-hover);
 }
 
 html[data-skin="soft"] #page-features .feature-item.active {
   color: var(--blue-700);
   background: var(--blue-100);
+  border-color: var(--blue-line);
   box-shadow: none;
 }
 

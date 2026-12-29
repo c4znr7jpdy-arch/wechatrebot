@@ -1244,8 +1244,8 @@ def run_application(install_root: str | Path, *, development: bool = False) -> i
             window = webview.create_window(
                 title,
                 f"http://127.0.0.1:{server.server_port}/",
-                width=1520,
-                height=900,
+                width=1080,
+                height=990,
                 min_size=(1080, 680),
                 background_color=_window_background(
                     install_root, _asset_root(), light="#F3F6FA", dark="#111827",

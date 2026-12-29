@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wechatrebot-manager"
-version = "1.0.58"
+version = "1.0.59"
 description = "Windows bootstrap and release tooling for WeChat ReBot"
 requires-python = ">=3.13,<3.14"
 dependencies = [

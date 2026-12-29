@@ -69,6 +69,20 @@ window.initializeHistoryDateRange = function (onApply) {
     draftStart = format(from); draftEnd = format(now); month = new Date(from.getFullYear(), from.getMonth(), 1); render();
   });
   document.getElementById("rangeCancel").addEventListener("click", () => dialog.close());
+  let backdropPointerDown = false;
+  const isOutsideDialog = (event) => {
+    if (event.target !== dialog || typeof dialog.getBoundingClientRect !== "function") return false;
+    const rect = dialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right
+      || event.clientY < rect.top || event.clientY > rect.bottom;
+  };
+  dialog.addEventListener("pointerdown", (event) => {
+    backdropPointerDown = isOutsideDialog(event);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (backdropPointerDown && isOutsideDialog(event)) dialog.close();
+    backdropPointerDown = false;
+  });
   document.getElementById("rangeClear").addEventListener("click", () => {
     start.value = ""; end.value = ""; draftStart = ""; draftEnd = "";
     label(); dialog.close(); onApply();

@@ -205,9 +205,18 @@ html[data-skin="codex-black"] .command-schedule-status.supported { color: var(--
 html[data-skin="codex-black"] .command-schedule-status.needs-condition { color: var(--amber-700); background: var(--amber-100); border: 1px solid var(--amber-line); }
 html[data-skin="codex-black"] .command-schedule-status.unsupported { color: var(--muted); background: var(--surface-muted); border: 1px solid var(--line); }
 html[data-skin="codex-black"] .feature-item small { color: var(--muted); }
+html[data-skin="codex-black"] #page-features .feature-item {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+html[data-skin="codex-black"] #page-features .feature-item:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
 html[data-skin="codex-black"] #page-features .feature-item.active {
   color: var(--ink);
   background: var(--surface-selected);
+  border-color: var(--line-strong);
   box-shadow: inset 3px 0 var(--focus-outline);
 }
 html[data-skin="codex-black"] #page-features .feature-item.active small { color: var(--ink-2); }
@@ -537,6 +546,21 @@ html[data-skin="codex-black"] :is(.button, .top-actions .button, .page-heading .
   border-radius: var(--radius-btn);
   box-shadow: none;
 }
+html[data-skin="codex-black"] .topbar .button.small,
+html[data-skin="codex-black"] #scheduleTopActions .button.small,
+html[data-skin="codex-black"] #resetPanelLayout.button.small {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+  line-height: 1;
+}
+html[data-skin="codex-black"] .topbar .schedule-timezone-chip {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
 html[data-skin="codex-black"] :is(.button.primary, #page-home .power-button) {
   color: var(--ink);
   background: transparent;
@@ -594,6 +618,11 @@ html[data-skin="codex-black"] #page-subscription :is(#licenseRebind, #licenseReb
 html[data-skin="codex-black"] :is(.button, .power-button):disabled { opacity: .55; cursor: not-allowed; }
 html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .provider-back-button):disabled { opacity: .5; }
 html[data-skin="codex-black"] :is(.danger-ghost, [data-provider-delete]):focus-visible { outline-color: var(--red-700) !important; }
+html[data-skin="codex-black"] :is(.search-box input, #page-history .drawer-member-search input, #page-history .composer-input):is(:focus, :focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+  border: 0 !important;
+}
 
 /* Model overview, editor and native preset picker. */
 html[data-skin="codex-black"] #providerServiceList {

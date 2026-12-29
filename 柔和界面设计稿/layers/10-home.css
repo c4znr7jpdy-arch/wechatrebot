@@ -124,8 +124,13 @@ html[data-skin="soft"] #page-home .status-orbit[data-state="error"] .orbit-progr
 html[data-skin="soft"] #page-home .power-button {
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
+  color: var(--ink);
   background: var(--surface);
   box-shadow: var(--shadow-md);
+}
+
+html[data-skin="soft"] #page-home .power-button svg {
+  color: currentColor;
 }
 
 html[data-skin="soft"] #page-home .power-button:hover:not(:disabled) {
@@ -133,8 +138,33 @@ html[data-skin="soft"] #page-home .power-button:hover:not(:disabled) {
   box-shadow: 0 14px 34px var(--glow-primary);
 }
 
-html[data-skin="soft"] #page-home .status-orbit[data-state="online"] .power-button {
+html[data-skin="soft"] #page-home .power-button[data-action="start"] {
+  color: var(--on-accent);
+  background: var(--blue-600);
+  border-color: var(--blue-600);
+  box-shadow: 0 8px 22px var(--glow-primary);
+}
+
+html[data-skin="soft"] #page-home .power-button[data-action="start"]:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: var(--blue-700);
+  border-color: var(--blue-700);
+}
+
+html[data-skin="soft"] #page-home .power-button[data-action="stop"] {
   color: var(--red-700);
+  background: var(--red-100);
+  border-color: var(--red-line);
+  box-shadow: var(--shadow-sm);
+}
+
+html[data-skin="soft"]:not([data-theme="dark"]) #page-home .power-button[data-action="stop"] {
+  color: #b42b3e;
+}
+
+html[data-skin="soft"] #page-home .power-button[data-action="stop"]:hover:not(:disabled) {
+  background: var(--red-100);
+  border-color: var(--red-700);
 }
 
 html[data-skin="soft"] #page-home .control-copy h2 {

@@ -535,8 +535,8 @@ window.createChatManagement = function (helpers) {
     const group = state.groups.find((item) => item.group_id === state.selectedGroup);
     panel.classList.toggle("empty", !group);
     if (!group) {
-      const message = state.groups.length ? "选择左侧群聊后，可查看群规则和群成员。" : "刷新并读取到群聊后，可在这里查看群规则和群成员。";
-      panel.innerHTML = `<div class="group-inspector-empty"><div class="empty-symbol">群</div><span class="eyebrow">群聊详情</span><h2>${state.groups.length ? "选择一个群聊" : "暂时没有群聊"}</h2><p>${message}</p></div>`;
+      const srLabel = state.groups.length ? "选择一个群聊" : "暂时没有群聊 · 选择一个群聊";
+      panel.innerHTML = `<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
       return;
     }
     const memberData = state.groupMembers[group.group_id];
@@ -1041,10 +1041,8 @@ window.createChatManagement = function (helpers) {
     const contact = state.contacts.find((item) => item.user_id === state.selectedContact);
     panel.classList.toggle("empty", !contact);
     if (!contact) {
-      const message = state.contacts.length
-        ? "选择左侧联系人后，可查看微信资料并配置可用功能。"
-        : "刷新并读取到联系人后，可在这里查看个人资料和可用功能。";
-      panel.innerHTML = `<div class="group-inspector-empty"><div class="empty-symbol">友</div><span class="eyebrow">个人详情</span><h2>${state.contacts.length ? "选择一个联系人" : "暂时没有联系人"}</h2><p>${message}</p></div>`;
+      const srLabel = state.contacts.length ? "选择一个联系人" : "暂时没有联系人 · 选择一个联系人";
+      panel.innerHTML = `<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${srLabel}</span></div>`;
       return;
     }
     const detailState = state.contactDetails[contact.user_id];

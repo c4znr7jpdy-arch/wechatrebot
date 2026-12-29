@@ -440,10 +440,11 @@ window.createMessageHistory = function (helpers) {
         const headerInfo = $("#conversationHeaderInfo");
         (headerInfo?.isConnected ? headerInfo : $("#conversationHeader")).textContent = "没有匹配的聊天";
         $("#messageList").removeAttribute("aria-busy");
-        $("#messageList").innerHTML = '<div class="empty-state compact"><h2>没有找到匹配消息</h2><p>调整昵称、微信号或日期后再试。</p></div>';
+        $("#messageList").innerHTML = '<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">没有找到匹配消息</span></div>';
         $("#olderMessagesStatus").hidden = true;
         $("#conversationInspector").innerHTML = '<span class="eyebrow">聊天信息</span><p class="subtle">当前筛选没有匹配的聊天。</p>';
         $("#newMessageButton").hidden = true;
+        if (typeof syncEmptyMessagePane === "function") syncEmptyMessagePane();
         if (typeof syncComposerState === "function") syncComposerState();
       }
       if (options.animate && load === state.historyLoad && requestAccount === state.historyAccount) {
@@ -528,6 +529,7 @@ window.createMessageHistory = function (helpers) {
     state.historyReadyAccount = "";
     state.historyConversationSnapshot = null;
     state.historyConversationSnapshots?.clear();
+    if (typeof syncEmptyMessagePane === "function") syncEmptyMessagePane();
     if (typeof resetHistoryDrawerState === "function") resetHistoryDrawerState();
   }
 
@@ -544,14 +546,15 @@ window.createMessageHistory = function (helpers) {
     const headerInfo = $("#conversationHeaderInfo")?.isConnected ? $("#conversationHeaderInfo") : $("#conversationHeader");
     headerInfo.textContent = notice || !pending ? "消息记录暂不可用" : "正在读取聊天记录…";
     $("#messageList").removeAttribute("aria-busy");
-    const recovery = notice || !pending ? `<div class="button-row"><button class="button secondary small" type="button" data-history-recovery="home">查看登录状态</button><button class="button ghost small" type="button" data-history-recovery="subscription">查看授权</button></div>` : "";
-    $("#messageList").innerHTML = `<div class="empty-state compact"><h2>${title}</h2><p>${message}</p>${recovery}</div>`;
+    const recovery = notice || !pending ? `<div class="button-row wechat-empty-actions"><button class="button secondary small" type="button" data-history-recovery="home">查看登录状态</button><button class="button ghost small" type="button" data-history-recovery="subscription">查看授权</button></div>` : "";
+    $("#messageList").innerHTML = `<div class="wechat-empty-canvas"><svg aria-hidden="true"><use href="#i-wechat-empty"/></svg><span class="visually-hidden">${escapeHtml(title)} ${escapeHtml(message)}</span>${recovery}</div>`;
     $$('[data-history-recovery]', $("#messageList")).forEach((button) => button.addEventListener("click", () => {
       void navigate(button.dataset.historyRecovery).catch(reportError);
     }));
     $("#olderMessagesStatus").hidden = true;
     $("#conversationInspector").innerHTML = `<span class="eyebrow">聊天信息</span><p class="subtle">${message}</p>`;
     $("#newMessageButton").hidden = true;
+    if (typeof syncEmptyMessagePane === "function") syncEmptyMessagePane();
     setHistoryActionsEnabled(false);
   }
 
@@ -760,8 +763,15 @@ window.createMessageHistory = function (helpers) {
     list.scrollTop = previousScroll;
   }
 
+  function syncEmptyMessagePane() {
+    const pane = $("#page-history .message-pane");
+    if (!pane) return;
+    pane.classList.toggle("is-empty", !state.selectedConversation?.conversation_id);
+  }
+
   function renderConversationHeader(item) {
     ensureHistoryUiBound();
+    syncEmptyMessagePane();
     const memberSuffix = item.type === "group" && Number.isInteger(item.member_count) && item.member_count > 0
       ? ` (${item.member_count})` : "";
     const headerInfo = $("#conversationHeaderInfo") || $("#conversationHeader");
@@ -1383,7 +1393,7 @@ window.createMessageHistory = function (helpers) {
     const layout = $(".history-layout");
     if (!layout) return false;
     return window.innerWidth <= 1220
-      ? layout.classList.contains("inspector-drawer-open")
+      ? layout.classList.contains("inspector-drawer-open") && !layout.classList.contains("inspector-animating-out")
       : !layout.classList.contains("inspector-collapsed") && !layout.classList.contains("inspector-animating-out");
   }
 
@@ -1398,32 +1408,43 @@ window.createMessageHistory = function (helpers) {
     window.clearTimeout(historyDrawerCloseTimer);
     historyDrawerCloseTimer = 0;
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    if (window.innerWidth <= 1220) {
-      layout.classList.toggle("inspector-drawer-open", Boolean(open));
-    } else if (open) {
+    const narrow = window.innerWidth <= 1220;
+    const wasOpen = narrow
+      ? layout.classList.contains("inspector-drawer-open") && !layout.classList.contains("inspector-animating-out")
+      : !layout.classList.contains("inspector-collapsed") && !layout.classList.contains("inspector-animating-out");
+    if (open) {
       layout.classList.remove("inspector-animating-out");
-      if (layout.classList.contains("inspector-collapsed")) {
-        if (!reducedMotion) layout.classList.add("inspector-animating-in");
-        layout.classList.remove("inspector-collapsed");
-        if (!reducedMotion) {
-          void layout.offsetWidth;
-          window.requestAnimationFrame(() => layout.classList.remove("inspector-animating-in"));
-        }
+      if (narrow) layout.classList.add("inspector-drawer-open");
+      else layout.classList.remove("inspector-collapsed");
+      if (!wasOpen && !reducedMotion) {
+        layout.classList.remove("inspector-animating-in");
+        void layout.offsetWidth;
+        layout.classList.add("inspector-animating-in");
+        historyDrawerCloseTimer = window.setTimeout(() => {
+          historyDrawerCloseTimer = 0;
+          layout.classList.remove("inspector-animating-in");
+        }, 240);
       }
     } else {
       layout.classList.remove("inspector-animating-in");
-      if (!layout.classList.contains("inspector-collapsed")) {
+      if (wasOpen) {
         if (reducedMotion) {
-          layout.classList.add("inspector-collapsed");
+          if (narrow) layout.classList.remove("inspector-drawer-open");
+          else layout.classList.add("inspector-collapsed");
         } else {
           layout.classList.add("inspector-animating-out");
           historyDrawerCloseTimer = window.setTimeout(() => {
             historyDrawerCloseTimer = 0;
-            layout.classList.add("inspector-collapsed");
+            if (narrow) layout.classList.remove("inspector-drawer-open");
+            else layout.classList.add("inspector-collapsed");
             layout.classList.remove("inspector-animating-out");
             syncInspectorToggleAria();
-          }, 210);
+          }, 190);
         }
+      } else {
+        if (narrow) layout.classList.remove("inspector-drawer-open");
+        else layout.classList.add("inspector-collapsed");
+        layout.classList.remove("inspector-animating-out");
       }
     }
     syncInspectorToggleAria();

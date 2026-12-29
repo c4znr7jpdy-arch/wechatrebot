@@ -59,6 +59,7 @@ html[data-skin="soft"] {
   --muted: #5f6673;
   --subtle: #8a92a0;
   --on-accent: #ffffff;
+  --primary-ink: #ffffff;
 
   /* Hairlines */
   --line: #e7e9ee;
@@ -158,6 +159,7 @@ html[data-skin="soft"][data-theme="dark"] {
   --muted: #a7b0bd;
   --subtle: #7d8794;
   --on-accent: #0d1420;
+  --primary-ink: #0d1420;
 
   --line: #252c36;
   --line-strong: #39424f;
@@ -345,6 +347,20 @@ html[data-skin="soft"] .topbar {
 html[data-skin="soft"] .topbar strong {
   color: var(--ink);
   letter-spacing: -.005em;
+}
+
+html[data-skin="soft"] .topbar .button.small {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 11px;
+  font-size: 12px;
+}
+
+html[data-skin="soft"] .topbar .schedule-timezone-chip {
+  min-height: 26px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }
 
 html[data-skin="soft"] .eyebrow {
@@ -680,7 +696,11 @@ html[data-skin="soft"] .search-box svg {
 }
 
 html[data-skin="soft"] .search-box input,
-html[data-skin="soft"] .search-box input:focus-visible {
+html[data-skin="soft"] .search-box input:focus-visible,
+html[data-skin="soft"] #page-history .drawer-member-search input:focus,
+html[data-skin="soft"] #page-history .drawer-member-search input:focus-visible,
+html[data-skin="soft"] #page-history .composer-input:focus,
+html[data-skin="soft"] #page-history .composer-input:focus-visible {
   border: 0;
   outline: none;
   background: transparent;
