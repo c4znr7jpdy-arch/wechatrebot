@@ -14,6 +14,7 @@ import pytest
 
 from wechatrebot_manager import app_shell, group_directory
 from wechatrebot_manager.error_catalog import load_error_catalog
+from wechatrebot_manager.licensing import runtime_guard as rg_mod
 from wechatrebot_manager.licensing.protocol import LicenseError
 
 
@@ -48,9 +49,12 @@ class _FakeHook:
     def __init__(self, models_mod):
         self.calls = []
         self._models = models_mod
+        self.fail_text_error = ""
 
     async def send_text(self, wxid: str, text: str):
         self.calls.append(("text", wxid, text))
+        if self.fail_text_error:
+            return self._models.SendResult(ok=False, error=self.fail_text_error)
         return self._models.SendResult(ok=True, message_id="msg_text_1", create_time=1798500001)
 
     async def send_at_text(self, room_id: str, text: str, wxids):
@@ -135,21 +139,35 @@ def test_bridge_manager_send_route_auth_send_and_history_recording(tmp_path: Pat
     store = hs.MessageHistoryStore(tmp_path / "message-history.db")
     guard_state = {"paused": False}
 
-    class _FakeGuard:
-        def require_active(self, account_id: str = ""):
+    class _FakeLicenseClient:
+        def snapshot(self, account_id: str = ""):
             if guard_state["paused"]:
-                raise LicenseError("automation_paused", "paused")
-
-        def status(self, account_id: str = ""):
+                return {
+                    "enabled": True,
+                    "can_run": False,
+                    "authorized": True,
+                    "state": "paused",
+                    "account": account_id or "wxid_bot",
+                    "run_id": "",
+                    "message": "自动化已暂停，请在运行中心启动后重试。",
+                }
             return {
                 "enabled": True,
-                "can_run": not guard_state["paused"],
+                "can_run": True,
                 "authorized": True,
-                "state": "paused" if guard_state["paused"] else "active",
-                "account": account_id,
+                "state": "active",
+                "account": account_id or "wxid_bot",
+                "run_id": "run-test-1",
+                "message": "",
             }
 
-    monkeypatch.setattr(cb, "runtime_guard", lambda: _FakeGuard())
+    monkeypatch.setattr(rg_mod, "load_channel", lambda _root: SimpleNamespace(enabled=True))
+    real_guard = rg_mod.RuntimeGuard(
+        root=tmp_path,
+        client=_FakeLicenseClient(),
+        account_source=lambda: "wxid_bot",
+    )
+    monkeypatch.setattr(cb, "runtime_guard", lambda: real_guard)
 
     img = tmp_path / "sample.png"
     img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
@@ -203,6 +221,19 @@ def test_bridge_manager_send_route_auth_send_and_history_recording(tmp_path: Pat
             )
             assert r4.status == 200
             assert hook.calls[-1][0] == "file"
+
+            # Hook SendResult(ok=False, error=...) surfaces error detail with 502
+            hook.fail_text_error = "微信客户端暂未在线"
+            r4b = await client.post(
+                "/api/manager/send",
+                json={"target_id": "wxid_friend", "kind": "text", "text": "offline test"},
+                headers=headers,
+            )
+            assert r4b.status == 502
+            body4b = await r4b.json()
+            assert body4b["ok"] is False
+            assert "微信客户端暂未在线" in body4b["error"]
+            hook.fail_text_error = ""
 
             # Paused license rejected with 403 LIC-automation_paused
             guard_state["paused"] = True

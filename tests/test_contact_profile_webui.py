@@ -201,8 +201,14 @@ def test_group_lookup_uses_selected_sender_identifier_and_copy_keeps_raw_id(brow
           }});
         }""")
         page.locator('.nav-item[data-page="history"]').click()
+        page.locator("#toggleHistoryInspector").click()
         for user, label in [("wxid_zhangsan", "张三｜3栋"), ("wxid_lisi", "李四｜摄影")]:
             page.get_by_role("button", name=f"选中消息发送者：{label}", exact=True).click()
+            card = page.locator("#senderProfileCard")
+            expect(card).to_be_visible()
+            expect(card).to_contain_text(label.split("｜")[0])
+            page.keyboard.press("Escape")
+            expect(card).to_be_hidden()
             entry = page.locator("#conversationInspector [data-contact-profile]")
             expect(entry).to_have_attribute("data-contact-profile", user)
             entry.click()
@@ -211,6 +217,9 @@ def test_group_lookup_uses_selected_sender_identifier_and_copy_keeps_raw_id(brow
             dialog.get_by_role("button", name="复制微信标识", exact=True).click()
             assert page.evaluate("window.copiedContact") == user
             dialog.get_by_role("button", name="关闭好友资料").click()
-        assert page.evaluate("window.profileCalls") == [["wxid_demo_account", "wxid_zhangsan"], ["wxid_demo_account", "wxid_lisi"]]
+        calls = page.evaluate("window.profileCalls")
+        assert ["wxid_demo_account", "wxid_zhangsan"] in calls
+        assert ["wxid_demo_account", "wxid_lisi"] in calls
+        assert all(account == "wxid_demo_account" and uid in {"wxid_zhangsan", "wxid_lisi"} for account, uid in calls)
     finally:
         page.close()

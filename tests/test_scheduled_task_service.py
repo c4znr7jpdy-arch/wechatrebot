@@ -357,3 +357,20 @@ def test_legacy_task_is_marked_for_command_review(tmp_path: Path) -> None:
     item = value.context()["items"][0]
     assert item["status"] == "needs_review"
     assert "命令定义已更新" in item["status_message"]
+
+
+def test_snapshot_degrades_single_directory_failure_without_blocking_group_tasks(tmp_path: Path) -> None:
+    value = service(tmp_path)
+    saved = value.save(payload())["item"]
+
+    def failing_contacts(refresh=False, *, include_portraits=True):
+        raise RuntimeError("contacts directory busy")
+
+    value.contacts.list = failing_contacts
+    context = value.context()
+
+    assert context["account_id"] == ACCOUNT
+    assert context["runtime_ready"] is True
+    assert context["groups"] == [{"id": GROUP, "name": "家人群", "type": "group"}]
+    assert context["contacts"] == []
+    assert [item["id"] for item in context["items"]] == [saved["id"]]
