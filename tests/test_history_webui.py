@@ -285,6 +285,7 @@ def test_history_denial_during_pending_export_keeps_export_locked_until_dialog_r
         button = page.locator("#exportHistory")
         button.click()
         expect(button).to_have_attribute("aria-busy", "true")
+        page.locator("#toggleHistoryInspector").click()
         page.locator("#deleteConversation").click()
         page.locator("#modalConfirm").click()
         expect(page.locator("#modalBackdrop")).to_be_hidden()
@@ -590,6 +591,7 @@ def test_history_denied_action_explains_result_and_offers_recovery(
         if operation == "export":
             page.locator("#exportHistory").click()
         elif operation == "delete":
+            page.locator("#toggleHistoryInspector").click()
             page.locator("#deleteConversation").click()
             if outcome == "before_confirm":
                 page.evaluate("window.deniedAccount = ''; window.refreshDeniedStatus()")
