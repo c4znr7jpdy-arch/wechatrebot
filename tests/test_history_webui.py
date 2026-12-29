@@ -123,7 +123,10 @@ def test_unchanged_history_refresh_retains_panels_and_reading_position(
         page.locator('.nav-item[data-page="history"]').click()
         page.locator('[data-conversation="retained-1@chatroom"]').click()
         expect(page.locator("#messageList .message-bubble")).to_have_count(40)
+        page.locator("#toggleHistoryInspector").click()
         page.locator("#messageList .message-avatar-button").first.click()
+        expect(page.locator("#senderProfileCard")).to_be_visible()
+        page.keyboard.press("Escape")
         expect(page.locator("#conversationInspector .group-qrcode img")).to_be_visible()
         before = page.evaluate("""() => {
           const ids = ['conversationList', 'conversationHeader', 'messageList', 'conversationInspector'];
@@ -372,7 +375,10 @@ def test_history_access_loss_clears_private_data_and_rejects_late_responses(
         page.evaluate("window.refreshAccessStatus()")
         page.locator('.nav-item[data-page="history"]').click()
         expect(page.locator("#messageList .message-bubble")).to_contain_text("私密消息 1")
+        page.locator("#toggleHistoryInspector").click()
         page.locator("#messageList .message-avatar-button").click()
+        expect(page.locator("#senderProfileCard")).to_be_visible()
+        page.keyboard.press("Escape")
         expect(page.locator("#conversationInspector")).to_contain_text("私密发送者")
         page.evaluate("window.holdHistoryRead = true; window.historyVersion = 2")
         page.locator("#refreshHistory").click()

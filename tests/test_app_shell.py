@@ -2881,7 +2881,7 @@ def test_history_message_avatars_select_sender_in_inspector() -> None:
     assert 'class="message-avatar-button${selected ? " selected" : ""}"' in script
     assert 'aria-label="选中消息发送者：${escapeHtml(name)}"' in script
     assert "function bindMessageSenderSelection" in script
-    assert "selectMessageSender(button.dataset.senderKey || \"\")" in script
+    assert 'selectMessageSender(button.dataset.senderKey || ""' in script
     assert "const selectedSender = state.selectedSenderKey" in script
     assert "const currentSender = selectedSender || latestSender;" in script
     assert ".message-avatar-button:hover" in styles
