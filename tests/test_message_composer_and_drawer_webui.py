@@ -515,6 +515,32 @@ def test_v1060_message_avatar_alignment_with_and_without_time_divider(browser, m
             assert max(assistant_edges) - min(assistant_edges) <= 1.0, (skin, assistant_edges)
             assert max(user_edges) - min(user_edges) <= 1.0, (skin, user_edges)
 
+        # Contacts search bar sits pinned at the top of the left rail above 群聊/联系人 tabs.
+        page.locator('.nav-item[data-page="groups"]').click()
+        expect(page.locator("#groupRows .group-row").first).to_be_visible()
+        expect(page.locator("#groupSearchBox")).to_be_visible()
+        expect(page.locator("#contactSearchBox")).to_be_hidden()
+        g_geom = page.evaluate("""() => {
+          const search = document.querySelector('#groupSearchBox').getBoundingClientRect();
+          const ref = document.querySelector('#refreshGroups').getBoundingClientRect();
+          const tabs = document.querySelector('#page-groups .management-tabs').getBoundingClientRect();
+          return {searchTop: search.top, searchBottom: search.bottom, refTop: ref.top, tabsTop: tabs.top};
+        }""")
+        assert g_geom["searchBottom"] < g_geom["tabsTop"], g_geom
+        assert abs(g_geom["searchTop"] - g_geom["refTop"]) <= 1.5, g_geom
+
+        page.locator("#privateManagementTab").click()
+        expect(page.locator("#contactSearchBox")).to_be_visible()
+        expect(page.locator("#groupSearchBox")).to_be_hidden()
+        c_geom = page.evaluate("""() => {
+          const search = document.querySelector('#contactSearchBox').getBoundingClientRect();
+          const ref = document.querySelector('#refreshContacts').getBoundingClientRect();
+          const tabs = document.querySelector('#page-groups .management-tabs').getBoundingClientRect();
+          return {searchTop: search.top, searchBottom: search.bottom, refTop: ref.top, tabsTop: tabs.top};
+        }""")
+        assert c_geom["searchBottom"] < c_geom["tabsTop"], c_geom
+        assert abs(c_geom["searchTop"] - c_geom["refTop"]) <= 1.5, c_geom
+
         assert not errors, errors
     finally:
         page.close()
