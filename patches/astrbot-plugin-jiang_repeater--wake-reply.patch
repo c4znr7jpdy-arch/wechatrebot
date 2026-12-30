@@ -1,0 +1,45 @@
+diff --git a/main.py b/main.py
+index d090bc6..212e04d 100644
+--- a/main.py
++++ b/main.py
+@@ -371,4 +371,39 @@ class Main(star.Star):
+             senders,
+             text[:80],
+         )
+-        yield event.plain_result(text)
++        result = event.plain_result(text)
++        sender = getattr(event, "send", None)
++        if callable(sender):
++            # 绑定当前普通消息的 reply id（若存在），避免 bridge 误消费同群其他待回复的 @ 消息目标；
++            # 复读属于已获群授权的非 @ 功能应答，发送期间临时标记 is_at_or_wake_command=True
++            # 以通过“仅被 @ 时回复”群的出站策略，并在 finally 立即还原，避免误唤醒后续 AI 对话插件。
++            msg_id = str(
++                getattr(getattr(event, "message_obj", None), "message_id", "") or ""
++            ).strip()
++            chain = getattr(result, "chain", None)
++            if gid.endswith("@chatroom") and msg_id and isinstance(chain, list):
++                try:
++                    from astrbot.api.message_components import Reply
++
++                    chain.insert(0, Reply(id=msg_id))
++                except Exception:
++                    pass
++            was_wake = bool(getattr(event, "is_at_or_wake_command", False))
++            if gid.endswith("@chatroom"):
++                event.is_at_or_wake_command = True
++            try:
++                await sender(result)
++            except Exception as exc:
++                logger.warning("群 %s 复读发送失败: %s", gid, exc)
++            finally:
++                event.is_at_or_wake_command = was_wake
++            return
++
++        # 兼容仅消费 async generator 的离线测试桩：同样在 yield 期间临时标记 wake 并还原。
++        was_wake = bool(getattr(event, "is_at_or_wake_command", False))
++        if gid.endswith("@chatroom"):
++            event.is_at_or_wake_command = True
++        try:
++            yield result
++        finally:
++            event.is_at_or_wake_command = was_wake
