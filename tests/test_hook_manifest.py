@@ -17,7 +17,8 @@ def test_hook_binary_manifest_matches_hash_pinned_source_entries() -> None:
         if item.get("source") in hook_by_path
     ]
     assert hook["redistribution_approved"] is False
-    assert len(pinned) == 2
+    expected_count = 3 if "4.2.2.13" in hook.get("supported_wechat_versions", []) else 2
+    assert len(pinned) == len(hook["files"]) == expected_count
     for item in pinned:
         assert len(item["sha256"]) == 64
         assert hook_by_path[item["source"]]["sha256"] == item["sha256"]
