@@ -66,15 +66,17 @@ def bridge_config_payload(
     if errors:
         raise ValueError("；".join(errors))
     wechat_path = ""
-    detected_version = str(wechat_version or "").strip() or None
+    detected_version: str | None = None
     if wechat_exe_path:
         selected_path = Path(wechat_exe_path).expanduser()
         if not selected_path.is_absolute():
             raise ValueError("微信主程序路径必须是绝对路径。")
         resolved_wechat = selected_path.resolve()
         wechat_path = str(resolved_wechat)
-        if detected_version is None and resolved_wechat.is_file():
+        if resolved_wechat.is_file():
             detected_version = read_file_version(resolved_wechat)
+    if not detected_version:
+        detected_version = str(wechat_version or "").strip() or None
     hook_backend = hook_backend_for_version(detected_version)
     hook_dll_path = hook_dll_relative_path_for_backend(hook_backend)
     return {
@@ -677,8 +679,14 @@ def _write_runtime_configs_locked(
         raise ValueError("；".join(errors))
     bridge_config = root / "app" / "bridge" / "config.json"
     bridge_payload = _load_object(bridge_config)
-    effective_bridge_version = wechat_version
-    if effective_bridge_version is None and wechat_exe_path:
+    effective_bridge_version: str | None = None
+    if wechat_exe_path:
+        resolved_wechat = Path(wechat_exe_path).expanduser().resolve()
+        if resolved_wechat.is_file():
+            effective_bridge_version = read_file_version(resolved_wechat)
+    if not effective_bridge_version:
+        effective_bridge_version = str(wechat_version or "").strip() or None
+    if not effective_bridge_version and wechat_exe_path:
         saved_path = str(manager_payload.get("wechat_exe_path") or "").strip()
         if saved_path and saved_path == str(Path(wechat_exe_path).expanduser().resolve()):
             effective_bridge_version = str(manager_payload.get("wechat_version") or "").strip() or None
@@ -787,7 +795,7 @@ def _write_runtime_configs_locked(
                 if wechat_exe_path
                 else ""
             ),
-            "wechat_version": wechat_version,
+            "wechat_version": effective_bridge_version,
             "ports": asdict(ports),
         }
     )

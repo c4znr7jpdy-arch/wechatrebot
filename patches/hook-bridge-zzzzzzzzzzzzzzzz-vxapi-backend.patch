@@ -1,5 +1,5 @@
 diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
-index b47218e..9355f63 100644
+index b47218e..b0e38e7 100644
 --- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
 +++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
 @@ -241,24 +241,84 @@ class BridgeApplication:
@@ -354,7 +354,10 @@ index b47218e..9355f63 100644
 -                            "eventDesc",
 -                            "messageDesc",
 -                            "even_desc",
--                        )
++                        names_changed = previous is not None and (
++                            previous.wechat_name != wechat_name
++                            or previous.group_nickname != event.group_nickname
+                         )
 -                        if payload.get(key) not in (None, "")
 -                    )
 -                    if {"memberlist", "member_list"} & callback_keys:
@@ -362,10 +365,7 @@ index b47218e..9355f63 100644
 -                            "ignored unrecognized HOOK group member callback labels=%r keys=%s",
 -                            callback_labels,
 -                            sorted(callback_keys),
-+                        names_changed = previous is not None and (
-+                            previous.wechat_name != wechat_name
-+                            or previous.group_nickname != event.group_nickname
-                         )
+-                        )
 -                    else:
 -                        logger.debug(
 -                            "ignored unknown HOOK callback event_type=%r keys=%s",
@@ -647,7 +647,7 @@ index b47218e..9355f63 100644
                  await self._select_dedicated_hook_api_port()
              await self._ensure_components()
              await self._start_callback_server()
-@@ -2240,7 +2490,36 @@ class BridgeApplication:
+@@ -2240,7 +2490,50 @@ class BridgeApplication:
              )
              await asyncio.sleep(0)
              if self.launch_injector:
@@ -663,14 +663,28 @@ index b47218e..9355f63 100644
 +                        raise RuntimeError("; ".join(preflight_errors))
 +                    assert self.settings.wechat_exe_path is not None
 +                    assert self._vxapi_runtime is not None
++                    logger.info(
++                        "starting vxapi_42213 backend: dll=%s wechat=%s",
++                        self.settings.hook_dll_path,
++                        self.settings.wechat_exe_path,
++                    )
 +                    self._vxapi_runtime.initialize(asyncio.get_running_loop())
 +                    self._vxapi_wechat = await launch_dedicated_wechat(
 +                        self.settings.wechat_exe_path,
 +                        timeout_seconds=self.settings.hook_start_timeout_seconds,
 +                    )
++                    logger.info(
++                        "attaching vxapi.dll to dedicated Weixin pid=%s",
++                        self._vxapi_wechat.pid,
++                    )
 +                    client_id = await self._vxapi_runtime.attach_pid(
 +                        self._vxapi_wechat.pid,
 +                        timeout_seconds=self.settings.hook_start_timeout_seconds,
++                    )
++                    logger.info(
++                        "vxapi_42213 attached successfully: pid=%s client_id=%s",
++                        self._vxapi_wechat.pid,
++                        client_id,
 +                    )
 +                    write_attached_wechat_record(
 +                        self.settings.project_root,
@@ -685,7 +699,7 @@ index b47218e..9355f63 100644
                      if self.settings.allow_existing_hook_reuse:
                          self._hook_ready = True
                          logger.info(
-@@ -2263,9 +2542,10 @@ class BridgeApplication:
+@@ -2263,9 +2556,10 @@ class BridgeApplication:
                      self._injector_watch_task = asyncio.create_task(
                          self._watch_injector(), name="injector-monitor"
                      )
@@ -699,7 +713,7 @@ index b47218e..9355f63 100644
              if (
                  self.group_member_poll_interval_seconds > 0
                  and callable(getattr(self.hook, "get_groups", None))
-@@ -2331,6 +2611,17 @@ class BridgeApplication:
+@@ -2331,6 +2625,17 @@ class BridgeApplication:
          if self.router is not None:
              await self.router.close()
          await self._stop_callback_server()

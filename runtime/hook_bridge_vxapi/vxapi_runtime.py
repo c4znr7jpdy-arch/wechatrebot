@@ -414,12 +414,14 @@ class VxApiRuntime:
 
         event_type = payload.get("type")
         data = payload.get("data")
-        if event_type == 1001 and isinstance(data, Mapping):
-            raw_pid = data.get("pid")
+        if event_type == 1001:
+            data_map = data if isinstance(data, Mapping) else {}
+            raw_pid = data_map.get("pid")
             try:
                 pid = int(raw_pid) if raw_pid not in (None, "") else 0
             except (TypeError, ValueError):
                 pid = 0
+            logger.info("vxapi 1001 ready received: clientId=%s pid=%s", client_id, pid)
             waiter = self._ready_waiters.get(pid)
             if waiter is None and len(self._ready_waiters) == 1:
                 # Some builds may report a slightly different child/parent PID;

@@ -13,6 +13,8 @@ from .wechat_path import (
     SUPPORTED_WECHAT_VERSIONS,
     WechatExecutable,
     discover_wechat_executables,
+    hook_backend_for_version,
+    hook_dll_relative_path_for_backend,
     validate_wechat_executable,
 )
 
@@ -183,6 +185,46 @@ def save_wechat_environment(
     )
 
 
+def wechat_config_matches_environment(
+    install_root: str | Path,
+    environment: WechatEnvironment,
+) -> bool:
+    """Confirm persisted manager and bridge configs match the detected WeChat path, version, and hook backend."""
+    if not environment.path:
+        return False
+    root = Path(install_root).expanduser().resolve()
+    if configured_wechat_path(root) != environment.path:
+        return False
+    expected_version = str(environment.version or "").strip()
+    if expected_version:
+        manager_path = root / "config" / "manager.json"
+        try:
+            manager = json.loads(manager_path.read_text(encoding="utf-8-sig"))
+        except (FileNotFoundError, OSError, UnicodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(manager, dict):
+            return False
+        if str(manager.get("wechat_version") or "").strip() != expected_version:
+            return False
+    bridge_path = root / "app" / "bridge" / "config.json"
+    if bridge_path.is_file():
+        try:
+            bridge = json.loads(bridge_path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return False
+        if not isinstance(bridge, dict):
+            return False
+        if str(bridge.get("wechat_exe_path") or "").strip() != environment.path:
+            return False
+        expected_backend = hook_backend_for_version(expected_version or None)
+        expected_dll = hook_dll_relative_path_for_backend(expected_backend)
+        actual_backend = str(bridge.get("hook_backend") or "").strip().lower()
+        actual_dll = str(bridge.get("hook_dll_path") or "").strip().replace("\\", "/")
+        if actual_backend != expected_backend or actual_dll != expected_dll:
+            return False
+    return True
+
+
 __all__ = [
     "WECHAT_DOWNLOAD_URL",
     "WechatEnvironment",
@@ -190,4 +232,5 @@ __all__ = [
     "inspect_wechat_environment",
     "running_wechat_processes",
     "save_wechat_environment",
+    "wechat_config_matches_environment",
 ]

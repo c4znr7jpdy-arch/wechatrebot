@@ -16,6 +16,7 @@ from .environment import (
     inspect_wechat_environment,
     running_wechat_processes,
     save_wechat_environment,
+    wechat_config_matches_environment,
 )
 from .error_catalog import ErrorCatalog, ErrorDefinition, load_error_catalog
 from .events import EventStore
@@ -552,7 +553,7 @@ class LifecycleController:
             if not environment.environment.ready:
                 return environment
             try:
-                if configured_wechat_path(self.install_root) != self._environment.path:
+                if not wechat_config_matches_environment(self.install_root, self._environment):
                     self._environment_saver(self.install_root, self._environment)
                 preflight_errors = self._preflight(self.install_root)
                 if preflight_errors:

@@ -566,6 +566,9 @@ async def launch_dedicated_wechat(
                     )[0]
                 )
                 snap = new_candidates[chosen_pid]
+                if window_probe_fn is visible_main_windows_by_pid:
+                    # Allow Weixin.dll/Qt UI initialization to settle before VX_AttachByPid.
+                    await asyncio.sleep(0.5)
                 logger.info(
                     "dedicated Weixin 4.2.2.13 instance ready: pid=%s hwnd=0x%X",
                     chosen_pid,
