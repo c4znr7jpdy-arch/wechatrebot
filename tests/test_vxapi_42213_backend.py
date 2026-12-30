@@ -148,12 +148,14 @@ def test_runtime_config_writes_vxapi_backend_for_42213_and_legacy_for_41827(tmp_
     bridge_new = json.loads((install_new / "app/bridge/config.json").read_text("utf-8"))
     assert bridge_new["hook_backend"] == "vxapi_42213"
     assert bridge_new["hook_dll_path"] == "vendor/hook/vxapi.dll"
+    assert bridge_new["video_send_mode"] == "native"
 
     install_old = tmp_path / "install-41827"
     runtime_config.write_runtime_configs(install_old, wechat, wechat_version="4.1.8.27")
     bridge_old = json.loads((install_old / "app/bridge/config.json").read_text("utf-8"))
     assert bridge_old["hook_backend"] == "legacy_41827"
     assert bridge_old["hook_dll_path"] == "vendor/hook/libGLESv1-c2c-video-v2.dll"
+    assert bridge_old["video_send_mode"] == "file"
 
 
 def test_launcher_integrity_verifies_vxapi_dll_and_requires_it_for_42213(tmp_path: Path) -> None:
@@ -963,8 +965,8 @@ async def test_wait_until_wechat_logged_in_defers_until_mutex_and_db_storage(
     mod = staged_bridge_modules.vxapi_launcher
     wechat = mod.LaunchedWechat(pid=21136, creation_time=12345, executable="Weixin.exe")
 
-    mutex_checks = iter([False, False, True])
-    db_checks = iter([False, True])
+    mutex_checks = iter([False, True])
+    db_checks = iter([False, False, True])
     seen_calls: list[str] = []
 
     def fake_mutex(pid: int) -> bool:
@@ -984,7 +986,25 @@ async def test_wait_until_wechat_logged_in_defers_until_mutex_and_db_storage(
         user_mutex_fn=fake_mutex,
         db_storage_fn=fake_db,
     )
-    assert seen_calls == ["mutex:21136", "mutex:21136", "mutex:21136", "db:21136", "db:21136"]
+    assert seen_calls == [
+        "db:21136",
+        "mutex:21136",
+        "db:21136",
+        "mutex:21136",
+        "db:21136",
+    ]
+
+    # Independent db_storage readiness must succeed even if user_mutex is never observed.
+    db_only = iter([False, True])
+    await mod.wait_until_wechat_logged_in(
+        wechat,
+        poll_interval_seconds=0.01,
+        settle_after_db_seconds=0.01,
+        db_wait_timeout_seconds=1.0,
+        alive_fn=lambda pid, ct: pid == 21136 and ct == 12345,
+        user_mutex_fn=lambda _pid: False,
+        db_storage_fn=lambda _pid: next(db_only, True),
+    )
 
     # Exiting WeChat before login must fail fast without hanging.
     with pytest.raises(mod.VxApiLaunchError, match="登录完成前已退出"):
@@ -1390,5 +1410,235 @@ def test_vxapi_group_2001_prefix_stripping_for_revoke_quote_and_media(
     assert attachment is not None and attachment.name == "报告.pdf" and attachment.size == 4096
     cdn = media_mod.extract_file_cdn(file_xml)
     assert cdn is not None and cdn.file_id == "fid_pdf" and cdn.file_type == 5
+
+
+@pytest.mark.asyncio
+async def test_vxapi_v1067_bugfixes_regression(
+    staged_bridge_modules, tmp_path: Path, monkeypatch
+) -> None:
+    """Regression coverage for all v1.0.67 deep-audit bugfixes."""
+    import threading
+    from wechatrebot_manager import uninstaller
+    from wechatrebot_manager.environment import WechatEnvironment, wechat_config_matches_environment
+    from wechatrebot_manager.install_paths import INSTALL_MARKER
+
+    # 1. BridgeState.set_identity preserves bot_avatar across onebot.set_identity(wxid, nickname)
+    state = staged_bridge_modules.state.BridgeState(600, 100)
+    assert state.set_identity("wxid_bot", "小妹", "https://img/avatar.png") is True
+    assert state.bot_avatar == "https://img/avatar.png"
+    assert state.set_identity("wxid_bot", "小妹") is False
+    assert state.bot_avatar == "https://img/avatar.png"
+    assert state.bot_nickname == "小妹"
+    assert state.set_identity("wxid_other", "新号") is True
+    assert state.bot_avatar == ""
+    assert state.set_identity("") is True
+    assert state.bot_nickname == "" and state.bot_avatar == ""
+
+    # 2. vxapi_runtime.attach_pid runs VX_AttachByPid off the event loop and binds
+    #    client_id eagerly when 1001 fires so immediate 1003 -> 10400 never races.
+    attach_thread_ids: list[int] = []
+    client_id_during_1003: list[int | None] = []
+    fake_dll = _FakeVxDll()
+    orig_attach = fake_dll.VX_AttachByPid
+
+    def threaded_attach(pid: int) -> int:
+        attach_thread_ids.append(threading.get_ident())
+        code = orig_attach(pid)
+        fake_dll.emit_data(1, {"type": 1003, "data": {"wxid": "wxid_bot", "nickname": "小妹"}})
+        return code
+
+    fake_dll.VX_AttachByPid = threaded_attach  # type: ignore[method-assign]
+    rt_holder: dict[str, object] = {}
+
+    def on_ev(_cid: int, payload: dict) -> None:
+        if payload.get("type") == 1003:
+            client_id_during_1003.append(rt_holder["rt"].client_id)  # type: ignore[attr-defined]
+
+    rt = staged_bridge_modules.vxapi_runtime.VxApiRuntime(
+        tmp_path / "vxapi.dll", on_event=on_ev, dll_loader=lambda _p: fake_dll
+    )
+    rt_holder["rt"] = rt
+    main_tid = threading.get_ident()
+    cid = await rt.attach_pid(27980, timeout_seconds=5.0)
+    await asyncio.sleep(0.05)
+    assert cid == 1
+    assert attach_thread_ids and attach_thread_ids[0] != main_tid
+    assert client_id_during_1003 == [1]
+
+    # 3. _ensure_vxapi_cdn_initialized retries when 10400 returns status=0 and only caches on status=1.
+    cdn_calls = {"n": 0}
+    cdn_statuses = iter([{"status": 0, "cdn_snapshot": ""}, {"status": 1, "cdn_snapshot": "ok"}])
+
+    class _FakeHookForCdn:
+        async def init_cdn(self) -> dict:
+            cdn_calls["n"] += 1
+            return next(cdn_statuses, {"status": 1})
+
+    app_cdn = staged_bridge_modules.app.BridgeApplication.__new__(staged_bridge_modules.app.BridgeApplication)
+    app_cdn.hook = _FakeHookForCdn()
+    app_cdn._vxapi_cdn_initialized_account = ""
+    await app_cdn._ensure_vxapi_cdn_initialized("wxid_bot", retry_delay_seconds=0.0)
+    assert cdn_calls["n"] == 2
+    assert app_cdn._vxapi_cdn_initialized_account == "wxid_bot"
+    # Cached once status==1
+    await app_cdn._ensure_vxapi_cdn_initialized("wxid_bot", retry_delay_seconds=0.0)
+    assert cdn_calls["n"] == 2
+
+    # When both attempts return status=0, must NOT cache initialized account.
+    app_cdn2 = staged_bridge_modules.app.BridgeApplication.__new__(staged_bridge_modules.app.BridgeApplication)
+    app_cdn2.hook = SimpleNamespace(init_cdn=lambda: asyncio.sleep(0, result={"status": 0}))
+    app_cdn2._vxapi_cdn_initialized_account = ""
+    await app_cdn2._ensure_vxapi_cdn_initialized("wxid_bot", retry_delay_seconds=0.0)
+    assert app_cdn2._vxapi_cdn_initialized_account == ""
+
+    # 4. Inbound wx_type=47 emoji downloads via <emoji cdnurl="https://...">
+    (tmp_path / "vendor/hook").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "vendor/hook/vxapi.dll").write_bytes(b"dll")
+    cfg_path = tmp_path / "cfg_emoji.json"
+    cfg_path.write_text(json.dumps({"hook_dll_path": "vendor/hook/vxapi.dll"}))
+    settings = staged_bridge_modules.config.Settings.load(cfg_path)
+    emoji_src = tmp_path / "downloaded_emoji.png"
+    emoji_src.write_bytes(_sample_png_bytes())
+
+    class _FakeEmojiMedia:
+        def __init__(self) -> None:
+            self.urls: list[str] = []
+
+        async def materialize(self, source: str, suffix: str | None = None) -> Path:
+            del suffix
+            self.urls.append(source)
+            return emoji_src
+
+    emoji_media = _FakeEmojiMedia()
+    emoji_hook = staged_bridge_modules.vxapi_client.VxApiHookClient(rt, tmp_path / "media")
+    emoji_state = staged_bridge_modules.state.BridgeState(600, 100)
+    emoji_state.set_identity("wxid_bot", "小妹")
+    emoji_app = staged_bridge_modules.app.BridgeApplication(
+        settings, launch_injector=False, hook=emoji_hook, media=emoji_media, state=emoji_state
+    )
+    inbound_emoji = staged_bridge_modules.vxapi_events.normalize_vxapi_event(
+        {
+            "type": 2001,
+            "data": {
+                "from_wxid": "wxid_u1",
+                "to_wxid": "wxid_bot",
+                "room_wxid": "",
+                "wx_type": 47,
+                "msg": "",
+                "raw_msg": '<msg><emoji md5="0123456789abcdef0123456789abcdef" len="512" cdnurl="https://emoji.example/sticker.gif?a=1&b=2" /></msg>',
+                "new_msg_id": "6001",
+                "self_sent": False,
+            },
+        },
+        current_bot_wxid="wxid_bot",
+    )[0]
+    prepared_emoji = await emoji_app._prepare_inbound_media(inbound_emoji)
+    assert prepared_emoji.media_path is not None and prepared_emoji.media_path.is_file()
+    assert emoji_media.urls == ["https://emoji.example/sticker.gif?a=1&b=2"]
+    assert emoji_hook._known_emojis.get("0123456789abcdef0123456789abcdef") == 512
+
+    # 5. vxapi_media XML bare '&' fallback & extract_video_cdn raw key pairing
+    media_mod = staged_bridge_modules.vxapi_media
+    em_amp = media_mod.extract_emoji_metadata(
+        '<msg><emoji md5="AABB" len="100" cdnurl="https://e.example/x?k=1&v=2" /></msg>'
+    )
+    assert em_amp is not None and em_amp.cdn_url == "https://e.example/x?k=1&v=2"
+    raw_vid = media_mod.extract_video_cdn(
+        '<msg><videomsg cdnrawvideourl="raw_fid" cdnrawvideoaeskey="raw_key" rawlength="8888" aeskey="std_key" /></msg>'
+    )
+    assert raw_vid == media_mod.InboundCdnDescriptor("raw_fid", "raw_key", 4, 8888, "")
+
+    # 6. vxapi_client edge cases: send_at_text empty wxids / bare at_all, fallback reply <fromusr>, send_file ext
+    dummy_guard = SimpleNamespace(require_hook=lambda _p: None)
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client, "runtime_guard", lambda: dummy_guard)
+    fake_dll.command_responder = lambda req: (
+        {"type": req["type"], "trace": req["trace"], "ok": False, "ret": -2, "msg": "rejected", "data": {}}
+        if req["type"] == 10576
+        else {
+            "type": req["type"],
+            "trace": req["trace"],
+            "ok": True,
+            "ret": 0,
+            "msg": "ok",
+            "data": {
+                "newmsgid": f"m_{req['type']}",
+                "file_id": "fid",
+                "aes_key": "k" * 32,
+                "file_md5": "m" * 32,
+                "file_size": 5,
+                "file_name": "tmp.mp3",
+            },
+        }
+    )
+    await emoji_hook.send_at_text("88@chatroom", "plain text", [])
+    assert fake_dll.sent_commands[-1][1]["type"] == 10502
+    await emoji_hook.send_at_text("88@chatroom", "", ["notify@all"])
+    assert fake_dll.sent_commands[-1][1]["type"] == 10512
+    assert fake_dll.sent_commands[-1][1]["data"]["content"] == " "
+    await emoji_hook.send_reply_text(
+        "88@chatroom",
+        "fallback",
+        staged_bridge_modules.models.ReplyTarget(message_id="123", sender_id="wxid_alice", sender_name="Alice", content="hi"),
+    )
+    xml_10571 = fake_dll.sent_commands[-1][1]["data"]["xml"]
+    assert "<fromusr>88@chatroom</fromusr>" in xml_10571
+    assert "<chatusr>wxid_alice</chatusr>" in xml_10571
+    mp3_file = tmp_path / "song.mp3"
+    mp3_file.write_bytes(b"12345")
+    await emoji_hook.send_file("wxid_u1", mp3_file, file_name="晴天")
+    req_10542 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10542)
+    assert req_10542["data"]["file_name"] == "晴天.mp3" and req_10542["data"]["file_ext"] == "mp3"
+
+    # 7. wechat_config_matches_environment flags stale video_send_mode="file" for vxapi_42213
+    wechat = tmp_path / "Weixin.exe"
+    wechat.write_bytes(b"exe")
+    inst = tmp_path / "inst-video-mode"
+    runtime_config.write_runtime_configs(inst, wechat, wechat_version="4.2.2.13")
+    env_42213 = WechatEnvironment(
+        ready=True, code="10000", title="ok", message="ok", solutions=(),
+        path=str(wechat.resolve()), version="4.2.2.13", source="configured",
+    )
+    assert wechat_config_matches_environment(inst, env_42213) is True
+    bcfg_path = inst / "app/bridge/config.json"
+    bcfg = json.loads(bcfg_path.read_text("utf-8"))
+    bcfg["video_send_mode"] = "file"
+    bcfg_path.write_text(json.dumps(bcfg), encoding="utf-8")
+    assert wechat_config_matches_environment(inst, env_42213) is False
+
+    # 8. uninstaller.stop_installation_processes stops verified vxapi robot WeChat and skips reused PID
+    (inst / INSTALL_MARKER).write_text(json.dumps({"schema_version": 1, "state": "ready"}), encoding="utf-8")
+    var_dir = inst / "app/bridge/var"
+    var_dir.mkdir(parents=True, exist_ok=True)
+    (var_dir / "attached-wechat.json").write_text(
+        json.dumps({"schema_version": 1, "backend": "vxapi_42213", "pid": 32268, "creation_time": 555666}),
+        encoding="utf-8",
+    )
+    terminated: list[tuple[int, int | None]] = []
+    monkeypatch.setattr(uninstaller, "_iter_windows_process_ids", lambda: ())
+    monkeypatch.setattr(
+        launcher,
+        "process_identity",
+        lambda pid: ProcessIdentity(r"D:\Weixin\Weixin.exe", 555666) if pid == 32268 else None,
+    )
+    monkeypatch.setattr(
+        uninstaller,
+        "_terminate_windows_process",
+        lambda pid, expected_creation_time=None: terminated.append((pid, expected_creation_time)) or True,
+    )
+    assert uninstaller.stop_installation_processes(inst) == 1
+    assert terminated == [(32268, 555666)]
+
+    # Mismatched creation_time (PID reused) must NOT be terminated
+    terminated.clear()
+    monkeypatch.setattr(
+        launcher,
+        "process_identity",
+        lambda pid: ProcessIdentity(r"D:\Weixin\Weixin.exe", 999999) if pid == 32268 else None,
+    )
+    assert uninstaller.stop_installation_processes(inst) == 0
+    assert terminated == []
+
+    rt.close()
+
 
 
