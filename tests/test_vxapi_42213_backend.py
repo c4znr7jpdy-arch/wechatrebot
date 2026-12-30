@@ -872,3 +872,86 @@ async def test_vxapi_client_and_bridge_end_to_end(
     assert prepared_ev.media_path is not None and prepared_ev.media_path.is_file()
 
     rt.close()
+
+
+def test_inplace_upgrade_same_wechat_path_resyncs_bridge_to_vxapi(tmp_path: Path, monkeypatch) -> None:
+    """Upgrading WeChat in-place from 4.1.8.27 -> 4.2.2.13 at the same path must rewrite hook_backend."""
+    from wechatrebot_manager.environment import WechatEnvironment, save_wechat_environment, wechat_config_matches_environment
+    from wechatrebot_manager.lifecycle import LifecycleController
+    from wechatrebot_manager.runtime_status import RuntimeSnapshot
+
+    wechat = tmp_path / "Weixin.exe"
+    wechat.write_bytes(b"placeholder")
+    install_root = tmp_path / "install"
+
+    # Seed legacy 1.0.63 / 4.1.8.27 state without hook_backend field.
+    runtime_config.write_runtime_configs(install_root, wechat, wechat_version="4.1.8.27")
+    bridge_cfg_path = install_root / "app" / "bridge" / "config.json"
+    legacy_bridge = json.loads(bridge_cfg_path.read_text("utf-8"))
+    legacy_bridge.pop("hook_backend", None)
+    legacy_bridge["hook_dll_path"] = "vendor/hook/libGLESv1-c2c-video-v2.dll"
+    bridge_cfg_path.write_text(json.dumps(legacy_bridge, indent=2), encoding="utf-8")
+
+    # Simulate in-place WeChat upgrade to 4.2.2.13 at the exact same path.
+    monkeypatch.setattr(runtime_config, "read_file_version", lambda _p: "4.2.2.13")
+    env_42213 = WechatEnvironment(
+        ready=True,
+        code="10000",
+        title="微信环境正常",
+        message="已检测到兼容的微信 4.2.2.13。",
+        solutions=(),
+        path=str(wechat.resolve()),
+        version="4.2.2.13",
+        source="configured",
+    )
+    assert wechat_config_matches_environment(install_root, env_42213) is False
+
+    # Even if another settings saver passes stale "4.1.8.27", real disk PE version "4.2.2.13" wins.
+    runtime_config.write_runtime_configs(install_root, wechat, wechat_version="4.1.8.27")
+    healed_bridge = json.loads(bridge_cfg_path.read_text("utf-8"))
+    healed_manager = json.loads((install_root / "config" / "manager.json").read_text("utf-8"))
+    assert healed_bridge["hook_backend"] == "vxapi_42213"
+    assert healed_bridge["hook_dll_path"] == "vendor/hook/vxapi.dll"
+    assert healed_manager["wechat_version"] == "4.2.2.13"
+    assert wechat_config_matches_environment(install_root, env_42213) is True
+
+    # Reset back to stale legacy config and verify LifecycleController._start_services re-syncs it.
+    bridge_cfg_path.write_text(json.dumps(legacy_bridge, indent=2), encoding="utf-8")
+    stale_manager = json.loads((install_root / "config" / "manager.json").read_text("utf-8"))
+    stale_manager["wechat_version"] = "4.1.8.27"
+    (install_root / "config" / "manager.json").write_text(json.dumps(stale_manager), encoding="utf-8")
+    assert wechat_config_matches_environment(install_root, env_42213) is False
+
+    started: list[str] = []
+
+    class FakeSupervisor:
+        def __init__(self, _cb):
+            self.running = []
+
+        def start(self):
+            started.append("all")
+            return ()
+
+        def start_missing(self, names):
+            started.extend(names)
+            return ()
+
+        def stop(self, timeout_seconds=15):
+            pass
+
+    controller = LifecycleController(
+        install_root,
+        environment_checker=lambda _r: env_42213,
+        environment_saver=save_wechat_environment,
+        snapshotter=lambda: RuntimeSnapshot(False, True, "", hook_ready=True, account_status_available=True),
+        preflight=lambda _r: (),
+        supervisor_factory=FakeSupervisor,
+    )
+    controller._start_services(("new-hook-bridge",))
+    synced_bridge = json.loads(bridge_cfg_path.read_text("utf-8"))
+    synced_manager = json.loads((install_root / "config" / "manager.json").read_text("utf-8"))
+    assert synced_bridge["hook_backend"] == "vxapi_42213"
+    assert synced_bridge["hook_dll_path"] == "vendor/hook/vxapi.dll"
+    assert synced_manager["wechat_version"] == "4.2.2.13"
+    assert started == ["new-hook-bridge"]
+
