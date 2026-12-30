@@ -259,8 +259,13 @@ async def prepare_voice(
     if not resolved.is_file():
         raise VxApiMediaError(f"voice file does not exist: {resolved}")
 
-    raw_bytes = await asyncio.to_thread(resolved.read_bytes)
-    if _is_silk_bytes(raw_bytes[:16]):
+    def _read_header() -> bytes:
+        with resolved.open("rb") as fh:
+            return fh.read(16)
+
+    header = await asyncio.to_thread(_read_header)
+    if _is_silk_bytes(header):
+        raw_bytes = await asyncio.to_thread(resolved.read_bytes)
         duration_ms = max(1000, _silk_duration_ms(raw_bytes))
         if duration_ms > VOICE_MAX_DURATION_MS:
             raise VxApiMediaError(
@@ -496,10 +501,17 @@ async def prepare_video(
         raise
 
 
+_XML_SENDER_PREFIX_RE = re.compile(
+    r"^[^:\s<>]{1,128}:\s*\r?\n(?=\s*(?:<|&lt;))",
+    re.DOTALL,
+)
+
+
 def _parse_xml(raw: str) -> ET.Element | None:
     candidate = str(raw or "").strip()
     if not candidate or len(candidate) > 2 * 1024 * 1024:
         return None
+    candidate = _XML_SENDER_PREFIX_RE.sub("", candidate, count=1).strip()
     if "<!doctype" in candidate.casefold() or "<!entity" in candidate.casefold():
         return None
     for _ in range(5):
@@ -509,7 +521,7 @@ def _parse_xml(raw: str) -> ET.Element | None:
             next_val = unescape(candidate)
             if next_val == candidate:
                 return None
-            candidate = next_val
+            candidate = _XML_SENDER_PREFIX_RE.sub("", next_val, count=1).strip()
     return None
 
 

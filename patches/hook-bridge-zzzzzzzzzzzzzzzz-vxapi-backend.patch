@@ -1,13 +1,17 @@
 diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
-index b47218e..b0e38e7 100644
+index b47218e..d545b85 100644
 --- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
 +++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
-@@ -241,24 +241,84 @@ class BridgeApplication:
+@@ -241,24 +241,192 @@ class BridgeApplication:
          self._polled_group_names: dict[str, str] = {}
          self._injector: subprocess.Popen[bytes] | Any | None = None
          self._injector_output: InjectorOutput | None = None
 +        self._vxapi_runtime: Any | None = None
 +        self._vxapi_wechat: Any | None = None
++        self._vxapi_attach_task: asyncio.Task[None] | None = None
++        self._vxapi_attached = False
++        self._vxapi_cdn_initialized_account = ""
++        self.vxapi_group_member_poll_interval_seconds = 180.0
          self._stop_event = asyncio.Event()
          self._hook_ready = False
  
@@ -34,6 +38,8 @@ index b47218e..b0e38e7 100644
 +    def _handle_vxapi_leave(self, client_id: int) -> None:
 +        logger.info("vxapi client detached clientId=%s", client_id)
 +        self._hook_ready = False
++        self._vxapi_attached = False
++        self._vxapi_cdn_initialized_account = ""
 +        project_root = getattr(getattr(self, "settings", None), "project_root", None)
 +        if project_root is not None:
 +            from .vxapi_launcher import clear_attached_wechat_record
@@ -41,15 +47,117 @@ index b47218e..b0e38e7 100644
 +            clear_attached_wechat_record(project_root)
 +
 +    def _vxapi_is_alive(self) -> bool:
-+        runtime = getattr(self, "_vxapi_runtime", None)
-+        if runtime is not None and not runtime.is_ready:
-+            return False
 +        wechat = getattr(self, "_vxapi_wechat", None)
 +        if wechat is not None and getattr(wechat, "creation_time", 0):
 +            from .vxapi_launcher import is_process_alive
 +
-+            return is_process_alive(wechat.pid, wechat.creation_time)
++            if not is_process_alive(wechat.pid, wechat.creation_time):
++                return False
++        runtime = getattr(self, "_vxapi_runtime", None)
++        if runtime is not None:
++            if wechat is None or getattr(self, "_vxapi_attached", False):
++                if not runtime.is_ready:
++                    return False
 +        return True
++
++    async def _ensure_vxapi_cdn_initialized(self, account_id: str) -> None:
++        init_cdn = getattr(getattr(self, "hook", None), "init_cdn", None)
++        if not callable(init_cdn):
++            return
++        if account_id and getattr(self, "_vxapi_cdn_initialized_account", "") == account_id:
++            return
++        try:
++            data = await init_cdn()
++        except Exception:
++            logger.warning(
++                "vxapi initial 10400 CDN warm-up failed; will retry on media transfer",
++                exc_info=True,
++            )
++            return
++        if account_id:
++            self._vxapi_cdn_initialized_account = account_id
++        logger.info(
++            "vxapi_42213 CDN session initialized: account=%s status=%s",
++            account_id or "<pending>",
++            data.get("status") if isinstance(data, Mapping) else None,
++        )
++
++    async def _attach_vxapi_after_login(self) -> None:
++        from .vxapi_launcher import (
++            wait_until_wechat_logged_in,
++            write_attached_wechat_record,
++        )
++
++        wechat = self._vxapi_wechat
++        runtime = self._vxapi_runtime
++        assert wechat is not None
++        assert runtime is not None
++        logger.info(
++            "waiting for Weixin 4.2.2.13 login before attaching vxapi.dll: pid=%s",
++            wechat.pid,
++        )
++        await wait_until_wechat_logged_in(wechat)
++        logger.info(
++            "Weixin 4.2.2.13 login confirmed; initializing and attaching vxapi.dll: pid=%s",
++            wechat.pid,
++        )
++        runtime.initialize(asyncio.get_running_loop())
++        client_id = await runtime.attach_pid(
++            wechat.pid,
++            timeout_seconds=self.settings.hook_start_timeout_seconds,
++        )
++        self._vxapi_attached = True
++        logger.info(
++            "vxapi_42213 attached post-login: pid=%s client_id=%s",
++            wechat.pid,
++            client_id,
++        )
++        write_attached_wechat_record(
++            self.settings.project_root,
++            wechat,
++            client_id=client_id,
++        )
++        # Allow the native 1003 login push event a short window to populate
++        # identity; fall back to an explicit 10103 query so wxid/avatar/self_wxid
++        # are always synchronized even if 1003 arrived early or lacked avatar.
++        for _ in range(10):
++            if self.state.bot_wxid and getattr(self.state, "bot_avatar", ""):
++                break
++            await asyncio.sleep(0.15)
++        if not self.state.bot_wxid or not getattr(self.state, "bot_avatar", ""):
++            hook = getattr(self, "hook", None)
++            get_profile = getattr(hook, "get_profile", None)
++            if callable(get_profile):
++                try:
++                    profile = await get_profile(
++                        require_license=False,
++                        require_account_scope=False,
++                    )
++                except Exception:
++                    logger.warning(
++                        "vxapi_42213 post-attach 10103 profile lookup failed",
++                        exc_info=True,
++                    )
++                else:
++                    wxid = scalar(profile.get("wxid")).strip()
++                    nickname = scalar(profile.get("nickname")).strip()
++                    avatar = scalar(profile.get("avatar")).strip()
++                    if wxid:
++                        set_self = getattr(hook, "set_self_wxid", None)
++                        if callable(set_self):
++                            set_self(wxid)
++                        if self.state.set_identity(wxid, nickname, avatar):
++                            self._polled_group_members.clear()
++                            self._polled_group_names.clear()
++                        await self.onebot.set_identity(wxid, nickname)
++                        logger.info(
++                            "vxapi_42213 identity synchronized via 10103: "
++                            "wxid=%s nickname=%s has_avatar=%s",
++                            wxid,
++                            nickname,
++                            bool(avatar),
++                        )
++        await self._ensure_vxapi_cdn_initialized(self.state.bot_wxid)
 +
      async def _ensure_components(self) -> None:
          if self.hook is None or self.media is None:
@@ -97,7 +205,7 @@ index b47218e..b0e38e7 100644
          if self.media is None:
              assert self._session is not None
              self.media = MediaStore(
-@@ -460,6 +520,25 @@ class BridgeApplication:
+@@ -460,6 +628,25 @@ class BridgeApplication:
      async def _health_snapshot(self) -> dict[str, object]:
          onebot_connected = bool(getattr(self.onebot, "connected", False))
          heartbeat_fresh = bool(getattr(self.onebot, "heartbeat_fresh", False))
@@ -123,7 +231,7 @@ index b47218e..b0e38e7 100644
          generation = self._native_download_generation
          hook_ready = self._hook_ready
          if hook_ready and not self._hook_check_overlapped_native_download(generation):
-@@ -473,6 +552,7 @@ class BridgeApplication:
+@@ -473,6 +660,7 @@ class BridgeApplication:
              "service_ready": True,
              "status_available": True,
              "hook_ready": hook_ready,
@@ -131,7 +239,7 @@ index b47218e..b0e38e7 100644
              "wechat_logged_in": bool(wechat_identity),
              "wechat_identity": wechat_identity,
              "account_session": f"{_BRIDGE_SESSION}:{getattr(self.state, 'account_epoch', 0)}",
-@@ -570,162 +650,194 @@ class BridgeApplication:
+@@ -570,162 +758,196 @@ class BridgeApplication:
              payload = await self.event_queue.get()
              submitted = False
              try:
@@ -179,6 +287,10 @@ index b47218e..b0e38e7 100644
 +                        continue
 +                    if event.kind == "logout":
 +                        logger.info("WeChat account logged out: %s", event.account_id)
++                        self._vxapi_cdn_initialized_account = ""
++                        set_self = getattr(getattr(self, "hook", None), "set_self_wxid", None)
++                        if callable(set_self):
++                            set_self("")
 +                        self.state.set_identity("", "", "")
                          self._polled_group_members.clear()
                          self._polled_group_names.clear()
@@ -210,6 +322,9 @@ index b47218e..b0e38e7 100644
 +                        data = payload.get("data")
 +                        details = data if isinstance(data, dict) else payload
 +                        avatar = scalar(details.get("head") or details.get("avatar"))
++                        set_self = getattr(getattr(self, "hook", None), "set_self_wxid", None)
++                        if callable(set_self):
++                            set_self(event.account_id)
 +                        if self.state.set_identity(
 +                            event.account_id, event.sender_name, avatar
 +                        ):
@@ -218,12 +333,7 @@ index b47218e..b0e38e7 100644
 +                        await self.onebot.set_identity(
 +                            event.account_id, event.sender_name
 +                        )
-+                        init_cdn = getattr(self.hook, "init_cdn", None)
-+                        if callable(init_cdn):
-+                            try:
-+                                await init_cdn()
-+                            except Exception:
-+                                logger.debug("vxapi initial 10400 CDN warm-up deferred", exc_info=True)
++                        await self._ensure_vxapi_cdn_initialized(event.account_id)
                          continue
 -                    await self._record_inbound_history(event)
 -                elif event.kind == "group_member_update":
@@ -354,10 +464,7 @@ index b47218e..b0e38e7 100644
 -                            "eventDesc",
 -                            "messageDesc",
 -                            "even_desc",
-+                        names_changed = previous is not None and (
-+                            previous.wechat_name != wechat_name
-+                            or previous.group_nickname != event.group_nickname
-                         )
+-                        )
 -                        if payload.get(key) not in (None, "")
 -                    )
 -                    if {"memberlist", "member_list"} & callback_keys:
@@ -365,7 +472,10 @@ index b47218e..b0e38e7 100644
 -                            "ignored unrecognized HOOK group member callback labels=%r keys=%s",
 -                            callback_labels,
 -                            sorted(callback_keys),
--                        )
++                        names_changed = previous is not None and (
++                            previous.wechat_name != wechat_name
++                            or previous.group_nickname != event.group_nickname
+                         )
 -                    else:
 -                        logger.debug(
 -                            "ignored unknown HOOK callback event_type=%r keys=%s",
@@ -468,7 +578,93 @@ index b47218e..b0e38e7 100644
              except AccountChangedError:
                  logger.debug("discarded callback from a previous account session")
              except Exception:
-@@ -1705,9 +1817,18 @@ class BridgeApplication:
+@@ -1184,7 +1406,13 @@ class BridgeApplication:
+         generation = self._native_download_generation
+         if self._hook_check_overlapped_native_download(generation):
+             return 0
+-        groups = await self.hook.get_groups()
++        get_groups_with_members = getattr(
++            getattr(self, "hook", None), "get_groups_with_members", None
++        )
++        if callable(get_groups_with_members):
++            groups = await get_groups_with_members()
++        else:
++            groups = await self.hook.get_groups()
+         ensure_current_account()
+         emitted = 0
+         for raw_group in groups:
+@@ -1199,18 +1427,22 @@ class BridgeApplication:
+             if group_name:
+                 self._polled_group_names[room_id] = group_name
+ 
+-            try:
+-                members = await self.hook.get_group_members(room_id)
+-            except Exception as exc:
+-                if (
+-                    isinstance(exc, (ClientConnectionError, asyncio.TimeoutError))
+-                    and self._hook_check_overlapped_native_download(generation)
+-                ):
+-                    raise
+-                logger.exception(
+-                    "failed to poll HOOK group members room=%s", room_id
+-                )
+-                continue
++            embedded_members = raw_group.get("members")
++            if isinstance(embedded_members, list) and embedded_members:
++                members = embedded_members
++            else:
++                try:
++                    members = await self.hook.get_group_members(room_id)
++                except Exception as exc:
++                    if (
++                        isinstance(exc, (ClientConnectionError, asyncio.TimeoutError))
++                        and self._hook_check_overlapped_native_download(generation)
++                    ):
++                        raise
++                    logger.exception(
++                        "failed to poll HOOK group members room=%s", room_id
++                    )
++                    continue
+             ensure_current_account()
+             if self._hook_check_overlapped_native_download(generation):
+                 break
+@@ -1290,10 +1522,13 @@ class BridgeApplication:
+         # baseline.  Subsequent refreshes provide a fallback when the DLL does
+         # not deliver its documented join/leave callbacks.
+         await asyncio.sleep(min(3.0, self.group_member_poll_interval_seconds))
++        vxapi_polled_once = False
+         while True:
+             generation = self._native_download_generation
+             try:
+                 await self._poll_group_member_changes_once()
++                if self._is_vxapi_backend() and self.state.bot_wxid:
++                    vxapi_polled_once = True
+             except (HookApiError, ClientConnectionError, asyncio.TimeoutError) as exc:
+                 diagnostics = getattr(exc, "diagnostics", {})
+                 overlapping_download = (
+@@ -1310,7 +1545,20 @@ class BridgeApplication:
+                 logger.debug("discarded group poll from a previous account session")
+             except Exception:
+                 logger.exception("HOOK group member polling failed")
+-            await asyncio.sleep(self.group_member_poll_interval_seconds)
++            if self._is_vxapi_backend():
++                if not self.state.bot_wxid:
++                    vxapi_polled_once = False
++                    sleep_seconds = min(2.0, self.group_member_poll_interval_seconds)
++                elif vxapi_polled_once and self.group_member_poll_interval_seconds >= 1.0:
++                    sleep_seconds = max(
++                        self.group_member_poll_interval_seconds,
++                        float(getattr(self, "vxapi_group_member_poll_interval_seconds", 180.0)),
++                    )
++                else:
++                    sleep_seconds = self.group_member_poll_interval_seconds
++                await asyncio.sleep(sleep_seconds)
++            else:
++                await asyncio.sleep(self.group_member_poll_interval_seconds)
+ 
+     def _observe_outgoing_image_receipt(self, payload: Mapping[str, Any], event) -> None:
+         observer = getattr(self.router, "observe_outgoing_image", None)
+@@ -1705,9 +1953,18 @@ class BridgeApplication:
                      candidate.image_type,
                      attempt,
                  )
@@ -490,7 +686,7 @@ index b47218e..b0e38e7 100644
                  logger.info(
                      "inbound image CDN download message=%s imgType=%s response=%s "
                      "actual_size=%s complete=%s",
-@@ -1794,6 +1915,10 @@ class BridgeApplication:
+@@ -1794,6 +2051,10 @@ class BridgeApplication:
                  self._discard_media(destination, event.message_id)
                  logger.warning("quoted image download failed for message %s", event.message_id)
                  return event
@@ -501,7 +697,7 @@ index b47218e..b0e38e7 100644
              video_metadata = (
                  self._video_xml_metadata(data) if event.message_type == 43 else {}
              )
-@@ -2103,6 +2228,114 @@ class BridgeApplication:
+@@ -2103,6 +2364,114 @@ class BridgeApplication:
              logger.exception("HOOK media download failed for message %s", event.message_id)
          return event
  
@@ -616,7 +812,18 @@ index b47218e..b0e38e7 100644
      async def _periodic_media_cleanup(self) -> None:
          next_media_cleanup = 0.0
          while True:
-@@ -2220,12 +2453,29 @@ class BridgeApplication:
+@@ -2186,7 +2555,9 @@ class BridgeApplication:
+         watchers = critical_tasks | {
+             task
+             for task in (
+-                self._injector_watch_task, self._hook_watch_task,
++                self._injector_watch_task,
++                self._hook_watch_task,
++                getattr(self, "_vxapi_attach_task", None),
+                 getattr(getattr(self, "_injector_output", None), "task", None),
+             )
+             if task is not None
+@@ -2220,12 +2591,29 @@ class BridgeApplication:
                  stop_wait.cancel()
                  await asyncio.gather(stop_wait, return_exceptions=True)
  
@@ -647,7 +854,7 @@ index b47218e..b0e38e7 100644
                  await self._select_dedicated_hook_api_port()
              await self._ensure_components()
              await self._start_callback_server()
-@@ -2240,7 +2490,50 @@ class BridgeApplication:
+@@ -2240,7 +2628,40 @@ class BridgeApplication:
              )
              await asyncio.sleep(0)
              if self.launch_injector:
@@ -668,38 +875,28 @@ index b47218e..b0e38e7 100644
 +                        self.settings.hook_dll_path,
 +                        self.settings.wechat_exe_path,
 +                    )
-+                    self._vxapi_runtime.initialize(asyncio.get_running_loop())
++                    self._vxapi_attached = False
 +                    self._vxapi_wechat = await launch_dedicated_wechat(
 +                        self.settings.wechat_exe_path,
 +                        timeout_seconds=self.settings.hook_start_timeout_seconds,
 +                    )
-+                    logger.info(
-+                        "attaching vxapi.dll to dedicated Weixin pid=%s",
-+                        self._vxapi_wechat.pid,
-+                    )
-+                    client_id = await self._vxapi_runtime.attach_pid(
-+                        self._vxapi_wechat.pid,
-+                        timeout_seconds=self.settings.hook_start_timeout_seconds,
-+                    )
-+                    logger.info(
-+                        "vxapi_42213 attached successfully: pid=%s client_id=%s",
-+                        self._vxapi_wechat.pid,
-+                        client_id,
-+                    )
 +                    write_attached_wechat_record(
 +                        self.settings.project_root,
 +                        self._vxapi_wechat,
-+                        client_id=client_id,
++                        client_id=0,
 +                    )
 +                    self._hook_ready = True
 +                    self._hook_watch_task = asyncio.create_task(
 +                        self._watch_vxapi_process(), name="vxapi-wechat-monitor"
 +                    )
++                    self._vxapi_attach_task = asyncio.create_task(
++                        self._attach_vxapi_after_login(), name="vxapi-login-attach"
++                    )
 +                elif await self._hook_api_accepting_connections():
                      if self.settings.allow_existing_hook_reuse:
                          self._hook_ready = True
                          logger.info(
-@@ -2263,9 +2556,10 @@ class BridgeApplication:
+@@ -2263,9 +2684,10 @@ class BridgeApplication:
                      self._injector_watch_task = asyncio.create_task(
                          self._watch_injector(), name="injector-monitor"
                      )
@@ -713,7 +910,23 @@ index b47218e..b0e38e7 100644
              if (
                  self.group_member_poll_interval_seconds > 0
                  and callable(getattr(self.hook, "get_groups", None))
-@@ -2331,6 +2625,17 @@ class BridgeApplication:
+@@ -2305,6 +2727,7 @@ class BridgeApplication:
+             self._cleanup_task,
+             self._injector_watch_task,
+             self._hook_watch_task,
++            getattr(self, "_vxapi_attach_task", None),
+             getattr(self, "_hook_probe_task", None),
+             self._group_member_watch_task,
+         ):
+@@ -2321,6 +2744,7 @@ class BridgeApplication:
+                 self._cleanup_task,
+                 self._injector_watch_task,
+                 self._hook_watch_task,
++                getattr(self, "_vxapi_attach_task", None),
+                 getattr(self, "_hook_probe_task", None),
+                 self._group_member_watch_task,
+             )
+@@ -2331,6 +2755,17 @@ class BridgeApplication:
          if self.router is not None:
              await self.router.close()
          await self._stop_callback_server()
@@ -806,8 +1019,28 @@ index f49cdda..fa6ebbd 100644
              if not candidate.is_file():
                  errors.append(f"{label} does not exist: {candidate}")
          return errors
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py b/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
+index 5c63051..5d06e29 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
+@@ -75,7 +75,14 @@ def decode_outbound(
+         elif segment_type in {"record", "voice"}:
+             commands.append(OutboundCommand(kind="voice", target=target, source=source))
+         elif segment_type == "file":
+-            commands.append(OutboundCommand(kind="file", target=target, source=source))
++            commands.append(
++                OutboundCommand(
++                    kind="file",
++                    target=target,
++                    source=source,
++                    title=str(data.get("name", "") or ""),
++                )
++            )
+         elif segment_type in {"xml", "app_xml"}:
+             content = str(data.get("data", data.get("content", "")))
+             commands.append(
 diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
-index df74566..ac36206 100644
+index df74566..e513125 100644
 --- a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
 +++ b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
 @@ -343,6 +343,11 @@ class OneBotActionRouter:
@@ -822,8 +1055,14 @@ index df74566..ac36206 100644
              video_trace = uuid.uuid4().hex[:12]
              stage = "materialize"
              logger.info(
-@@ -476,9 +481,13 @@ class OneBotActionRouter:
+@@ -474,11 +479,19 @@ class OneBotActionRouter:
+         if command.kind == "image":
+             return await self.hook.send_image(command.target, path)
          if command.kind == "file":
++            if command.title and getattr(self.hook, "backend_name", "") == "vxapi_42213":
++                return await self.hook.send_file(
++                    command.target, path, file_name=command.title
++                )
              return await self.hook.send_file(command.target, path)
          if command.kind == "emotion":
 +            if getattr(self.hook, "backend_name", "") == "vxapi_42213":
@@ -836,3 +1075,73 @@ index df74566..ac36206 100644
              prepare_voice = getattr(self.media, "prepare_voice", None)
              voice_path = (
                  await prepare_voice(path)
+@@ -953,13 +966,55 @@ class OneBotActionRouter:
+                         {
+                             "type": "file",
+                             "data": {
+-                                "file": params.get("file") or params.get("url") or ""
++                                "file": params.get("file") or params.get("url") or "",
++                                "name": params.get("name") or "",
++                            },
++                        }
++                    ],
++                },
++                echo,
++            )
++        if action == "upload_private_file":
++            return await self._send_message(
++                "send_private_msg",
++                {
++                    "user_id": str(params.get("user_id") or ""),
++                    "_wechatrebot_delivery": params.get("_wechatrebot_delivery"),
++                    "_wechatrebot_wake": params.get("_wechatrebot_wake"),
++                    "message": [
++                        {
++                            "type": "file",
++                            "data": {
++                                "file": params.get("file") or params.get("url") or "",
++                                "name": params.get("name") or "",
+                             },
+                         }
+                     ],
+                 },
+                 echo,
+             )
++        if action in {"send_poke", "group_poke", "friend_poke"}:
++            send_pat = getattr(self.hook, "send_pat", None)
++            if not callable(send_pat):
++                return self._failed(f"unsupported action: {action}", echo, 1404)
++            user_id = str(params.get("user_id") or params.get("target_id") or "").strip()
++            raw_group = str(params.get("group_id") or "").strip()
++            room_id = _normalize_group_id(raw_group) if raw_group else ""
++            if not user_id:
++                return self._failed("user_id is required", echo, 10003)
++            if room_id:
++                decision = await self.outbound_policy.authorize(
++                    self.state.bot_wxid,
++                    room_id,
++                    delivery=str(params.get("_wechatrebot_delivery") or "proactive"),
++                    wake=bool(_safe_boolean(params.get("_wechatrebot_wake"))),
++                )
++                if not decision.allowed:
++                    return self._failed(decision.message, echo, 1403)
++            result = await send_pat(user_id, room_id)
++            return self._ok(None, echo) if result.ok else self._failed(
++                result.error or "HOOK pat failed", echo
++            )
+         if action == "upload_file":
+             source = str(params.get("file") or params.get("url") or "")
+             try:
+@@ -1131,10 +1186,10 @@ class OneBotActionRouter:
+                     "group_id": room_id,
+                     "user_id": _value(item, "wxid", "userName", "user_id"),
+                     "nickname": _value(item, "nickname", "nickName"),
+-                    "card": _value(item, "displayName", "card"),
++                    "card": _value(item, "displayName", "display_name", "card"),
+                     "sex": "unknown",
+                     "age": 0,
+-                    "role": "member",
++                    "role": "admin" if item.get("is_admin") else "member",
+                     "avatar": _value(
+                         item,
+                         "avatar",

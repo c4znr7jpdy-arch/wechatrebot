@@ -82,6 +82,46 @@ def _format_at_content(text: str, members: Sequence[str]) -> str:
     return f"{prefix} {stripped}" if stripped else prefix
 
 
+def _normalize_member_record(member: Mapping[str, Any]) -> dict[str, Any]:
+    record = dict(member)
+    wxid = str(record.get("wxid") or record.get("userName") or "").strip()
+    nickname = str(record.get("nickname") or record.get("nickName") or "").strip()
+    display_name = str(
+        record.get("display_name") or record.get("displayName") or ""
+    ).strip()
+    avatar = str(record.get("avatar") or record.get("smallHeadImgUrl") or "").strip()
+    if wxid:
+        record.setdefault("userName", wxid)
+        record.setdefault("user_id", wxid)
+    if nickname:
+        record.setdefault("nickName", nickname)
+    if display_name:
+        record.setdefault("displayName", display_name)
+    if avatar:
+        record.setdefault("smallHeadImgUrl", avatar)
+        record.setdefault("bigHeadImgUrl", avatar)
+    return record
+
+
+def _normalize_contact_record(contact: Mapping[str, Any]) -> dict[str, Any]:
+    record = dict(contact)
+    wxid = str(record.get("wxid") or record.get("userName") or "").strip()
+    nickname = str(record.get("nickname") or record.get("nickName") or "").strip()
+    remark = str(record.get("remark") or record.get("remarkName") or "").strip()
+    avatar = str(record.get("avatar") or record.get("smallHeadImgUrl") or "").strip()
+    if wxid:
+        record.setdefault("userName", wxid)
+        record.setdefault("user_id", wxid)
+    if nickname:
+        record.setdefault("nickName", nickname)
+    if remark:
+        record.setdefault("remarkName", remark)
+    if avatar:
+        record.setdefault("smallHeadImgUrl", avatar)
+        record.setdefault("bigHeadImgUrl", avatar)
+    return record
+
+
 def _normalize_room_record(room: Mapping[str, Any]) -> dict[str, Any]:
     record = dict(room)
     room_wxid = str(record.get("room_wxid") or record.get("wxid") or "").strip()
@@ -89,7 +129,28 @@ def _normalize_room_record(room: Mapping[str, Any]) -> dict[str, Any]:
         record.setdefault("group_id", room_wxid)
         record.setdefault("wxid", room_wxid)
         record.setdefault("userName", room_wxid)
+    members = record.get("members")
+    if isinstance(members, list):
+        record["members"] = [
+            _normalize_member_record(item)
+            for item in members
+            if isinstance(item, Mapping)
+        ]
     return record
+
+
+def _is_cdn_session_error(detail: str) -> bool:
+    folded = str(detail or "").casefold()
+    return any(
+        token in folded
+        for token in ("10400", "snapshot", "凭据", "cdn 会话", "cdn会话", "未初始化")
+    )
+
+
+def _sanitize_upload_filename(name: str) -> str:
+    cleaned = Path(str(name or "").replace("\\", "/")).name.strip(" .")
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", cleaned).strip(" .")
+    return cleaned
 
 
 class VxApiHookClient:
@@ -117,6 +178,10 @@ class VxApiHookClient:
             self.timeout, float(video_upload_timeout_seconds)
         )
         self._known_emojis: OrderedDict[str, int] = OrderedDict()
+        self._self_wxid: str = ""
+
+    def set_self_wxid(self, wxid: str) -> None:
+        self._self_wxid = str(wxid or "").strip()
 
     @property
     def in_flight_requests(self) -> int:
@@ -175,11 +240,23 @@ class VxApiHookClient:
         *,
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        raw = await self._call(
-            10410,
-            payload,
-            timeout=timeout or max(self.timeout, 60.0),
-        )
+        effective_timeout = timeout or max(self.timeout, 60.0)
+        raw = await self._call(10410, payload, timeout=effective_timeout)
+        if raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0:
+            return _as_dict(raw.get("data"))
+        detail = str(raw.get("msg") or f"ret={raw.get('ret')}")
+        if _is_cdn_session_error(detail):
+            logger.warning(
+                "vxapi 10410 upload reported CDN session error (%s); "
+                "re-initializing 10400 and retrying once",
+                detail,
+            )
+            try:
+                await self.init_cdn()
+            except Exception:
+                logger.warning("vxapi 10400 recovery call failed", exc_info=True)
+            else:
+                raw = await self._call(10410, payload, timeout=effective_timeout)
         return self._require_ok_data(10410, raw)
 
     async def send_text(self, wxid: str, text: str) -> SendResult:
@@ -190,15 +267,16 @@ class VxApiHookClient:
         self, wxid: str, text: str, target: ReplyTarget
     ) -> SendResult:
         if target.message_id:
+            raw_msg_id = str(target.message_id).strip()
+            req_payload: dict[str, Any] = {
+                "to_wxid": wxid,
+                "content": text,
+                "newmsgid": int(raw_msg_id) if raw_msg_id.isdigit() else raw_msg_id,
+            }
+            if self._self_wxid:
+                req_payload["self_wxid"] = self._self_wxid
             try:
-                raw = await self._call(
-                    10576,
-                    {
-                        "to_wxid": wxid,
-                        "content": text,
-                        "newmsgid": str(target.message_id),
-                    },
-                )
+                raw = await self._call(10576, req_payload)
                 result = _parse_vx_send_result(raw, target=wxid)
                 if result.ok:
                     return result
@@ -291,7 +369,9 @@ class VxApiHookClient:
         finally:
             prepared.cleanup()
 
-    async def send_file(self, wxid: str, path: Path) -> SendResult:
+    async def send_file(
+        self, wxid: str, path: Path, *, file_name: str = ""
+    ) -> SendResult:
         resolved = path.expanduser().resolve()
         uploaded = await self._upload_media(
             {
@@ -302,15 +382,20 @@ class VxApiHookClient:
             },
             timeout=self.video_upload_timeout_seconds,
         )
-        file_name = str(uploaded.get("file_name") or resolved.name)
-        file_ext = resolved.suffix.lstrip(".")
+        preferred_name = _sanitize_upload_filename(file_name)
+        effective_name = (
+            preferred_name
+            or str(uploaded.get("file_name") or "").strip()
+            or resolved.name
+        )
+        file_ext = Path(effective_name).suffix.lstrip(".") or resolved.suffix.lstrip(".")
         send_req = {
             "to_wxid": wxid,
             "cdn_handle": str(uploaded.get("file_id") or ""),
             "aes_key": str(uploaded.get("aes_key") or ""),
             "file_md5": str(uploaded.get("file_md5") or ""),
             "file_size": _as_int(uploaded.get("file_size")) or resolved.stat().st_size,
-            "file_name": file_name,
+            "file_name": effective_name,
             "file_ext": file_ext,
         }
         raw = await self._call(10542, send_req)
@@ -431,7 +516,6 @@ class VxApiHookClient:
         url: str,
     ) -> SendResult:
         xml = (
-            "<msg>"
             '<appmsg appid="" sdkver="0">'
             f"<title>{_xml_field(title)}</title>"
             f"<des>{_xml_field(description)}</des>"
@@ -445,7 +529,6 @@ class VxApiHookClient:
             "<appattach><totallen>0</totallen><attachid></attachid>"
             "<fileext></fileext></appattach>"
             "</appmsg>"
-            "</msg>"
         )
         return await self.send_app_xml(wxid, xml, 5)
 
@@ -456,6 +539,16 @@ class VxApiHookClient:
         raw = await self._call(10571, {"to_wxid": wxid, "xml": content})
         return _parse_vx_send_result(raw, target=wxid)
 
+    async def send_pat(self, wxid: str, room_id: str = "") -> SendResult:
+        payload: dict[str, Any] = {
+            "wxid": wxid,
+            "room_wxid": room_id,
+        }
+        if self._self_wxid:
+            payload["self_wxid"] = self._self_wxid
+        raw = await self._call(10581, payload)
+        return _parse_vx_send_result(raw, target=room_id or wxid)
+
     async def recall(
         self, message_id: str, create_time: int, to_user_name: str
     ) -> SendResult:
@@ -465,13 +558,27 @@ class VxApiHookClient:
         }
         if create_time > 0:
             payload["create_time"] = int(create_time)
+        if self._self_wxid:
+            payload["self_wxid"] = self._self_wxid
         raw = await self._call(10582, payload)
         return _parse_vx_send_result(raw, target=to_user_name)
 
-    async def get_profile(self) -> dict[str, Any]:
-        raw = await self._call(10103, {})
+    async def get_profile(
+        self,
+        *,
+        require_license: bool = True,
+        require_account_scope: bool = True,
+    ) -> dict[str, Any]:
+        raw = await self._call(
+            10103,
+            {},
+            require_license=require_license,
+            require_account_scope=require_account_scope,
+        )
         data = self._require_ok_data(10103, raw)
         wxid = str(data.get("wxid") or "").strip()
+        if wxid:
+            self._self_wxid = wxid
         nickname = str(data.get("nickname") or "").strip()
         alias = str(data.get("alias") or "").strip()
         avatar = str(data.get("avatar") or "").strip()
@@ -502,7 +609,11 @@ class VxApiHookClient:
         friends = data.get("friends")
         if not isinstance(friends, list):
             raise HookApiError("vxapi:10201", None, "friends list missing")
-        return [dict(item) for item in friends if isinstance(item, Mapping)]
+        return [
+            _normalize_contact_record(item)
+            for item in friends
+            if isinstance(item, Mapping)
+        ]
 
     async def get_groups(self) -> list[dict[str, Any]]:
         try:
@@ -516,6 +627,21 @@ class VxApiHookClient:
         del force_refresh
         raw = await self._call(
             10301, {"detail_type": 0}, timeout=max(self.timeout, 30.0)
+        )
+        data = self._require_ok_data(10301, raw)
+        rooms = data.get("rooms")
+        if not isinstance(rooms, list):
+            raise HookApiError("vxapi:10301", None, "rooms list missing")
+        return [
+            _normalize_room_record(item)
+            for item in rooms
+            if isinstance(item, Mapping)
+        ]
+
+    async def get_groups_with_members(self) -> list[dict[str, Any]]:
+        """Fetch all rooms and their full member rosters in one 10301 batch call."""
+        raw = await self._call(
+            10301, {"detail_type": 2}, timeout=max(self.timeout, 30.0)
         )
         data = self._require_ok_data(10301, raw)
         rooms = data.get("rooms")
@@ -541,7 +667,11 @@ class VxApiHookClient:
         members = data.get("members")
         if not isinstance(members, list):
             raise HookApiError("vxapi:10310", None, "members list missing")
-        return [dict(item) for item in members if isinstance(item, Mapping)]
+        return [
+            _normalize_member_record(item)
+            for item in members
+            if isinstance(item, Mapping)
+        ]
 
     async def get_group_detail_members(self, room_id: str) -> list[dict[str, Any]]:
         return await self.get_group_members(room_id)
@@ -576,7 +706,7 @@ class VxApiHookClient:
             raw = await self._call(10310, {"room_wxid": wxid})
             return _normalize_room_record(self._require_ok_data(10310, raw))
         raw = await self._call(10211, {"wxid": wxid})
-        return self._require_ok_data(10211, raw)
+        return _normalize_contact_record(self._require_ok_data(10211, raw))
 
     async def download_cdn(
         self,
@@ -604,4 +734,20 @@ class VxApiHookClient:
             if int(image_type) in {4, 5}
             else max(self.timeout, 30.0)
         )
-        return await self._call(10420, payload, timeout=effective_timeout)
+        raw = await self._call(10420, payload, timeout=effective_timeout)
+        if raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0:
+            return raw
+        detail = str(raw.get("msg") or "")
+        if _is_cdn_session_error(detail):
+            logger.warning(
+                "vxapi 10420 download reported CDN session error (%s); "
+                "re-initializing 10400 and retrying once",
+                detail,
+            )
+            try:
+                await self.init_cdn()
+            except Exception:
+                logger.warning("vxapi 10400 recovery call failed", exc_info=True)
+            else:
+                raw = await self._call(10420, payload, timeout=effective_timeout)
+        return raw

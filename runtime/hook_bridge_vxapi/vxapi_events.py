@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 import time
 from typing import Any
 
@@ -45,6 +46,21 @@ def _is_ignored_private_sender(conversation_id: str) -> bool:
     return False
 
 
+_GROUP_XML_SENDER_PREFIX_RE = re.compile(
+    r"^([^:\s<>]{1,128}):\s*\r?\n(?=\s*(?:<|&lt;|\S))",
+    re.DOTALL,
+)
+_IGNORED_SYSTEM_WX_TYPES = frozenset({37, 51, 128})
+
+
+def _split_group_raw_prefix(raw_msg: str) -> tuple[str, str]:
+    """Strip ``wxid_sender:\\n`` that WeChat prepends to group XML payloads."""
+    match = _GROUP_XML_SENDER_PREFIX_RE.match(raw_msg)
+    if match is None:
+        return "", raw_msg
+    return match.group(1).strip(), raw_msg[match.end() :]
+
+
 def _normalize_2001(
     payload: Mapping[str, Any],
     data: Mapping[str, Any],
@@ -74,33 +90,59 @@ def _normalize_2001(
         else ()
     )
 
-    is_group = bool(room_wxid)
-    conversation_id = room_wxid if is_group else (to_wxid if self_sent else from_wxid)
-    sender_id = from_wxid
-    account_id = current_bot_wxid or (from_wxid if self_sent else to_wxid)
-    content = msg_text if wx_type == 1 else (raw_msg or msg_text)
+    is_group = (
+        bool(room_wxid)
+        or from_wxid.endswith("@chatroom")
+        or (self_sent and to_wxid.endswith("@chatroom"))
+    )
+    conversation_id = room_wxid or (
+        to_wxid if (self_sent and to_wxid) else from_wxid
+    )
+    account_id = current_bot_wxid or (
+        from_wxid if (self_sent and not from_wxid.endswith("@chatroom")) else to_wxid
+    )
 
-    # Embed legacy-compatible XML keys under raw["data"] so existing downstream
-    # helpers (inbound_image, inbound_file, inbound_card, history_original)
+    prefix_sender = ""
+    clean_raw_msg = raw_msg
+    if is_group and raw_msg:
+        prefix_sender, clean_raw_msg = _split_group_raw_prefix(raw_msg)
+
+    if self_sent:
+        sender_id = from_wxid or account_id
+    elif is_group and (
+        not from_wxid
+        or from_wxid == conversation_id
+        or from_wxid.endswith("@chatroom")
+    ):
+        sender_id = prefix_sender or from_wxid
+    else:
+        sender_id = from_wxid
+
+    content = msg_text if wx_type == 1 else (clean_raw_msg or msg_text)
+
+    # Embed legacy-compatible XML keys under raw["data"] with group sender
+    # prefixes already stripped so downstream XML parsers (inbound_image,
+    # inbound_file, inbound_card, parse_quoted_message, history_original)
     # operate seamlessly on 4.2.2.13 events.
     compat_data: dict[str, Any] = dict(data)
-    compat_data.setdefault("content", content)
-    compat_data.setdefault("real_content", content)
-    if raw_msg:
-        compat_data.setdefault("content_xml", raw_msg)
+    if clean_raw_msg:
+        compat_data["raw_msg"] = clean_raw_msg
+        compat_data["content_xml"] = clean_raw_msg
+    compat_data["content"] = content
+    compat_data["real_content"] = content
     compat_data.setdefault("msgType", wx_type)
     compat_data.setdefault("newMsgId", new_msg_id)
     compat_data.setdefault("msgId", msg_id)
     compat_data.setdefault("createTime", create_time)
-    compat_data.setdefault("fromUserName", conversation_id)
-    compat_data.setdefault("toUserName", account_id)
+    compat_data["fromUserName"] = conversation_id
+    compat_data["toUserName"] = account_id
     compat_raw: dict[str, Any] = {
         **payload,
         "account_wxid": account_id,
         "data": compat_data,
     }
 
-    if wx_type == 37:
+    if wx_type in _IGNORED_SYSTEM_WX_TYPES:
         return [
             NormalizedEvent(
                 kind="ignored",
@@ -121,7 +163,8 @@ def _normalize_2001(
 
     if wx_type in {10000, 10002}:
         mentions = ()
-        pat = extract_pat_participants(raw_msg or content)
+        xml_body = clean_raw_msg or content
+        pat = extract_pat_participants(xml_body)
         if pat is not None and account_id and pat[1] == account_id and not self_sent:
             pat_sender, _patted = pat
             sender_id = pat_sender or sender_id
@@ -129,7 +172,7 @@ def _normalize_2001(
             content = "[拍一拍]"
             mentions = (account_id,) if is_group else ()
             kind = "message"
-        elif "<revokemsg" in (raw_msg or content).casefold():
+        elif "<revokemsg" in xml_body.casefold():
             kind = "history"
         else:
             kind = "ignored"

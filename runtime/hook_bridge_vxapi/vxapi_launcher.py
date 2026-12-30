@@ -21,6 +21,7 @@ WECHAT_INSTANCE_MUTEX_NAMES = (
     "XWeChat_App_Instance_Identity_Mutex_Name",
     "_WeChat_App_Instance_Identity_Mutex_Name",
 )
+WECHAT_USER_IDENTITY_MUTEX_SUFFIX = "_WeChat_Win_User_Identity_Mutex_Name"
 ATTACHED_WECHAT_FILENAME = "attached-wechat.json"
 
 _PROCESS_DUP_HANDLE = 0x0040
@@ -33,6 +34,11 @@ _STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
 _TH32CS_SNAPPROCESS = 0x00000002
 _GW_OWNER = 4
 _STILL_ACTIVE = 259
+_FILE_TYPE_DISK = 1
+_GENERIC_READ = 0x80000000
+_FILE_SHARE_ALL = 0x00000007
+_OPEN_EXISTING = 3
+_INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 
 
 class VxApiLaunchError(RuntimeError):
@@ -345,7 +351,7 @@ def _query_handle_object_name(local_handle: int) -> str:
         return ""
 
 
-def _discover_mutant_type_index(
+def _discover_object_type_index(
     handles: Sequence[tuple[int, int, int]],
     probe_handle: int,
 ) -> int | None:
@@ -354,6 +360,278 @@ def _discover_mutant_type_index(
         if pid == my_pid and handle_value == probe_handle:
             return type_index
     return None
+
+
+def _discover_mutant_type_index(
+    handles: Sequence[tuple[int, int, int]],
+    probe_handle: int,
+) -> int | None:
+    return _discover_object_type_index(handles, probe_handle)
+
+
+def has_logged_in_user_mutex(
+    pid: int,
+    *,
+    mutex_suffix: str = WECHAT_USER_IDENTITY_MUTEX_SUFFIX,
+) -> bool:
+    """Return True if the target Weixin.exe holds a logged-in user identity mutex.
+
+    WeChat 4.2.2.13 creates ``<user>_WeChat_Win_User_Identity_Mutex_Name`` only
+    after the user completes login. Filtering strictly by the OS Mutant
+    ObjectTypeIndex avoids ever calling NtQueryObject on pipes or sockets.
+    """
+    if not _is_windows() or int(pid) <= 0:
+        return False
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.DuplicateHandle.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    kernel32.DuplicateHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    probe = kernel32.CreateMutexW(None, False, None)
+    if not probe:
+        return False
+    try:
+        handles = _query_system_extended_handles()
+        mutant_type_index = _discover_object_type_index(handles, int(probe))
+    except OSError:
+        logger.debug("failed to query handles for user login mutex check", exc_info=True)
+        return False
+    finally:
+        kernel32.CloseHandle(probe)
+
+    if mutant_type_index is None:
+        return False
+
+    target_pid = int(pid)
+    remote_handles = [
+        handle_value
+        for h_pid, handle_value, type_index in handles
+        if h_pid == target_pid and type_index == mutant_type_index
+    ]
+    if not remote_handles:
+        return False
+
+    remote_proc = kernel32.OpenProcess(_PROCESS_DUP_HANDLE, False, target_pid)
+    if not remote_proc:
+        return False
+
+    current_proc = kernel32.GetCurrentProcess()
+    suffix_folded = mutex_suffix.casefold()
+    try:
+        for handle_value in remote_handles:
+            dup = wintypes.HANDLE()
+            if not kernel32.DuplicateHandle(
+                remote_proc,
+                wintypes.HANDLE(handle_value),
+                current_proc,
+                ctypes.byref(dup),
+                0,
+                False,
+                _DUPLICATE_SAME_ACCESS,
+            ):
+                continue
+            try:
+                name = _query_handle_object_name(int(dup.value))
+            finally:
+                kernel32.CloseHandle(dup)
+            leaf = name.rsplit("\\", 1)[-1].casefold()
+            if leaf.endswith(suffix_folded) and len(leaf) > len(suffix_folded):
+                return True
+    finally:
+        kernel32.CloseHandle(remote_proc)
+    return False
+
+
+def has_open_db_storage(pid: int) -> bool:
+    """Return True if the target Weixin.exe has opened any disk file in ``db_storage``.
+
+    Uses ``GetFileType(dup) == FILE_TYPE_DISK`` before calling
+    ``GetFinalPathNameByHandleW`` so named pipes/devices are never queried and
+    cannot block.
+    """
+    if not _is_windows() or int(pid) <= 0:
+        return False
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetCurrentProcess.argtypes = []
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.DuplicateHandle.argtypes = [
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.HANDLE),
+        wintypes.DWORD,
+        wintypes.BOOL,
+        wintypes.DWORD,
+    ]
+    kernel32.DuplicateHandle.restype = wintypes.BOOL
+    kernel32.GetFileType.argtypes = [wintypes.HANDLE]
+    kernel32.GetFileType.restype = wintypes.DWORD
+    kernel32.GetFinalPathNameByHandleW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.LPWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFinalPathNameByHandleW.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    probe = kernel32.CreateFileW(
+        "\\\\.\\NUL",
+        _GENERIC_READ,
+        _FILE_SHARE_ALL,
+        None,
+        _OPEN_EXISTING,
+        0,
+        None,
+    )
+    if not probe or probe == _INVALID_HANDLE_VALUE:
+        return False
+    try:
+        handles = _query_system_extended_handles()
+        file_type_index = _discover_object_type_index(handles, int(probe))
+    except OSError:
+        logger.debug("failed to query handles for db_storage check", exc_info=True)
+        return False
+    finally:
+        kernel32.CloseHandle(probe)
+
+    if file_type_index is None:
+        return False
+
+    target_pid = int(pid)
+    remote_handles = [
+        handle_value
+        for h_pid, handle_value, type_index in handles
+        if h_pid == target_pid and type_index == file_type_index
+    ]
+    if not remote_handles:
+        return False
+
+    remote_proc = kernel32.OpenProcess(_PROCESS_DUP_HANDLE, False, target_pid)
+    if not remote_proc:
+        return False
+
+    current_proc = kernel32.GetCurrentProcess()
+    path_buf = ctypes.create_unicode_buffer(1024)
+    try:
+        for handle_value in remote_handles:
+            dup = wintypes.HANDLE()
+            if not kernel32.DuplicateHandle(
+                remote_proc,
+                wintypes.HANDLE(handle_value),
+                current_proc,
+                ctypes.byref(dup),
+                0,
+                False,
+                _DUPLICATE_SAME_ACCESS,
+            ):
+                continue
+            try:
+                if int(kernel32.GetFileType(dup)) != _FILE_TYPE_DISK:
+                    continue
+                length = int(
+                    kernel32.GetFinalPathNameByHandleW(dup, path_buf, len(path_buf), 0)
+                )
+                if 0 < length < len(path_buf):
+                    if "\\db_storage\\" in path_buf.value.casefold():
+                        return True
+            finally:
+                kernel32.CloseHandle(dup)
+    finally:
+        kernel32.CloseHandle(remote_proc)
+    return False
+
+
+async def wait_until_wechat_logged_in(
+    wechat: LaunchedWechat,
+    *,
+    poll_interval_seconds: float = 0.4,
+    settle_after_db_seconds: float = 1.5,
+    db_wait_timeout_seconds: float = 8.0,
+    alive_fn: Callable[[int, int], bool] = is_process_alive,
+    user_mutex_fn: Callable[[int], bool] = has_logged_in_user_mutex,
+    db_storage_fn: Callable[[int], bool] = has_open_db_storage,
+) -> None:
+    """Wait until the dedicated Weixin 4.2.2.13 process has logged in and opened db_storage.
+
+    Attaching vxapi.dll before WeChat logs in leaves its internal CDN
+    credential provider and account seed uninitialized (``deps_uin=0``, empty
+    ``self_wxid``), breaking 10410 uploads, 10571 XML sends, and 10576 quote
+    replies for the entire session. Waiting for both the user identity mutex
+    and ``db_storage`` guarantees VX_AttachByPid runs against a live session.
+    """
+    loop = asyncio.get_running_loop()
+    poll_interval = max(0.05, float(poll_interval_seconds))
+    db_timeout = max(0.0, float(db_wait_timeout_seconds))
+    settle = max(0.0, float(settle_after_db_seconds))
+    mutex_seen_at: float | None = None
+
+    while True:
+        if not await asyncio.to_thread(alive_fn, wechat.pid, wechat.creation_time):
+            raise VxApiLaunchError(
+                f"独立机器人微信进程在登录完成前已退出（pid={wechat.pid}）"
+            )
+
+        if mutex_seen_at is None:
+            if await asyncio.to_thread(user_mutex_fn, wechat.pid):
+                mutex_seen_at = loop.time()
+                logger.info(
+                    "Weixin 4.2.2.13 user login detected (identity mutex present): "
+                    "pid=%s; waiting for db_storage before VX_AttachByPid",
+                    wechat.pid,
+                )
+        if mutex_seen_at is not None:
+            db_ready = await asyncio.to_thread(db_storage_fn, wechat.pid)
+            timed_out = (loop.time() - mutex_seen_at) >= db_timeout
+            if db_ready or timed_out:
+                logger.info(
+                    "Weixin 4.2.2.13 post-login readiness reached: pid=%s "
+                    "db_storage=%s settle=%.2fs",
+                    wechat.pid,
+                    db_ready,
+                    settle,
+                )
+                if settle > 0:
+                    await asyncio.sleep(settle)
+                if not await asyncio.to_thread(
+                    alive_fn, wechat.pid, wechat.creation_time
+                ):
+                    raise VxApiLaunchError(
+                        f"独立机器人微信进程在附着前已退出（pid={wechat.pid}）"
+                    )
+                return
+
+        await asyncio.sleep(poll_interval)
 
 
 def release_wechat_instance_mutexes(
