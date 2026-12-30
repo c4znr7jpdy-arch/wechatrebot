@@ -325,20 +325,32 @@ def test_v1059_polish_empty_pane_contacts_1080_features_cards_calendar_backdrop_
         page.locator("#primaryAction").click()
         expect(page.locator("#primaryAction")).to_have_attribute("data-action", "stop")
 
-        # 2. Run Center order: stages -> signal-strip (within 24px) -> home-lower-section pinned near bottom.
+        # 2. Run Center v1.0.63 unified card dashboard:
+        # hero+stages -> models capability matrix -> health/license split -> quick entries (no blank crater).
         page.locator("#homeSetupAlerts").evaluate("el => { el.hidden = true; }")
         home_order = page.evaluate("""() => {
+          const hero = document.querySelector('#homeSectionStatus').getBoundingClientRect();
           const stages = document.querySelector('#homeSectionEnv').getBoundingClientRect();
-          const sig = document.querySelector('.signal-strip').getBoundingClientRect();
+          const models = document.querySelector('#homeSectionModels').getBoundingClientRect();
+          const split = document.querySelector('.home-split-grid').getBoundingClientRect();
           const lower = document.querySelector('.home-lower-section').getBoundingClientRect();
-          const ws = document.querySelector('#homeWorkspace').getBoundingClientRect();
           return {
-            sigGap: Math.round(sig.top - stages.bottom),
-            lowerBelowSig: lower.top >= sig.bottom,
-            bottomGap: Math.round(ws.bottom - lower.bottom),
+            stagesInsideHero: stages.top >= hero.top && stages.bottom <= hero.bottom + 2 && stages.height >= 70,
+            capCount: document.querySelectorAll('#homeSectionModels .home-cap-tile').length,
+            heroToModels: Math.round(models.top - hero.bottom),
+            modelsToSplit: Math.round(split.top - models.bottom),
+            splitToLower: Math.round(lower.top - split.bottom),
+            lowerVisible: lower.height >= 60,
           };
         }""")
-        assert 0 <= home_order["sigGap"] <= 28 and home_order["lowerBelowSig"] and home_order["bottomGap"] <= 36, home_order
+        assert (
+            home_order["stagesInsideHero"]
+            and home_order["capCount"] == 4
+            and 0 <= home_order["heroToModels"] <= 28
+            and 0 <= home_order["modelsToSplit"] <= 28
+            and 0 <= home_order["splitToLower"] <= 28
+            and home_order["lowerVisible"]
+        ), home_order
 
         # 3. Contacts at 1080px keeps full-height 272px left rail (no 300px truncation or full-width top bar).
         page.locator('.nav-item[data-page="groups"]').click()
