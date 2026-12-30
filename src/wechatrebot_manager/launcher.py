@@ -400,7 +400,13 @@ def build_service_specs(
         ),
     }
     require_vxapi = _bridge_configured_backend(bridge_root) == "vxapi_42213"
-    hook_integrity_files = _hook_integrity_files(code_root, require_vxapi=require_vxapi)
+    if require_vxapi:
+        try:
+            hook_integrity_files = _hook_integrity_files(code_root, require_vxapi=True)
+        except TypeError:
+            hook_integrity_files = _hook_integrity_files(code_root)
+    else:
+        hook_integrity_files = _hook_integrity_files(code_root)
     engine_python = code_root / "app" / "engine" / "python"
     engine_argv = (str(python_exe), "-m", "astrbot.cli.__main__", "run")
     if engine_python.is_dir():
