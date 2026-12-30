@@ -59,7 +59,8 @@ def test_private_entries_share_profile_dialog_and_styles(browser, manager_url, t
         open_manager(page, manager_url, skin=skin, theme=theme)
         entry = open_private_management(page)
         buttons = page.locator(".contact-inspector-actions button")
-        expect(buttons).to_have_text(["查询好友资料", "该联系人的定时任务"])
+        expect(buttons).to_have_text(["个人资料", "定时任务", ""])
+        expect(page.locator("#refreshPrivatePolicy")).to_have_attribute("aria-label", "重新读取规则")
         assert buttons.evaluate_all("""items => {
           const a = getComputedStyle(items[0]), b = getComputedStyle(items[1]);
           return ['color','fontSize','fontWeight','borderRadius'].every(key => a[key] === b[key]);
