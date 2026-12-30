@@ -549,8 +549,13 @@
       : confirmingConnection ? "微信连接状态暂时无法确认，正在重新检测。"
       : verifyingLoggedIn ? connectionProgress.message
       : current === "LICENSE_PAUSED" ? subscription.formatMessage?.(undefined, status.message) || status.message : status.message;
-    $("#accountText").textContent = !accountStatusAvailable ? (active || runtime.connection_ready ? "正在确认微信连接…" : "尚未连接")
+    const accountDisplay = !accountStatusAvailable ? (active || runtime.connection_ready ? "正在确认微信连接…" : "尚未连接")
       : runtime.wechat_identity ? `已登录：${runtime.wechat_identity}` : "尚未连接";
+    const accountEl = $("#accountText");
+    if (accountEl) {
+      accountEl.textContent = accountDisplay;
+      accountEl.title = accountDisplay;
+    }
     $("#lastCheckText").textContent = `检查于 ${new Date().toLocaleTimeString("zh-CN", {hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false})}`;
 
     const global = $("#globalStatus");
@@ -559,22 +564,13 @@
     global.className = statusBadgeClass;
     const globalMarkup = `<span></span>${escapeHtml(statusLabel)}`;
     if (global.innerHTML !== globalMarkup) global.innerHTML = globalMarkup;
-    const homeBadge = $("#homeStatusBadge");
-    if (homeBadge) {
-      homeBadge.className = statusBadgeClass;
-      if (homeBadge.innerHTML !== globalMarkup) homeBadge.innerHTML = globalMarkup;
-    }
+    const homeTone = online ? "success" : problem ? "error" : waiting || !environment.ready ? "warning" : "neutral";
     const homeBotName = $("#homeBotName");
-    if (homeBotName) homeBotName.textContent = `${$("#brandName")?.textContent || "WxRebot"} · ${statusLabel}`;
-    const homeBotAccount = $("#homeBotAccount");
-    if (homeBotAccount) {
-      homeBotAccount.textContent = !accountStatusAvailable ? (active || runtime.connection_ready ? "正在确认微信连接…" : "尚未连接")
-        : runtime.wechat_identity ? `已绑定 ${runtime.wechat_identity}` : "尚未连接微信";
-    }
-    const homeNavStatusSub = $("#homeNavStatusSub");
-    if (homeNavStatusSub) homeNavStatusSub.textContent = statusLabel;
-    const homeNavEnvSub = $("#homeNavEnvSub");
-    if (homeNavEnvSub) homeNavEnvSub.textContent = environment.ready ? `${environment.version || "Weixin"} · 检查通过` : "微信环境待处理";
+    if (homeBotName) homeBotName.textContent = $("#brandName")?.textContent || "WxRebot";
+    const homeBotDot = $("#homeBotDot");
+    if (homeBotDot) homeBotDot.dataset.tone = homeTone;
+    const homeNavStatusDot = $("#homeNavStatusDot");
+    if (homeNavStatusDot) homeNavStatusDot.dataset.tone = homeTone;
     const sideDot = $("#sideHealthDot");
     sideDot.className = `health-dot ${online ? "online" : problem ? "error" : waiting || !environment.ready ? "warning" : ""}`;
     const sideHealthLabel = online ? "机器人在线" : problem ? "需要处理" : confirmingConnection ? "正在确认连接" : verifyingLoggedIn ? connectionProgress.label : waiting ? "等待操作" : active ? (current === "STOPPING" ? "正在停止" : "正在启动") : "当前未运行";
@@ -1104,11 +1100,47 @@
     }
     const configured = services.filter((service) => service?.configured);
     const chatServices = configured.filter((service) => (service.service_kind || "chat") === "chat");
-    const hasReplyModel = chatServices.some((service) => service.is_default);
-    const hasImageUnderstanding = chatServices.some((service) =>
+    const defaultReplyService = chatServices.find((service) => service.is_default);
+    const hasReplyModel = Boolean(defaultReplyService);
+    const visionService = chatServices.find((service) =>
       Array.isArray(service.modalities) && service.modalities.includes("image"));
-    const hasImageModel = configured.some((service) => service.service_kind === "image");
-    const hasVectorModel = configured.some((service) => service.service_kind === "embedding");
+    const hasImageUnderstanding = Boolean(visionService);
+    const imageService = configured.find((service) => service.service_kind === "image");
+    const hasImageModel = Boolean(imageService);
+    const vectorService = configured.find((service) => service.service_kind === "embedding");
+    const hasVectorModel = Boolean(vectorService);
+
+    const shortModelName = (service, fallback) => {
+      const raw = String(service?.model || service?.name || "").trim();
+      if (!raw) return fallback;
+      const tail = raw.includes("/") ? raw.split("/").pop() : raw;
+      return tail || raw;
+    };
+    const setCap = (valueSel, dotSel, text, tone) => {
+      const valEl = $(valueSel);
+      if (valEl) {
+        valEl.textContent = text;
+        valEl.title = text;
+        valEl.dataset.tone = tone;
+      }
+      const dotEl = $(dotSel);
+      if (dotEl) dotEl.dataset.tone = tone;
+    };
+    setCap("#homeCapReplyValue", "#homeCapReplyDot", hasReplyModel ? shortModelName(defaultReplyService, "已配置") : "未配置", hasReplyModel ? "success" : "error");
+    setCap("#homeCapVisionValue", "#homeCapVisionDot", hasImageUnderstanding ? "已支持" : "未配置", hasImageUnderstanding ? "success" : "warning");
+    setCap("#homeCapImageValue", "#homeCapImageDot", hasImageModel ? shortModelName(imageService, "已配置") : "未配置", hasImageModel ? "success" : "neutral");
+    setCap("#homeCapVectorValue", "#homeCapVectorDot", hasVectorModel ? shortModelName(vectorService, "已配置") : "未配置", hasVectorModel ? "success" : "neutral");
+
+    const readyCount = [hasReplyModel, hasImageUnderstanding, hasImageModel, hasVectorModel].filter(Boolean).length;
+    const modelsTone = !hasReplyModel ? "error" : readyCount === 4 ? "success" : "warning";
+    const modelsBadge = $("#homeModelsBadge");
+    if (modelsBadge) {
+      modelsBadge.dataset.tone = modelsTone;
+      modelsBadge.innerHTML = `<span></span>${readyCount} / 4 已就绪`;
+    }
+    const modelsDot = $("#homeNavModelsDot");
+    if (modelsDot) modelsDot.dataset.tone = modelsTone;
+
     const reminders = [
       !hasReplyModel && {
         id: "reply-model",
@@ -1136,10 +1168,6 @@
       },
     ].filter((item) => item && !state.dismissedHomeSetupAlerts.has(item.id));
     const signature = reminders.map((item) => item.id).join(",");
-    const homeNavSetupSub = $("#homeNavSetupSub");
-    if (homeNavSetupSub) {
-      homeNavSetupSub.textContent = reminders.length ? `待配 ${reminders.length} 项模型服务` : "回复与扩展模型已就绪";
-    }
     if (container.dataset.reminders === signature) return;
     container.dataset.reminders = signature;
     container.innerHTML = reminders.map((item) => `

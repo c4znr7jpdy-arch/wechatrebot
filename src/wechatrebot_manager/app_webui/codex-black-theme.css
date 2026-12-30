@@ -380,10 +380,34 @@ html[data-skin="codex-black"] #page-groups :is(.group-inspector, .contact-inspec
 html[data-skin="codex-black"] #page-home .home-nav-item.active {
   color: var(--ink);
   background: var(--surface-selected);
+  border-color: var(--line-strong);
 }
 html[data-skin="codex-black"] #page-home .home-nav-item.active svg,
 html[data-skin="codex-black"] #page-home .home-nav-item.active strong { color: var(--ink); }
-html[data-skin="codex-black"] #page-home .home-nav-item.active small { color: var(--muted); }
+html[data-skin="codex-black"] #page-home :is(.home-hero-card, .home-section-card, .home-bot-card, .home-entry) {
+  background: var(--surface);
+  border-color: var(--line);
+  border-radius: 13px;
+}
+html[data-skin="codex-black"] #page-home .home-entry:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+html[data-skin="codex-black"] #page-home .home-entry-ico {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+  color: var(--ink-2);
+}
+html[data-skin="codex-black"] #page-home .home-refresh-btn {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink-2);
+}
+html[data-skin="codex-black"] #page-home .home-refresh-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
 html[data-skin="codex-black"] :is(.wechat-context-menu, .sender-profile-card) {
   background: var(--surface);
   border-color: var(--line-strong);
@@ -516,7 +540,7 @@ html[data-skin="codex-black"] #page-home :is(.home-status-icon, .stage-index) {
 }
 html[data-skin="codex-black"] #page-home :is(.home-status-icon.checking, .home-status-icon.loading,
   .home-status-icon.stopped, .stage-list li:not(.done) .stage-index) {
-  color: var(--muted);
+  color: var(--ink-2);
   background: var(--surface-muted);
   border-color: var(--line-strong);
 }
@@ -588,6 +612,26 @@ html[data-skin="codex-black"] :is(.button.primary, #page-home .power-button):hov
   color: var(--primary-hover);
   background: var(--surface-hover);
   border-color: var(--primary-hover);
+}
+html[data-skin="codex-black"] #page-home .power-button[data-action="start"] {
+  color: #052311;
+  background: var(--green-600);
+  border: 1px solid var(--green-600);
+}
+html[data-skin="codex-black"] #page-home .power-button[data-action="start"]:hover:not(:disabled) {
+  color: #052311;
+  background: #34d36f;
+  border-color: #34d36f;
+}
+html[data-skin="codex-black"] #page-home .power-button[data-action="stop"] {
+  color: var(--red-700);
+  background: var(--red-100);
+  border: 1px solid var(--red-line);
+}
+html[data-skin="codex-black"] #page-home .power-button[data-action="stop"]:hover:not(:disabled) {
+  color: var(--red-700);
+  background: #381a1f;
+  border-color: var(--red-700);
 }
 html[data-skin="codex-black"] .button.secondary {
   color: var(--ink);

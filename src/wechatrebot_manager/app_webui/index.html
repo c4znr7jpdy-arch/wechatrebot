@@ -121,38 +121,57 @@
               <div class="home-bot-card">
                 <div class="home-bot-avatar" id="homeBotAvatar"><img src="assets/app-icon.png" alt=""></div>
                 <div class="home-bot-meta">
-                  <strong id="homeBotName">WxRebot · 正在检查</strong>
-                  <span id="homeBotAccount">尚未连接</span>
+                  <div class="home-bot-top">
+                    <strong id="homeBotName">WxRebot</strong>
+                    <span class="home-status-dot" id="homeBotDot" data-tone="neutral" aria-hidden="true"></span>
+                  </div>
+                  <span id="accountText">尚未连接</span>
                 </div>
               </div>
               <div class="home-nav-group">
                 <span class="home-nav-label">运行概览</span>
                 <button type="button" class="home-nav-item active" data-home-section="homeSectionStatus">
                   <svg aria-hidden="true"><use href="#i-check-circle"/></svg>
-                  <span><strong>运行状态与启停</strong><small id="homeNavStatusSub">正在检查环境</small></span>
+                  <strong>运行状态</strong>
+                  <span class="home-status-dot" id="homeNavStatusDot" data-tone="neutral" aria-hidden="true"></span>
                 </button>
-                <button type="button" class="home-nav-item" data-home-section="homeSectionEnv">
-                  <svg aria-hidden="true"><use href="#i-monitor"/></svg>
-                  <span><strong>微信环境检测</strong><small id="homeNavEnvSub">待检查</small></span>
-                </button>
-                <button type="button" class="home-nav-item" data-home-section="homeSectionSetup">
+                <button type="button" class="home-nav-item" data-home-section="homeSectionModels">
                   <svg aria-hidden="true"><use href="#i-zap"/></svg>
-                  <span><strong>模型配置提醒</strong><small id="homeNavSetupSub">正在检查配置</small></span>
+                  <strong>模型能力</strong>
+                  <span class="home-status-dot" id="homeNavModelsDot" data-tone="neutral" aria-hidden="true"></span>
                 </button>
-                <button type="button" class="home-nav-item" data-home-section="runtimeAlerts">
+                <button type="button" class="home-nav-item" data-home-section="homeSectionHealth">
                   <svg aria-hidden="true"><use href="#i-bell"/></svg>
-                  <span><strong>今日运行提醒</strong><small id="homeNavAlertsSub">暂无异常</small></span>
+                  <strong>运行健康</strong>
+                  <span class="home-status-dot" id="homeNavHealthDot" data-tone="success" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="home-nav-item" data-home-section="homeSectionLicense">
+                  <svg aria-hidden="true"><use href="#i-key"/></svg>
+                  <strong>订阅授权</strong>
+                  <span class="home-status-dot" id="homeNavLicenseDot" data-tone="neutral" aria-hidden="true"></span>
                 </button>
               </div>
               <div class="home-nav-group">
                 <span class="home-nav-label">快速直达</span>
-                <button type="button" class="home-nav-item" data-home-shortcut="settings" data-action-bound disabled>
-                  <svg aria-hidden="true"><use href="#i-edit"/></svg>
-                  <span><strong>配置模型与核心</strong><small>切换默认回复 / 生图 / 向量模型</small></span>
+                <button type="button" class="home-shortcut-item" data-home-shortcut="history" data-action-bound disabled>
+                  <svg aria-hidden="true"><use href="#i-chat"/></svg>
+                  <span>消息中心</span>
+                  <svg class="home-shortcut-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
                 </button>
-                <button type="button" class="home-nav-item" data-home-shortcut="groups" data-action-bound disabled>
+                <button type="button" class="home-shortcut-item" data-home-shortcut="settings" data-action-bound disabled>
+                  <svg aria-hidden="true"><use href="#i-settings"/></svg>
+                  <span>模型与核心</span>
+                  <svg class="home-shortcut-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                </button>
+                <button type="button" class="home-shortcut-item" data-home-shortcut="groups" data-action-bound disabled>
                   <svg aria-hidden="true"><use href="#i-users"/></svg>
-                  <span><strong>管理群聊与私聊</strong><small>按通讯录配置群与私聊规则</small></span>
+                  <span>群聊与私聊</span>
+                  <svg class="home-shortcut-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                </button>
+                <button type="button" class="home-shortcut-item" data-home-shortcut="schedules" data-action-bound disabled>
+                  <svg aria-hidden="true"><use href="#i-clock"/></svg>
+                  <span>定时任务</span>
+                  <svg class="home-shortcut-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
                 </button>
               </div>
             </aside>
@@ -160,12 +179,11 @@
             <div class="home-workspace" id="homeWorkspace">
               <div class="page-heading home-workspace-heading">
                 <div class="home-heading-title">
-                  <h1 id="homeHeading">运行中心</h1>
-                  <span class="status-badge checking" id="homeStatusBadge"><span></span>正在检查</span>
+                  <h1 id="homeHeading">运行概览</h1>
+                  <span class="visually-hidden" id="lastCheckText">刚刚检查</span>
                 </div>
                 <div class="home-heading-tools">
-                  <div class="account-chip"><span>当前账号</span><strong id="accountText">尚未连接</strong></div>
-                  <button class="home-refresh-btn" id="homeRefreshBtn" type="button" title="重新检测状态" aria-label="重新检测状态"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+                  <button class="home-refresh-btn" id="homeRefreshBtn" type="button" title="重新检测状态" aria-label="重新检测状态"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>重新检测</span></button>
                 </div>
               </div>
 
@@ -189,9 +207,8 @@
                 </div>
               </section>
 
-              <div class="runtime-grid" id="homeSectionStatus">
-                <section class="runtime-control panel">
-                  <div class="panel-heading"><div><h2>启动与停止</h2></div><span class="microcopy" id="lastCheckText">刚刚检查</span></div>
+              <section class="home-hero-card panel" id="homeSectionStatus">
+                <div class="runtime-control">
                   <div class="control-body">
                     <span class="home-status-icon" id="homeStatusIcon" aria-hidden="true">✓</span>
                     <div class="status-orbit" id="statusOrbit" data-state="stopped">
@@ -201,25 +218,30 @@
                         <button class="button secondary" id="stopRetainedConnection" type="button" hidden disabled title="结束保留的机器人连接，保留微信窗口"><svg><use href="#i-stop"/></svg><span>停止运行</span></button>
                       </div>
                     </div>
-                    <div class="control-copy" role="status" aria-live="polite" aria-atomic="true"><span class="state-kicker" id="stateKicker">机器人状态</span><h2 id="stateTitle">正在检查环境</h2><p id="stateMessage">请稍候。</p></div>
+                    <div class="control-copy" role="status" aria-live="polite" aria-atomic="true"><span class="state-kicker visually-hidden" id="stateKicker">机器人状态</span><h2 id="stateTitle">正在检查环境</h2><p id="stateMessage">请稍候。</p></div>
                   </div>
-                </section>
+                </div>
 
-                <section class="startup-ledger panel" id="homeSectionEnv">
-                  <div class="panel-heading"><div><h2>连接台账</h2></div></div>
+                <div class="home-hero-divider" aria-hidden="true"></div>
+
+                <div class="startup-ledger" id="homeSectionEnv">
                   <ol class="stage-list">
-                    <li id="stageEnvironment"><span class="stage-index">1</span><div><strong>微信环境</strong></div><em>待检查</em></li>
-                    <li id="stageCore"><span class="stage-index">2</span><div><strong>机器人功能</strong></div><em>未启动</em></li>
-                    <li id="stageConnection"><span class="stage-index">3</span><div><strong>消息连接</strong></div><em>未连接</em></li>
+                    <li id="stageEnvironment">
+                      <div class="stage-head"><span class="stage-index" aria-hidden="true">1</span><strong>微信环境</strong><em>待检查</em></div>
+                      <span class="visually-hidden" id="signalWechat">待检查</span>
+                      <strong class="stage-value" id="signalWechatDetail">尚未读取版本</strong>
+                    </li>
+                    <li id="stageCore">
+                      <div class="stage-head"><span class="stage-index" aria-hidden="true">2</span><strong>机器人功能</strong><em>未启动</em></div>
+                      <strong class="stage-value" id="signalCore">未启动</strong>
+                    </li>
+                    <li id="stageConnection">
+                      <div class="stage-head"><span class="stage-index" aria-hidden="true">3</span><strong>消息连接</strong><em>未连接</em></div>
+                      <strong class="stage-value" id="signalMessage">未连接</strong>
+                    </li>
                   </ol>
-                </section>
-              </div>
-
-              <div class="signal-strip">
-                <article><span>微信客户端</span><strong id="signalWechat">待检查</strong><small id="signalWechatDetail">尚未读取版本</small></article>
-                <article><span>机器人功能</span><strong id="signalCore">未启动</strong><small>核心与记忆服务</small></article>
-                <article><span>消息通信</span><strong id="signalMessage">未连接</strong><small>本地微信实时通道</small></article>
-              </div>
+                </div>
+              </section>
 
               <section class="error-panel" id="errorPanel" hidden>
                 <div><span class="error-label">需要处理</span><h2 id="errorTitle"></h2><p id="errorMessage"></p></div>
@@ -227,7 +249,76 @@
                 <ol id="errorSolutions"></ol>
               </section>
 
-              <div class="home-setup-alerts" id="homeSetupAlerts" role="region" aria-label="配置提醒" aria-live="polite" hidden></div>
+              <section class="home-section-card panel" id="homeSectionModels" aria-labelledby="homeModelsHeading">
+                <div class="home-card-head">
+                  <div class="home-card-title">
+                    <h2 id="homeModelsHeading">模型能力</h2>
+                    <span class="home-card-pill" id="homeModelsBadge" data-tone="neutral"><span></span>检查中</span>
+                  </div>
+                  <button type="button" class="home-card-link" data-home-shortcut="settings" data-action-bound disabled>管理模型<svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+                </div>
+                <div class="home-cap-grid">
+                  <article class="home-cap-tile">
+                    <div class="home-cap-top"><span>默认回复</span><span class="home-status-dot" id="homeCapReplyDot" data-tone="neutral" aria-hidden="true"></span></div>
+                    <strong id="homeCapReplyValue">检查中</strong>
+                  </article>
+                  <article class="home-cap-tile">
+                    <div class="home-cap-top"><span>图片理解</span><span class="home-status-dot" id="homeCapVisionDot" data-tone="neutral" aria-hidden="true"></span></div>
+                    <strong id="homeCapVisionValue">检查中</strong>
+                  </article>
+                  <article class="home-cap-tile">
+                    <div class="home-cap-top"><span>图片生成</span><span class="home-status-dot" id="homeCapImageDot" data-tone="neutral" aria-hidden="true"></span></div>
+                    <strong id="homeCapImageValue">检查中</strong>
+                  </article>
+                  <article class="home-cap-tile">
+                    <div class="home-cap-top"><span>向量检索</span><span class="home-status-dot" id="homeCapVectorDot" data-tone="neutral" aria-hidden="true"></span></div>
+                    <strong id="homeCapVectorValue">检查中</strong>
+                  </article>
+                </div>
+                <div class="home-setup-alerts" id="homeSetupAlerts" role="region" aria-label="配置提醒" aria-live="polite" hidden></div>
+              </section>
+
+              <div class="home-split-grid">
+                <section class="home-section-card panel" id="homeSectionHealth" aria-labelledby="homeHealthHeading">
+                  <div class="home-card-head">
+                    <div class="home-card-title">
+                      <h2 id="homeHealthHeading">运行健康</h2>
+                      <span class="home-card-pill" id="homeHealthBadge" data-tone="success"><span></span>无异常</span>
+                    </div>
+                    <button type="button" class="home-card-link" data-home-page="activity" data-action-bound disabled>运行记录<svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+                  </div>
+                  <div class="home-kpi-row">
+                    <article class="home-kpi-tile">
+                      <span id="homeHealthWindowLabel">近 1 小时异常</span>
+                      <strong id="homeHealthCount">0 项</strong>
+                    </article>
+                    <article class="home-kpi-tile">
+                      <span>提醒状态</span>
+                      <strong id="homeHealthState">正常运行</strong>
+                    </article>
+                  </div>
+                </section>
+
+                <section class="home-section-card panel" id="homeSectionLicense" aria-labelledby="homeLicenseHeading">
+                  <div class="home-card-head">
+                    <div class="home-card-title">
+                      <h2 id="homeLicenseHeading">订阅与授权</h2>
+                      <span class="home-card-pill" id="homeLicenseBadge" data-tone="neutral"><span></span>读取中</span>
+                    </div>
+                    <button type="button" class="home-card-link" data-home-page="subscription" data-action-bound disabled>管理授权<svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+                  </div>
+                  <div class="home-kpi-row">
+                    <article class="home-kpi-tile">
+                      <span>当前套餐</span>
+                      <strong id="homeLicensePlan">—</strong>
+                    </article>
+                    <article class="home-kpi-tile">
+                      <span>到期时间</span>
+                      <strong id="homeLicenseExpiry">—</strong>
+                    </article>
+                  </div>
+                </section>
+              </div>
 
               <section class="runtime-alert-section" id="runtimeAlerts" aria-labelledby="runtimeAlertsHeading" hidden>
                 <div class="runtime-alert-heading"><h2 id="runtimeAlertsHeading">运行提醒</h2><span class="runtime-alert-count" id="runtimeAlertCount"></span><small id="runtimeAlertWindow"></small><div class="runtime-alert-tools"><button class="button ghost small" id="runtimeAlertSettingsToggle" type="button" aria-controls="runtimeAlertPreferences" aria-expanded="false">提醒设置</button><button class="button ghost small" id="runtimeAlertRefresh" type="button" title="刷新运行提醒">刷新</button><button class="button ghost small" id="runtimeAlertRecords" type="button">查看运行记录<svg aria-hidden="true"><use href="#i-chevron-right"/></svg></button></div></div>
@@ -241,19 +332,19 @@
                 <div class="section-heading"><h2 id="homeEntryHeading">常用入口</h2></div>
                 <div class="home-entry-grid">
                   <button class="home-entry" type="button" data-home-page="history" data-action-bound disabled>
-                    <svg aria-hidden="true"><use href="#i-chat"/></svg>
-                    <span><strong>进入消息中心</strong><small>实时看群聊消息与侧滑改规则</small></span>
-                    <svg aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                    <span class="home-entry-ico" aria-hidden="true"><svg><use href="#i-chat"/></svg></span>
+                    <strong>进入消息中心</strong>
+                    <svg class="home-entry-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
                   </button>
                   <button class="home-entry" type="button" data-home-page="settings" data-action-bound disabled>
-                    <svg aria-hidden="true"><use href="#i-settings"/></svg>
-                    <span><strong>配置模型与核心</strong><small>切换默认回复 / 生图 / 向量模型</small></span>
-                    <svg aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                    <span class="home-entry-ico" aria-hidden="true"><svg><use href="#i-settings"/></svg></span>
+                    <strong>配置模型与核心</strong>
+                    <svg class="home-entry-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
                   </button>
                   <button class="home-entry" type="button" data-home-page="groups" data-action-bound disabled>
-                    <svg aria-hidden="true"><use href="#i-users"/></svg>
-                    <span><strong>管理群聊与私聊</strong><small>按通讯录配置群聊与私聊策略</small></span>
-                    <svg aria-hidden="true"><use href="#i-chevron-right"/></svg>
+                    <span class="home-entry-ico" aria-hidden="true"><svg><use href="#i-users"/></svg></span>
+                    <strong>管理群聊与私聊</strong>
+                    <svg class="home-entry-chev" aria-hidden="true"><use href="#i-chevron-right"/></svg>
                   </button>
                 </div>
               </section>

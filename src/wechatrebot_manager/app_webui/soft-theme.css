@@ -969,7 +969,7 @@ html[data-skin="soft"] .preview-copy-menu button:focus-visible {
 
 /* ==========================================================================
    Soft UI skin — 运行中心 (run centre)
-   Status disc, three-stage ledger, entry cards, setup alerts, signal strip.
+   Minimal high-clarity cards, unified pipeline strip, model/health/license KPIs.
    ========================================================================== */
 
 /* ---------- licence notice and environment alert become soft tinted cards ---------- */
@@ -1014,104 +1014,103 @@ html[data-skin="soft"] .alert-copy ol {
   color: var(--muted);
 }
 
-/* ---------- runtime control: the status disc is the page's focal point ---------- */
+/* ---------- left directory & workspace ---------- */
 
 html[data-skin="soft"] #page-home .home-directory {
   background: var(--list-surface);
   border-right: 1px solid var(--line);
 }
+
 html[data-skin="soft"] #page-home .home-bot-card {
-  border-radius: var(--radius-control);
+  border-radius: 12px;
   background: var(--surface);
   border-color: var(--line);
+  box-shadow: var(--shadow-sm);
 }
+
 html[data-skin="soft"] #page-home .home-nav-item {
-  border-radius: var(--radius-sm);
+  border-radius: 9px;
 }
+
 html[data-skin="soft"] #page-home .home-nav-item.active {
   color: var(--blue-700);
   background: var(--blue-100);
+  border-color: var(--blue-line);
 }
+
 html[data-skin="soft"] #page-home .home-nav-item.active svg,
 html[data-skin="soft"] #page-home .home-nav-item.active strong {
   color: var(--blue-700);
 }
-html[data-skin="soft"] #page-home .home-nav-item.active small {
-  color: var(--list-selected-muted);
-}
+
 html[data-skin="soft"] #page-home .home-workspace {
   background: var(--canvas);
 }
-html[data-skin="soft"] #page-home .runtime-control {
-  border-radius: var(--radius);
+
+html[data-skin="soft"] #page-home .home-refresh-btn {
+  border-radius: 9px;
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
 }
 
-html[data-skin="soft"] #page-home .control-body {
-  gap: 28px;
+/* ---------- Card 1: hero & unified 3-stage pipeline ---------- */
+
+html[data-skin="soft"] #page-home .home-hero-card,
+html[data-skin="soft"] #page-home .home-section-card {
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 html[data-skin="soft"] #page-home .home-status-icon {
-  border-radius: 50%;
-  color: var(--on-accent);
-  background: var(--green-600);
-  box-shadow: 0 10px 26px rgba(23, 166, 115, .28);
+  border-radius: 13px;
+  color: var(--green-700);
+  background: var(--green-100);
+  border: 1px solid var(--green-line);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .home-status-icon.checking {
   color: var(--muted);
   background: var(--surface-muted);
+  border-color: var(--line-strong);
   box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .home-status-icon.loading {
   color: var(--blue-700);
   background: var(--blue-100);
+  border-color: var(--blue-line);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .home-status-icon.problem,
 html[data-skin="soft"] #page-home .home-status-icon.waiting {
-  background: var(--amber-700);
-  box-shadow: 0 10px 26px rgba(176, 106, 8, .26);
-}
-
-html[data-skin="soft"] #page-home .status-orbit .orbit-track {
-  stroke: var(--line);
-}
-
-html[data-skin="soft"] #page-home .status-orbit .orbit-progress {
-  stroke: var(--blue-600);
-}
-
-html[data-skin="soft"] #page-home .status-orbit[data-state="online"] .orbit-progress {
-  stroke: var(--green-600);
-}
-
-html[data-skin="soft"] #page-home .status-orbit[data-state="error"] .orbit-progress {
-  stroke: var(--red-700);
+  color: var(--amber-700);
+  background: var(--amber-100);
+  border-color: var(--amber-line);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .power-button {
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
+  border-radius: 10px;
   color: var(--ink);
   background: var(--surface);
-  box-shadow: var(--shadow-md);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .power-button svg {
   color: currentColor;
 }
 
-html[data-skin="soft"] #page-home .power-button:hover:not(:disabled) {
-  border-color: var(--blue-line);
-  box-shadow: 0 14px 34px var(--glow-primary);
-}
-
 html[data-skin="soft"] #page-home .power-button[data-action="start"] {
   color: var(--on-accent);
   background: var(--blue-600);
   border-color: var(--blue-600);
-  box-shadow: 0 8px 22px var(--glow-primary);
+  box-shadow: 0 4px 12px var(--glow-primary);
 }
 
 html[data-skin="soft"] #page-home .power-button[data-action="start"]:hover:not(:disabled) {
@@ -1124,11 +1123,14 @@ html[data-skin="soft"] #page-home .power-button[data-action="stop"] {
   color: var(--red-700);
   background: var(--red-100);
   border-color: var(--red-line);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 html[data-skin="soft"]:not([data-theme="dark"]) #page-home .power-button[data-action="stop"] {
-  color: #b42b3e;
+  color: #a92334;
+}
+html[data-skin="soft"] #page-home .home-nav-item.active .home-status-dot {
+  box-shadow: none;
 }
 
 html[data-skin="soft"] #page-home .power-button[data-action="stop"]:hover:not(:disabled) {
@@ -1137,92 +1139,44 @@ html[data-skin="soft"] #page-home .power-button[data-action="stop"]:hover:not(:d
 }
 
 html[data-skin="soft"] #page-home .control-copy h2 {
-  letter-spacing: -.015em;
+  letter-spacing: -.02em;
 }
 
 html[data-skin="soft"] #page-home .control-copy p {
   color: var(--muted);
 }
 
-html[data-skin="soft"] .state-kicker {
-  color: var(--subtle);
-  letter-spacing: .08em;
-}
-
-/* ---------- three-stage ledger: tinted step chips instead of a plain list ---------- */
-
-html[data-skin="soft"] #page-home .stage-list li {
+html[data-skin="soft"] #page-home .stage-list li,
+html[data-skin="soft"] #page-home .home-cap-tile,
+html[data-skin="soft"] #page-home .home-kpi-tile {
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-radius: 11px;
   background: var(--surface-2);
-}
-
-html[data-skin="soft"] #page-home .stage-list li + li {
-  border-top: 1px solid var(--line);
-}
-
-/* The shipped connector line between stages no longer reads as a rail. */
-html[data-skin="soft"] #page-home .stage-list li:not(:last-child)::after {
-  background: var(--line);
-}
-
-html[data-skin="soft"] #page-home .stage-index {
-  border-radius: 50%;
-  color: var(--muted);
-  background: var(--surface-muted);
-}
-
-html[data-skin="soft"] #page-home .stage-list li.done .stage-index {
-  color: var(--green-700);
-  background: var(--green-100);
-}
-
-html[data-skin="soft"] #page-home .stage-list li.current .stage-index {
-  color: var(--blue-700);
-  background: var(--blue-100);
-}
-
-html[data-skin="soft"] #page-home .stage-list li.problem .stage-index {
-  color: var(--red-700);
-  background: var(--red-100);
-}
-
-html[data-skin="soft"] #page-home .stage-list strong {
-  color: var(--ink);
-}
-
-html[data-skin="soft"] #page-home .stage-list em,
-html[data-skin="soft"] #page-home .stage-list small {
-  color: var(--muted);
 }
 
 /* ---------- entry cards ---------- */
 
 html[data-skin="soft"] .home-entry {
-  grid-template-columns: 36px minmax(0, 1fr) 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-radius: 13px;
   background: var(--surface);
   box-shadow: var(--shadow-sm);
   transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
 }
 
-html[data-skin="soft"] .home-entry:hover {
+html[data-skin="soft"] .home-entry:hover:not(:disabled) {
   border-color: var(--blue-line);
   box-shadow: var(--shadow-md);
   transform: translateY(-1px);
 }
 
-html[data-skin="soft"] .home-entry > svg:first-child {
-  width: 36px;
-  height: 36px;
+html[data-skin="soft"] .home-entry-ico {
   color: var(--blue-700);
-  padding: 8px;
-  border-radius: var(--radius-control);
   background: var(--blue-100);
+  border-color: var(--blue-line);
 }
 
-html[data-skin="soft"] .home-entry > svg:last-child {
+html[data-skin="soft"] .home-entry-chev {
   color: var(--subtle);
 }
 
@@ -1234,9 +1188,9 @@ html[data-skin="soft"] .home-entry strong {
 
 html[data-skin="soft"] .home-setup-alert {
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-radius: 10px;
   background: var(--surface-2);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
 }
 
 html[data-skin="soft"] .home-setup-alert[data-priority="1"] {
@@ -1287,31 +1241,6 @@ html[data-skin="soft"] #page-home .error-panel ol {
 html[data-skin="soft"] .error-code {
   border-radius: var(--radius-pill);
   background: var(--glass);
-}
-
-/* ---------- signal strip ---------- */
-
-html[data-skin="soft"] #page-home .signal-strip article {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
-}
-
-html[data-skin="soft"] #page-home .signal-strip article + article {
-  border-left: 1px solid var(--line);
-}
-
-html[data-skin="soft"] #page-home .signal-strip span {
-  color: var(--subtle);
-}
-
-html[data-skin="soft"] #page-home .signal-strip strong {
-  color: var(--ink);
-}
-
-html[data-skin="soft"] #page-home .signal-strip small {
-  color: var(--muted);
 }
 
 

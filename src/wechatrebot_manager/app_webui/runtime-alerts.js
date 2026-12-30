@@ -74,11 +74,23 @@ window.createRuntimeAlerts = function (helpers) {
     $("#runtimeAlerts").hidden = !snapshot.items.length && !snapshot.closed.length && !muted;
     $("#runtimeAlertCount").textContent = visible.length ? `需关注 ${visible.length}` : "暂无可见提醒";
     $("#runtimeAlertCount").classList.toggle("is-muted", !visible.length);
-    const homeNavAlertsSub = $("#homeNavAlertsSub");
-    if (homeNavAlertsSub) {
-      homeNavAlertsSub.textContent = visible.length ? `需关注 ${visible.length} 项提醒` : "近期运行无异常";
+    const hours = Math.max(1, Math.round((snapshot.window_seconds || 3600) / 3600));
+    const hasError = visible.some((item) => item.level === "error");
+    const healthTone = visible.length ? (hasError ? "error" : "warning") : "success";
+    const healthBadge = $("#homeHealthBadge");
+    if (healthBadge) {
+      healthBadge.dataset.tone = healthTone;
+      healthBadge.innerHTML = `<span></span>${visible.length ? `需关注 ${visible.length}` : "无异常"}`;
     }
-    $("#runtimeAlertWindow").textContent = `最近 ${Math.max(1, Math.round((snapshot.window_seconds || 3600) / 3600))} 小时异常`;
+    const healthDot = $("#homeNavHealthDot");
+    if (healthDot) healthDot.dataset.tone = healthTone;
+    const healthWin = $("#homeHealthWindowLabel");
+    if (healthWin) healthWin.textContent = `近 ${hours} 小时异常`;
+    const healthCount = $("#homeHealthCount");
+    if (healthCount) healthCount.textContent = `${visible.length} 项`;
+    const healthState = $("#homeHealthState");
+    if (healthState) healthState.textContent = visible.length ? (hasError ? "存在运行异常" : "需关注提醒") : "正常运行";
+    $("#runtimeAlertWindow").textContent = `最近 ${hours} 小时异常`;
     const markup = visible.map(itemMarkup).join("");
     if (markup !== listMarkup) {
       const list = $("#runtimeAlertList");

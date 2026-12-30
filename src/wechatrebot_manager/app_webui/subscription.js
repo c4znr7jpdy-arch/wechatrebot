@@ -510,13 +510,46 @@
       const data = state.snapshot;
       const remaining = Number(data?.remaining_seconds);
       const trial = data?.plan === "trial" || data?.plan?.id === "trial";
-      const expiring = hasValidAuthorization() && Number.isFinite(remaining) && remaining > 0 && remaining <= (trial ? trialWarningSeconds : 7 * 86400);
-      const visible = Boolean(data?.enabled && (!hasValidAuthorization() || expiring || state.readError || data.state === "offline" || data.last_error === "service_unavailable"));
+      const authorized = hasValidAuthorization();
+      const expiring = authorized && Number.isFinite(remaining) && remaining > 0 && remaining <= (trial ? trialWarningSeconds : 7 * 86400);
+      const [, tag, tone] = description();
+      const badgeTone = state.readError ? "error" : expiring ? "warning" : tone === "danger" ? "error" : tone || "neutral";
+      const badgeEl = $("#homeLicenseBadge");
+      if (badgeEl) {
+        badgeEl.dataset.tone = badgeTone;
+        badgeEl.innerHTML = `<span></span>${esc(state.readError ? "读取失败" : expiring ? "即将到期" : tag)}`;
+      }
+      const navDot = $("#homeNavLicenseDot");
+      if (navDot) navDot.dataset.tone = badgeTone;
+      const planEl = $("#homeLicensePlan");
+      if (planEl) {
+        const planText = !data ? "—" : !data.enabled ? "未启用" : planName(data.plan);
+        planEl.textContent = planText;
+        planEl.title = planText;
+      }
+      const expiryEl = $("#homeLicenseExpiry");
+      if (expiryEl) {
+        let expText = "—";
+        if (data && !data.enabled) {
+          expText = "长期可用";
+        } else if (authorized && data) {
+          const full = String(data.expires_text || expiryText(data.valid_until) || "").trim();
+          const dateMatch = full.match(/\d{4}[/-]\d{1,2}[/-]\d{1,2}/);
+          expText = trial && Number.isFinite(remaining) && remaining > 0
+            ? `剩 ${remainingText(remaining)}`
+            : (dateMatch ? dateMatch[0].replaceAll("-", "/") : (full || "有效"));
+        } else if (data?.enabled) {
+          expText = "未激活";
+        }
+        expiryEl.textContent = expText;
+        expiryEl.title = String(data?.expires_text || expiryText(data?.valid_until) || expText);
+      }
+      const visible = Boolean(data?.enabled && (!authorized || expiring || state.readError || data.state === "offline" || data.last_error === "service_unavailable"));
       $("#homeLicenseNotice").hidden = !visible;
       if (!visible) return;
       const offline = data.state === "offline" || data.last_error === "service_unavailable";
       $("#homeLicenseTitle").textContent = state.readError ? "授权状态暂时无法读取" : expiring ? (trial ? "免费试用即将结束" : "授权即将到期")
-        : offline && hasValidAuthorization() ? "当前使用离线授权" : description()[0];
+        : offline && authorized ? "当前使用离线授权" : description()[0];
       $("#homeLicenseMessage").textContent = state.readError || (expiring
         ? `${trial ? `还剩 ${remainingText(remaining)}，` : ""}有效期至 ${data.expires_text || expiryText(data.valid_until)}，可在“订阅与授权”兑换时长激活码。${offline ? statusMessage() : ""}`
         : statusMessage());
