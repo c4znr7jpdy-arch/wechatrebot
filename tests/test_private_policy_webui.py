@@ -56,7 +56,7 @@ def select_contact(page, contact_id):
 
 
 def edit_limit(page, value):
-    details = page.locator("#privatePolicyForm details").first
+    details = page.locator('#privatePolicyForm details:has([name="daily_limit"])')
     if details.get_attribute("open") is None:
         details.locator("summary").click()
     page.locator('#privatePolicyForm [name="daily_limit"]').fill(value)
@@ -73,10 +73,12 @@ def test_private_rule_draft_survives_view_changes(browser, manager_url, tmp_path
         page.locator('#privatePolicyForm label[for="privateBotEnabled"]').click()
         page.locator('#privatePolicyForm label[for="privateQuietEnabled"]').click()
         page.locator('#privatePolicyForm [name="quiet_start"]').fill("21:30")
-        page.locator("#privatePolicyForm details").nth(1).locator("summary").click()
+        feat_details = page.locator('#privatePolicyForm details:has([name="allowed_features"])')
+        if feat_details.get_attribute("open") is None:
+            feat_details.locator("summary").click()
         feature = page.locator('#privatePolicyForm [name="allowed_features"]:checked').first
         feature_id = feature.get_attribute("value")
-        feature.uncheck()
+        feature.locator("xpath=ancestor::label[1]").click()
         if resume == "contact":
             select_contact(page, "private_b")
             expect(page.locator('#privatePolicyForm [name="daily_limit"]')).to_have_value("3")

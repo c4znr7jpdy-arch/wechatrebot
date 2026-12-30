@@ -43,9 +43,11 @@ def test_invalid_daily_limit_reveals_field_and_never_calls_api(browser, manager_
     try:
         form, limit, save = open_policy(page, manager_url, kind)
         details = limit.locator("xpath=ancestor::details[1]")
-        details.locator("summary").click()
+        if details.get_attribute("open") is None:
+            details.locator("summary").click()
         limit.fill(value)
         details.locator("summary").click()
+        expect(details).not_to_have_attribute("open", "")
         save.click()
         assert page.evaluate("window.limitCalls") == []
         expect(details).to_have_attribute("open", "")
@@ -65,7 +67,9 @@ def test_valid_daily_limit_boundaries_can_save(browser, manager_url, kind, value
     page = browser.new_page()
     try:
         form, limit, save = open_policy(page, manager_url, kind)
-        limit.locator("xpath=ancestor::details[1]").locator("summary").click()
+        details = limit.locator("xpath=ancestor::details[1]")
+        if details.get_attribute("open") is None:
+            details.locator("summary").click()
         limit.fill(value)
         save.click()
         if kind == "group":

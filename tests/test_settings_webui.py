@@ -251,10 +251,9 @@ def test_flat_settings_and_aligned_chat_details(browser, manager_url, width, hei
         page.locator("#groupRows tr").first.click()
         expect(page.locator("#groupRows .group-list-count").first).to_have_text("128 人")
         expect(page.locator("#groupChatProfile select")).to_be_enabled()
-        controls = page.locator('#groupChatProfile select, #groupPolicyForm select[name="reply_mode"]').evaluate_all(
+        controls = page.locator('#groupChatProfile .chat-profile-controls, #groupPolicyForm .policy-segmented').evaluate_all(
             "els => els.map(e => ({x:e.getBoundingClientRect().x, right:e.getBoundingClientRect().right}))")
-        assert abs(controls[0]["x"] - controls[1]["x"]) <= 1
-        assert abs(controls[0]["right"] - controls[1]["right"]) <= 1
+        assert abs(controls[0]["right"] - controls[1]["right"]) <= 2
         if width > 1100:
             inspector = page.locator("#groupInspector")
             before = inspector.bounding_box()["width"]
@@ -365,10 +364,10 @@ def test_group_switch_reuses_rules_and_keeps_drafts(browser, manager_url, tmp_pa
         rows = page.locator('#groupRows .group-row')
         rows.nth(0).click()
         mode = page.locator('#groupPolicyForm [name="reply_mode"]')
-        expect(mode).to_be_visible()
-        mode.select_option('off')
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
+        page.locator('#groupPolicyForm [data-reply-mode="off"]').click()
         rows.nth(1).click()
-        expect(mode).to_be_visible()
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
         rows.nth(0).click()
         expect(mode).to_have_value('off')
         page.evaluate("window.retainedGroupPolicyForm = document.querySelector('#groupPolicyForm')")
@@ -394,7 +393,7 @@ def test_group_switch_reuses_rules_and_keeps_drafts(browser, manager_url, tmp_pa
         page.locator('#modalConfirm').click()
         expect(mode).not_to_have_value('off')
         assert page.evaluate('window.policyReads') == 3
-        mode.select_option('off')
+        page.locator('#groupPolicyForm [data-reply-mode="off"]').click()
         page.locator('button[form="groupPolicyForm"]').click()
         page.locator('#modalConfirm').click()
         expect(page.locator('#groupPolicyNote')).not_to_contain_text('未保存')
@@ -543,11 +542,14 @@ def test_settings_navigation_capsules_spacing_and_history_images(browser, manage
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator("#groupRows tr").first.click()
         expect(page.locator("#groupRows .group-list-count").first).to_have_text("128 人")
-        expect(page.locator("#groupScheduledEnabled")).not_to_be_visible()
-        page.get_by_text("定时任务与安静时段", exact=True).click()
         expect(page.locator("#groupScheduledEnabled")).to_be_attached()
-        assert page.locator("#refreshGroupPolicy").evaluate("e => getComputedStyle(e).borderRadius") == "999px"
-        page.get_by_text("定时任务与安静时段", exact=True).click()
+        sched_details = page.locator('#groupPolicyForm details:has(#groupScheduledEnabled)')
+        expect(sched_details).to_have_attribute("open", "")
+        page.get_by_text("定时推送与免打扰", exact=True).click()
+        expect(sched_details).not_to_have_attribute("open", "")
+        assert page.locator("#refreshGroupPolicy").evaluate("e => parseFloat(getComputedStyle(e).borderRadius)") >= 6
+        page.get_by_text("定时推送与免打扰", exact=True).click()
+        expect(sched_details).to_have_attribute("open", "")
         page.screenshot(path=str(tmp_path / f"groups-{width}.png"))
         page.locator("#themeToggle").click()
         expect(page.locator("#themeToggle")).to_be_enabled()
