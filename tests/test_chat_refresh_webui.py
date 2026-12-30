@@ -124,7 +124,9 @@ def edit_rule(page, kind, value="17"):
     page.locator(rows).first.click()
     expect(page.locator(form)).to_be_visible()
     expect(page.locator(f'button[form="{form[1:]}"]')).to_be_enabled()
-    page.locator(form).locator('details:has([name="daily_limit"]) > summary').click()
+    details = page.locator(form).locator('details:has([name="daily_limit"])')
+    if details.get_attribute("open") is None:
+        details.locator("> summary").click()
     page.locator(f'{form} [name="daily_limit"]').fill(value)
     return form
 

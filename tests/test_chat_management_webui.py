@@ -48,7 +48,9 @@ def test_chat_configuration_keeps_paging_and_unsaved_form(browser, manager_url, 
         page.locator('#contactRows .contact-row[data-contact-id="cache_person_100"]').click()
         expect(page.locator("#privatePolicyForm")).to_be_visible()
         expect(page.locator('button[form="privatePolicyForm"]')).to_be_enabled()
-        page.locator("#privatePolicyForm details").first.locator("summary").click()
+        schedule_details = page.locator('#privatePolicyForm details:has([name="daily_limit"])')
+        if schedule_details.get_attribute("open") is None:
+            schedule_details.locator("summary").click()
         page.locator('#privatePolicyForm input[name="daily_limit"]').fill("17")
         page.evaluate("""() => {
           document.querySelector('.contact-table-scroll').scrollTop = 180;
@@ -71,7 +73,7 @@ def test_chat_configuration_keeps_paging_and_unsaved_form(browser, manager_url, 
         expect(page.locator("#contactRange")).to_contain_text("第 101–200 项")
         expect(page.locator("#contactSearch")).to_have_value("缓存")
         expect(page.locator('#privatePolicyForm input[name="daily_limit"]')).to_have_value("17")
-        expect(page.locator("#privatePolicyForm details").first).to_have_attribute("open", "")
+        expect(page.locator('#privatePolicyForm details:has([name="daily_limit"])')).to_have_attribute("open", "")
         assert page.evaluate("window.retainedPrivateForm === document.querySelector('#privatePolicyForm')")
         assert page.evaluate("window.retainedContactScroll === document.querySelector('.contact-table-scroll').scrollTop")
         expect(page.locator('#contactRows .contact-row.selected')).to_have_attribute("data-contact-id", "cache_person_100")
@@ -121,13 +123,17 @@ def test_current_group_plugin_switch_preserves_drafts_and_handles_conflicts(
         page.locator('#groupRows .group-row[data-group-id="51632940287@chatroom"]').click()
         form = page.locator("#groupPolicyForm")
         expect(form).to_be_visible()
-        form.locator("details").first.locator("summary").click()
+        feat_details = form.locator('details:has([name="allowed_features"])')
+        if feat_details.get_attribute("open") is None:
+            feat_details.locator("summary").click()
         feature = form.locator('[name="allowed_features"][value="feature-commands"]')
         expect(feature).to_be_checked()
         other = form.locator('[name="allowed_features"][value="feature-music"]')
         if feature_draft:
-            other.uncheck()
-        form.locator("details").nth(1).locator("summary").click()
+            other.locator("xpath=ancestor::label[1]").click()
+        sched_details = form.locator('details:has([name="daily_limit"])')
+        if sched_details.get_attribute("open") is None:
+            sched_details.locator("summary").click()
         limit = form.locator('[name="daily_limit"]')
         limit.fill("17")
         page.evaluate("""() => {
@@ -174,7 +180,9 @@ def test_current_group_plugin_switch_preserves_drafts_and_handles_conflicts(
         page.locator('#privateManagementTab').click()
         page.locator('#contactRows .contact-row').first.click()
         expect(page.locator('#privatePolicyForm')).to_be_visible()
-        page.locator('#privatePolicyForm details').nth(1).locator('summary').click()
+        priv_feat = page.locator('#privatePolicyForm details:has([name="allowed_features"])')
+        if priv_feat.get_attribute("open") is None:
+            priv_feat.locator('summary').click()
         expect(page.locator('#privatePolicyForm [name="allowed_features"][value="feature-commands"]')).to_be_checked()
         assert not errors, errors
     finally:

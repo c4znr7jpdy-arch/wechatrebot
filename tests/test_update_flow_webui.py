@@ -250,7 +250,7 @@ def test_install_confirmation_discards_drafts_while_cancel_preserves_them(update
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator('#groupRows .group-row').first.click()
         field = page.locator('#groupPolicyForm [name="reply_mode"]')
-        field.select_option("off")
+        page.locator('#groupPolicyForm [data-reply-mode="off"]').click()
     draft_value = field.is_checked() if editor == "search" else field.input_value()
     page.evaluate("window.finishUpdateDownload(); window.updateTestController.pollUpdateStatus()")
     expect(page.locator("#modalTitle")).to_have_text("安装 v1.0.1？")

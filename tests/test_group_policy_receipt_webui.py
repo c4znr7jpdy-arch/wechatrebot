@@ -5,6 +5,12 @@ from playwright.sync_api import expect
 from test_manager_startup import browser, manager_url  # noqa: F401
 
 
+def _choose_reply_mode(page, value):
+    btn = page.locator(f'#groupPolicyForm [data-reply-mode="{value}"]')
+    expect(btn).to_be_visible()
+    btn.click()
+
+
 def test_group_policy_uses_verified_save_receipt_when_followup_read_is_unavailable(browser, manager_url, tmp_path):
     page = browser.new_page(viewport={'width': 1380, 'height': 920})
     try:
@@ -15,7 +21,7 @@ def test_group_policy_uses_verified_save_receipt_when_followup_read_is_unavailab
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator('#groupRows .group-row').first.click()
         mode = page.locator('#groupPolicyForm [name="reply_mode"]')
-        expect(mode).to_be_visible()
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
         page.evaluate("""() => {
           const api = window.pywebview.api, read = api.get_group_policy, save = api.save_group_policy;
           window.groupSaveCalls = [];
@@ -34,7 +40,7 @@ def test_group_policy_uses_verified_save_receipt_when_followup_read_is_unavailab
             return {ok:false,error:{message:'模拟保存后的读取暂不可用',recorded:true}};
           };
         }""")
-        mode.select_option('off')
+        _choose_reply_mode(page, 'off')
         page.locator('button[form="groupPolicyForm"]').click()
         page.locator('#modalConfirm').click()
         expect(page.locator('#modalBackdrop')).to_be_hidden()
@@ -47,7 +53,7 @@ def test_group_policy_uses_verified_save_receipt_when_followup_read_is_unavailab
         page.screenshot(path=str(tmp_path / 'group-save-verified-receipt.png'), animations='disabled')
         # The next deliberate edit must use the received revision, without
         # repeating the successful off operation just to refresh the form.
-        mode.select_option('mention')
+        _choose_reply_mode(page, 'mention')
         page.locator('button[form="groupPolicyForm"]').click()
         page.locator('#modalConfirm').click()
         expect(page.locator('#modalBackdrop')).to_be_hidden()
@@ -69,7 +75,7 @@ def test_group_policy_unconfirmed_save_keeps_draft_and_original_revision(browser
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator('#groupRows .group-row').first.click()
         mode = page.locator('#groupPolicyForm [name="reply_mode"]')
-        expect(mode).to_be_visible()
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
         revision = page.locator('#groupPolicyForm').get_attribute('data-revision')
         page.evaluate("""failure => {
           const api = window.pywebview.api, save = api.save_group_policy;
@@ -84,7 +90,7 @@ def test_group_policy_unconfirmed_save_keeps_draft_and_original_revision(browser
             return result;
           };
         }""", failure)
-        mode.select_option('off')
+        _choose_reply_mode(page, 'off')
         page.locator('button[form="groupPolicyForm"]').click()
         page.locator('#modalConfirm').click()
         expect(page.locator('#modalBackdrop')).to_be_visible()
@@ -110,7 +116,7 @@ def test_group_policy_late_save_receipt_does_not_replace_another_account(browser
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator('#groupRows .group-row').first.click()
         mode = page.locator('#groupPolicyForm [name="reply_mode"]')
-        expect(mode).to_be_visible()
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
         page.evaluate("""() => {
           const api = window.pywebview.api, groups = api.get_groups;
           const save = api.save_group_policy, read = api.get_group_policy;
@@ -130,7 +136,7 @@ def test_group_policy_late_save_receipt_does_not_replace_another_account(browser
             return result;
           };
         }""")
-        mode.select_option('off')
+        _choose_reply_mode(page, 'off')
         page.locator('button[form="groupPolicyForm"]').click()
         page.locator('#modalConfirm').click()
         page.wait_for_function("typeof window.finishOldGroupSave === 'function'")
@@ -157,7 +163,7 @@ def test_new_group_edits_during_slow_preview_survive_confirmed_save(browser, man
         page.locator('.nav-item[data-page="groups"]').click()
         page.locator('#groupRows .group-row').first.click()
         mode = page.locator('#groupPolicyForm [name="reply_mode"]')
-        expect(mode).to_be_visible()
+        expect(page.locator('#groupPolicyForm .policy-segmented')).to_be_visible()
         original_revision = page.locator('#groupPolicyForm').get_attribute('data-revision')
         page.evaluate("""() => {
           const api = window.pywebview.api, preview = api.preview_group_policy;
@@ -166,10 +172,10 @@ def test_new_group_edits_during_slow_preview_survive_confirmed_save(browser, man
             return new Promise(resolve => { window.finishGroupPreview = () => resolve(result); });
           };
         }""")
-        mode.select_option('off')
+        _choose_reply_mode(page, 'off')
         page.locator('button[form="groupPolicyForm"]').click()
         page.wait_for_function("typeof window.finishGroupPreview === 'function'")
-        mode.select_option('natural')
+        _choose_reply_mode(page, 'natural')
         page.evaluate('window.finishGroupPreview()')
         page.locator('#modalConfirm').click()
         expect(page.locator('#modalBackdrop')).to_be_hidden()
