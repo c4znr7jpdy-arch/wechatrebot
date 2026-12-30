@@ -955,3 +955,440 @@ def test_inplace_upgrade_same_wechat_path_resyncs_bridge_to_vxapi(tmp_path: Path
     assert synced_manager["wechat_version"] == "4.2.2.13"
     assert started == ["new-hook-bridge"]
 
+
+@pytest.mark.asyncio
+async def test_wait_until_wechat_logged_in_defers_until_mutex_and_db_storage(
+    staged_bridge_modules,
+) -> None:
+    mod = staged_bridge_modules.vxapi_launcher
+    wechat = mod.LaunchedWechat(pid=21136, creation_time=12345, executable="Weixin.exe")
+
+    mutex_checks = iter([False, False, True])
+    db_checks = iter([False, True])
+    seen_calls: list[str] = []
+
+    def fake_mutex(pid: int) -> bool:
+        seen_calls.append(f"mutex:{pid}")
+        return next(mutex_checks, True)
+
+    def fake_db(pid: int) -> bool:
+        seen_calls.append(f"db:{pid}")
+        return next(db_checks, True)
+
+    await mod.wait_until_wechat_logged_in(
+        wechat,
+        poll_interval_seconds=0.01,
+        settle_after_db_seconds=0.01,
+        db_wait_timeout_seconds=1.0,
+        alive_fn=lambda pid, ct: pid == 21136 and ct == 12345,
+        user_mutex_fn=fake_mutex,
+        db_storage_fn=fake_db,
+    )
+    assert seen_calls == ["mutex:21136", "mutex:21136", "mutex:21136", "db:21136", "db:21136"]
+
+    # Exiting WeChat before login must fail fast without hanging.
+    with pytest.raises(mod.VxApiLaunchError, match="登录完成前已退出"):
+        await mod.wait_until_wechat_logged_in(
+            wechat,
+            poll_interval_seconds=0.01,
+            settle_after_db_seconds=0.0,
+            alive_fn=lambda _pid, _ct: False,
+            user_mutex_fn=lambda _pid: False,
+            db_storage_fn=lambda _pid: False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_vxapi_deferred_attach_and_cdn_recovery_and_full_onebot_actions(
+    staged_bridge_modules, tmp_path: Path, monkeypatch
+) -> None:
+    fake_dll = _FakeVxDll()
+    upload_attempts = {"count": 0}
+    download_attempts = {"count": 0}
+
+    def responder(req: dict):
+        t = req["type"]
+        d = req["data"]
+        if t == 10103:
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {
+                    "wxid": "wxid_bot_post",
+                    "nickname": "小妹",
+                    "alias": "xm",
+                    "avatar": "http://img/avatar.jpg",
+                },
+            }
+        if t == 10400:
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {"status": 1, "cdn_snapshot": "snap_ok"},
+            }
+        if t == 10410:
+            upload_attempts["count"] += 1
+            if upload_attempts["count"] == 1:
+                return {
+                    "type": t,
+                    "trace": req["trace"],
+                    "ok": False,
+                    "ret": -2,
+                    "msg": "CDN 上传缺少账号凭据（uin/clientversion/clientostype）",
+                    "data": {},
+                }
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {
+                    "file_id": "fid_file_1",
+                    "aes_key": "a" * 32,
+                    "file_md5": "b" * 32,
+                    "file_size": 12,
+                    "file_name": "bridge-random.mp3",
+                },
+            }
+        if t == 10420:
+            download_attempts["count"] += 1
+            if download_attempts["count"] == 1:
+                return {
+                    "type": t,
+                    "trace": req["trace"],
+                    "ok": False,
+                    "ret": -2,
+                    "msg": "请先调用 10400 初始化 CDN 会话",
+                    "data": {},
+                }
+            save_path = Path(d["save_path"])
+            save_path.parent.mkdir(parents=True, exist_ok=True)
+            save_path.write_bytes(b"ok-bytes")
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {"file_path": str(save_path), "size": 8},
+            }
+        if t == 10301:
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {
+                    "rooms": [
+                        {
+                            "room_wxid": "88@chatroom",
+                            "nickname": "测试群",
+                            "member_count": 2,
+                            "members": [
+                                {
+                                    "wxid": "wxid_u1",
+                                    "nickname": "Alice",
+                                    "display_name": "群名片A",
+                                    "avatar": "http://img/a",
+                                    "is_admin": True,
+                                },
+                                {
+                                    "wxid": "wxid_bot_post",
+                                    "nickname": "小妹",
+                                    "display_name": "姜小妹",
+                                    "avatar": "http://img/avatar.jpg",
+                                    "is_admin": False,
+                                },
+                            ],
+                        }
+                    ]
+                },
+            }
+        if t == 10310:
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {
+                    "room_wxid": d["room_wxid"],
+                    "members": [
+                        {
+                            "wxid": "wxid_u1",
+                            "nickname": "Alice",
+                            "display_name": "群名片A",
+                            "avatar": "http://img/a",
+                            "is_admin": True,
+                        }
+                    ],
+                },
+            }
+        if t in {10542, 10571, 10576, 10581, 10582}:
+            return {
+                "type": t,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "提交成功",
+                "data": {"newmsgid": f"msg_{t}"},
+            }
+        return {"type": t, "trace": req["trace"], "ok": True, "ret": 0, "msg": "ok", "data": {}}
+
+    fake_dll.command_responder = responder
+    dummy_guard = SimpleNamespace(
+        require_hook=lambda _p: None,
+        require=lambda *_a: None,
+        status=lambda *_a: {"can_run": True, "run_id": "r1"},
+        start_refresh=lambda: None,
+        stop_refresh=lambda: None,
+        queue_event=lambda e: e,
+        delivery_event=lambda e: e,
+    )
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client, "runtime_guard", lambda: dummy_guard)
+    monkeypatch.setattr(staged_bridge_modules.app, "runtime_guard", lambda: dummy_guard)
+    monkeypatch.setattr(staged_bridge_modules.onebot_client, "runtime_guard", lambda: dummy_guard)
+
+    # Test deferred post-login attach in BridgeApplication._attach_vxapi_after_login
+    (tmp_path / "vendor/hook").mkdir(parents=True)
+    (tmp_path / "vendor/hook/vxapi.dll").write_bytes(b"dll")
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"hook_dll_path": "vendor/hook/vxapi.dll"}))
+    settings = staged_bridge_modules.config.Settings.load(cfg_path)
+
+    rt = staged_bridge_modules.vxapi_runtime.VxApiRuntime(
+        tmp_path / "vendor/hook/vxapi.dll", dll_loader=lambda _p: fake_dll
+    )
+    client = staged_bridge_modules.vxapi_client.VxApiHookClient(rt, tmp_path / "media")
+    state = staged_bridge_modules.state.BridgeState(600, 100)
+
+    class _FakeOneBot:
+        def __init__(self) -> None:
+            self.identities: list[tuple[str, str]] = []
+
+        async def set_identity(self, wxid: str, nick: str = "") -> None:
+            self.identities.append((wxid, nick))
+
+    app = staged_bridge_modules.app.BridgeApplication(
+        settings,
+        launch_injector=False,
+        hook=client,
+        state=state,
+        onebot=_FakeOneBot(),
+    )
+    app._vxapi_runtime = rt
+    app._vxapi_wechat = staged_bridge_modules.vxapi_launcher.LaunchedWechat(
+        pid=27980, creation_time=0, executable="Weixin.exe"
+    )
+    app._vxapi_attached = False
+    # Alive while waiting for login before attach_pid runs.
+    assert app._vxapi_is_alive() is True
+    assert fake_dll.attached_pids == []
+
+    login_ready = asyncio.Event()
+
+    async def fake_wait_login(_wechat, **_kw):
+        await login_ready.wait()
+
+    monkeypatch.setattr(
+        staged_bridge_modules.vxapi_launcher,
+        "wait_until_wechat_logged_in",
+        fake_wait_login,
+    )
+    attach_task = asyncio.create_task(app._attach_vxapi_after_login())
+    await asyncio.sleep(0.05)
+    assert fake_dll.attached_pids == []
+    login_ready.set()
+    await attach_task
+    assert fake_dll.attached_pids == [27980]
+    assert app._vxapi_attached is True
+    assert state.bot_wxid == "wxid_bot_post"
+    assert client._self_wxid == "wxid_bot_post"
+    assert any(cmd["type"] == 10400 for _, cmd in fake_dll.sent_commands)
+
+    # Verify batch 10301 polling does NOT invoke per-room 10310.
+    sent_before_poll = len(fake_dll.sent_commands)
+    await app._poll_group_member_changes_once()
+    poll_types = [cmd["type"] for _, cmd in fake_dll.sent_commands[sent_before_poll:]]
+    assert poll_types == [10301]
+    assert "wxid_u1" in state.group_members["88@chatroom"]
+
+    # Verify 10576 sends integer newmsgid + explicit self_wxid, and 10582 sends self_wxid.
+    await client.send_reply_text(
+        "88@chatroom",
+        "回复测试",
+        staged_bridge_modules.models.ReplyTarget(
+            message_id="90554916", sender_id="wxid_u1", sender_name="Alice", content="原消息"
+        ),
+    )
+    req_10576 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10576)
+    assert req_10576["data"]["newmsgid"] == 90554916
+    assert req_10576["data"]["self_wxid"] == "wxid_bot_post"
+
+    await client.recall("90554916", 1700000000, "88@chatroom")
+    req_10582 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10582)
+    assert req_10582["data"]["self_wxid"] == "wxid_bot_post"
+
+    # Verify send_link_card emits <appmsg ...> without outer <msg> wrapper.
+    await client.send_link_card("88@chatroom", "歌名", "简介", "https://i/1.jpg", "https://u/1")
+    req_10571 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10571)
+    assert req_10571["data"]["xml"].startswith("<appmsg ")
+
+    # Verify 10410 auto-10400-retry + custom file_name preservation via OneBot upload_private_file.
+    mp3_path = tmp_path / "M500000random.mp3"
+    mp3_path.write_bytes(b"fake-mp3-data")
+
+    class _SimpleMedia:
+        async def materialize(self, source: str, suffix: str | None = None) -> Path:
+            del suffix
+            return Path(source)
+
+    router = staged_bridge_modules.onebot_client.OneBotActionRouter(
+        client,
+        _SimpleMedia(),
+        state,
+        policy_path=tmp_path / "policies.json",
+    )
+    monkeypatch.setattr(staged_bridge_modules.onebot_client, "guard_bridge_action", lambda fn: fn)
+    res_priv_file = await router._handle_current_account(
+        {
+            "action": "upload_private_file",
+            "params": {
+                "user_id": "wxid_u1",
+                "file": str(mp3_path),
+                "name": "晴天_周杰伦.mp3",
+            },
+            "echo": 1,
+        }
+    )
+    assert res_priv_file["status"] == "ok"
+    assert upload_attempts["count"] == 2
+    req_10542 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10542)
+    assert req_10542["data"]["file_name"] == "晴天_周杰伦.mp3"
+    assert req_10542["data"]["file_ext"] == "mp3"
+
+    # Verify 10420 auto-10400-retry on transient CDN session error.
+    dl_dest = tmp_path / "dl.bin"
+    dl_resp = await client.download_cdn("fid", "k" * 32, 5, dl_dest)
+    assert dl_resp["ok"] is True and dl_dest.is_file()
+    assert download_attempts["count"] == 2
+
+    # Verify get_group_member_list exposes display_name -> card and is_admin -> role="admin".
+    res_members = await router._handle_current_account(
+        {"action": "get_group_member_list", "params": {"group_id": "88@chatroom"}, "echo": 2}
+    )
+    assert res_members["status"] == "ok"
+    assert res_members["data"][0]["card"] == "群名片A"
+    assert res_members["data"][0]["role"] == "admin"
+
+    # Verify group_poke / friend_poke -> 10581.
+    res_poke = await router._handle_current_account(
+        {"action": "friend_poke", "params": {"user_id": "wxid_u1"}, "echo": 3}
+    )
+    assert res_poke["status"] == "ok"
+    req_10581 = next(cmd for _, cmd in reversed(fake_dll.sent_commands) if cmd["type"] == 10581)
+    assert req_10581["data"]["wxid"] == "wxid_u1" and req_10581["data"]["room_wxid"] == ""
+
+    rt.close()
+
+
+def test_vxapi_group_2001_prefix_stripping_for_revoke_quote_and_media(
+    staged_bridge_modules,
+) -> None:
+    norm = staged_bridge_modules.vxapi_events.normalize_vxapi_event
+    media_mod = staged_bridge_modules.vxapi_media
+    inbound_image = importlib.import_module("hook_bridge.inbound_image")
+    inbound_file = importlib.import_module("hook_bridge.inbound_file")
+
+    # 1. Real-device group revoke where from_wxid="@chatroom", room_wxid="", raw_msg="wxid_x:\n<sysmsg...>"
+    ev_rev = norm(
+        {
+            "type": 2001,
+            "data": {
+                "from_wxid": "18310516375@chatroom",
+                "room_wxid": "",
+                "to_wxid": "wxid_bot",
+                "wx_type": 10002,
+                "msg": "",
+                "raw_msg": 'wxid_alice:\n<sysmsg type="revokemsg"><revokemsg><newmsgid>820</newmsgid></revokemsg></sysmsg>',
+                "new_msg_id": "821",
+                "self_sent": False,
+            },
+        },
+        current_bot_wxid="wxid_bot",
+    )[0]
+    assert ev_rev.kind == "history"
+    assert ev_rev.conversation_id == "18310516375@chatroom"
+    assert ev_rev.sender_id == "wxid_alice"
+    assert ev_rev.content.startswith("<sysmsg ")
+
+    # 2. Group quoted message (<type>57</type>) with sender prefix in raw_msg
+    quote_xml = (
+        "wxid_alice:\n"
+        '<msg><appmsg appid="" sdkver="0"><title>@小妹 解释一下</title><type>57</type>'
+        "<refermsg><type>1</type><svrid>555</svrid><fromusr>wxid_bob</fromusr>"
+        "<chatusr>wxid_bob</chatusr><displayname>Bob</displayname>"
+        "<content>原文内容</content></refermsg></appmsg></msg>"
+    )
+    ev_quote = norm(
+        {
+            "type": 2001,
+            "data": {
+                "from_wxid": "18310516375@chatroom",
+                "room_wxid": "",
+                "to_wxid": "wxid_bot",
+                "wx_type": 49,
+                "msg": "",
+                "raw_msg": quote_xml,
+                "new_msg_id": "822",
+                "self_sent": False,
+            },
+        },
+        current_bot_wxid="wxid_bot",
+    )[0]
+    assert ev_quote.kind == "message"
+    assert ev_quote.conversation_id == "18310516375@chatroom"
+    assert ev_quote.sender_id == "wxid_alice"
+    parsed_quote = inbound_image.parse_quoted_message(ev_quote.raw["data"]["content_xml"])
+    assert parsed_quote is not None
+    assert parsed_quote.user_text == "@小妹 解释一下"
+    assert parsed_quote.content == "原文内容"
+
+    # 3. Group file attachment (<type>6</type>) with sender prefix in raw_msg
+    file_xml = (
+        "wxid_alice:\n"
+        '<msg><appmsg><title>报告.pdf</title><type>6</type>'
+        "<appattach><totallen>4096</totallen><fileext>pdf</fileext>"
+        "<cdnattachurl>fid_pdf</cdnattachurl><aeskey>0123456789abcdef0123456789abcdef</aeskey>"
+        "</appattach></appmsg></msg>"
+    )
+    ev_file = norm(
+        {
+            "type": 2001,
+            "data": {
+                "from_wxid": "wxid_alice",
+                "room_wxid": "18310516375@chatroom",
+                "to_wxid": "wxid_bot",
+                "wx_type": 49,
+                "msg": "",
+                "raw_msg": file_xml,
+                "new_msg_id": "823",
+                "self_sent": False,
+            },
+        },
+        current_bot_wxid="wxid_bot",
+    )[0]
+    attachment = inbound_file.parse_file_attachment(ev_file.raw["data"])
+    assert attachment is not None and attachment.name == "报告.pdf" and attachment.size == 4096
+    cdn = media_mod.extract_file_cdn(file_xml)
+    assert cdn is not None and cdn.file_id == "fid_pdf" and cdn.file_type == 5
+
+
