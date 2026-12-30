@@ -5,6 +5,7 @@ window.createChatManagement = function (helpers) {
     const action = event.target?.closest?.("[data-grant-links]");
     const form = action?.closest("form");
     if (!form) return;
+    if (action.closest("summary")) event.preventDefault();
     for (const input of form.querySelectorAll('input[name="allowed_features"]')) {
       if (["astrbot_plugin_parser","astrbot_plugin_twitter","jiang_bili"].includes(input.value) && !input.disabled && !input.checked) {
         input.checked = true;
@@ -101,6 +102,131 @@ window.createChatManagement = function (helpers) {
     return groupDrafts[groupId] ? "有未保存修改，切换群聊会保留。" : "在线保存会立即应用到当前群。";
   }
 
+  function syncReplyModeSegmented(form, modeValue) {
+    if (!form) return;
+    const value = modeValue || form.elements?.reply_mode?.value || "mention";
+    for (const btn of $$("[data-reply-mode]", form)) {
+      const active = btn.dataset.replyMode === value;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
+  }
+
+  function refreshFeatureMatrixUi(form) {
+    if (!form) return;
+    const chips = $$(".policy-feature-chip", form);
+    const total = chips.length;
+    let checked = 0;
+    const activeFilter = form.dataset.featureFilter || "all";
+    const searchInput = $("[data-feature-search]", form);
+    const keyword = (searchInput?.value || "").trim().toLocaleLowerCase("zh-CN");
+    const clearBtn = $("[data-feature-search-clear]", form);
+    if (clearBtn) clearBtn.hidden = !keyword;
+    let visibleCount = 0;
+    for (const chip of chips) {
+      const input = chip.querySelector?.('input[name="allowed_features"]');
+      const isChecked = Boolean(input?.checked);
+      if (isChecked) checked += 1;
+      chip.classList.toggle("is-checked", isChecked);
+      const nameText = (chip.dataset.featureName || chip.textContent || "").toLocaleLowerCase("zh-CN");
+      const matchesFilter = activeFilter === "all"
+        || (activeFilter === "enabled" && isChecked)
+        || (activeFilter === "disabled" && !isChecked);
+      const matchesKeyword = !keyword || nameText.includes(keyword);
+      const show = matchesFilter && matchesKeyword;
+      chip.hidden = !show;
+      if (show) visibleCount += 1;
+    }
+    const counter = $("[data-feature-counter]", form);
+    if (counter) counter.textContent = `${checked} / ${total} 已开启`;
+    const allBtn = $('[data-feature-filter="all"]', form);
+    const enabledBtn = $('[data-feature-filter="enabled"]', form);
+    const disabledBtn = $('[data-feature-filter="disabled"]', form);
+    if (allBtn) { allBtn.textContent = `全部 (${total})`; allBtn.classList.toggle("active", activeFilter === "all"); allBtn.setAttribute("aria-pressed", String(activeFilter === "all")); }
+    if (enabledBtn) { enabledBtn.textContent = `已开启 (${checked})`; enabledBtn.classList.toggle("active", activeFilter === "enabled"); enabledBtn.setAttribute("aria-pressed", String(activeFilter === "enabled")); }
+    if (disabledBtn) { disabledBtn.textContent = `未开启 (${total - checked})`; disabledBtn.classList.toggle("active", activeFilter === "disabled"); disabledBtn.setAttribute("aria-pressed", String(activeFilter === "disabled")); }
+    const emptyEl = $("[data-feature-empty]", form);
+    if (emptyEl) emptyEl.hidden = total === 0 || visibleCount > 0;
+    const scrollWrap = $(".policy-feature-scroll-wrap", form);
+    const grid = $(".policy-feature-grid", form);
+    if (scrollWrap && grid) {
+      const overflowing = !scrollWrap.classList.contains("is-expanded") && grid.scrollHeight > grid.clientHeight + 4;
+      scrollWrap.classList.toggle("has-overflow", overflowing);
+    }
+  }
+
+  function updateInspectorStatusPill(panel, enabled) {
+    const pill = $(".inspector-status-pill", panel);
+    if (!pill) return;
+    pill.classList.toggle("is-on", Boolean(enabled));
+    pill.classList.toggle("is-off", !enabled);
+    pill.innerHTML = `<i aria-hidden="true"></i>${enabled ? "机器人运行中" : "机器人已停用"}`;
+  }
+
+  function updateInspectorDirtyUi(panel, noteSelector, discardSelector, isDirty, noteText) {
+    const note = $(noteSelector, panel);
+    if (note) {
+      note.textContent = noteText;
+      note.classList.toggle("is-dirty", Boolean(isDirty));
+    }
+    const discard = $(discardSelector, panel);
+    if (discard) discard.hidden = !isDirty;
+  }
+
+  function bindFeatureMatrixEvents(form) {
+    if (!form) return;
+    form.dataset.featureFilter = form.dataset.featureFilter || "all";
+    $$("[data-feature-filter]", form).forEach((btn) => btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      form.dataset.featureFilter = btn.dataset.featureFilter || "all";
+      refreshFeatureMatrixUi(form);
+    }));
+    const searchInput = $("[data-feature-search]", form);
+    if (searchInput) {
+      searchInput.addEventListener("input", () => refreshFeatureMatrixUi(form));
+    }
+    const clearBtn = $("[data-feature-search-clear]", form);
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        if (searchInput) { searchInput.value = ""; searchInput.focus(); }
+        refreshFeatureMatrixUi(form);
+      });
+    }
+    $$("[data-feature-bulk]", form).forEach((btn) => btn.addEventListener("click", (event) => {
+      event.preventDefault();
+      const targetChecked = btn.dataset.featureBulk === "all";
+      for (const input of $$('input[name="allowed_features"]', form)) {
+        if (!input.disabled && input.checked !== targetChecked) {
+          input.checked = targetChecked;
+          input.dispatchEvent(new Event("change", {bubbles: true}));
+        }
+      }
+      refreshFeatureMatrixUi(form);
+    }));
+    const expandBtn = $("[data-feature-expand]", form);
+    if (expandBtn) {
+      expandBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        const wrap = $(".policy-feature-scroll-wrap", form);
+        if (!wrap) return;
+        const expanded = wrap.classList.toggle("is-expanded");
+        expandBtn.setAttribute("aria-expanded", String(expanded));
+        expandBtn.textContent = expanded ? "收起列表 ⤡" : "展开全览 ⤢";
+        refreshFeatureMatrixUi(form);
+      });
+    }
+    const grid = $(".policy-feature-grid", form);
+    if (grid) {
+      grid.addEventListener("scroll", () => {
+        const wrap = $(".policy-feature-scroll-wrap", form);
+        if (!wrap || wrap.classList.contains("is-expanded")) return;
+        const atBottom = grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 6;
+        wrap.classList.toggle("has-overflow", !atBottom && grid.scrollHeight > grid.clientHeight + 4);
+      });
+    }
+    refreshFeatureMatrixUi(form);
+  }
+
   function syncGroupPolicyForm(form, data, preserveOtherFields) {
     const policy = data.policy;
     const allowed = new Set(policy.allowed_features || []);
@@ -108,6 +234,7 @@ window.createChatManagement = function (helpers) {
       input.checked = allowed.has(input.value);
     }
     form.dataset.revision = policy.revision;
+    refreshFeatureMatrixUi(form);
     if (preserveOtherFields) return;
     for (const name of ["bot_enabled", "scheduled_enabled", "quiet_enabled"]) {
       const input = form.elements[name];
@@ -118,6 +245,8 @@ window.createChatManagement = function (helpers) {
       quiet_start: policy.quiet_hours?.start, quiet_end: policy.quiet_hours?.end})) {
       if (value !== undefined) form.elements[name].value = value;
     }
+    syncReplyModeSegmented(form, policy.reply_mode);
+    updateInspectorStatusPill($("#groupInspector"), Boolean(policy.bot_enabled));
   }
 
   async function pollSelectedGroupPolicy() {
@@ -487,8 +616,8 @@ window.createChatManagement = function (helpers) {
     if (!options.preserveInspector || !state.selectedGroup) renderGroupInspector();
     else {
       const selected = state.groups.find((item) => item.group_id === state.selectedGroup);
-      const count = $("#groupInspector .inspector-id");
-      if (selected && count) count.textContent = `${selected.group_id} · ${groupMemberCountText(selected)}`;
+      const count = $("#groupInspector .inspector-member-count");
+      if (selected && count) count.textContent = groupMemberCountText(selected);
     }
     if (scroll) scroll.scrollTop = previousScroll;
   }
@@ -545,19 +674,55 @@ window.createChatManagement = function (helpers) {
     }
     const memberData = state.groupMembers[group.group_id];
     const policyData = groupDrafts[group.group_id] || state.groupPolicies[group.group_id];
+    const isDirty = Boolean(groupDrafts[group.group_id]);
+    const botOn = Boolean(policyData?.policy?.bot_enabled);
+    const hasPolicy = Boolean(policyData && !policyData.loading && !policyData.error);
     const memberCount = groupMemberCountText(group);
     const memberMarkup = !memberData ? '<div class="member-empty">点击“重新读取”后显示当前微信缓存中的成员。</div>'
       : memberData.loading ? '<div class="member-empty">正在读取成员…</div>'
       : memberData.error ? `<div class="member-empty error">${escapeHtml(memberData.error)}</div>`
-      : memberData.items.length ? `<div class="member-list">${memberData.items.map((item) => `<article>${avatarMarkup("member-avatar", item.group_nickname || item.name || "群", item.avatar)}<div><strong>${escapeHtml(item.group_nickname || item.name || "未命名成员")}</strong><div class="member-identities"><small><span>微信号</span>${escapeHtml(item.wechat_id || "未提供")}</small><small><span>微信标识</span>${escapeHtml(item.user_id || "未提供")}</small></div></div></article>`).join("")}</div>${memberData.truncated ? '<p class="member-note">成员较多，本次仅显示前 500 人。</p>' : ""}`
+      : memberData.items.length ? `<div class="member-list">${memberData.items.map((item) => {
+          const mName = item.group_nickname || item.name || "未命名成员";
+          const hay = [item.group_nickname, item.name, item.wechat_id, item.user_id].filter(Boolean).join(" ").toLowerCase();
+          return `<article data-member-search="${escapeHtml(hay)}">${avatarMarkup("member-avatar", mName, item.avatar)}<div><strong>${escapeHtml(mName)}</strong><div class="member-identities"><small><span>微信号</span>${escapeHtml(item.wechat_id || "未提供")}</small><small><span>微信标识</span>${escapeHtml(item.user_id || "未提供")}</small></div></div></article>`;
+        }).join("")}</div><div class="member-empty" id="groupMemberSearchEmpty" hidden>没有匹配的群成员。</div>${memberData.truncated ? '<p class="member-note">成员较多，本次仅显示前 500 人。</p>' : ""}`
       : '<div class="member-empty">当前接口没有返回成员。</div>';
-    const header = `<header class="inspector-hero"><div class="inspector-group-title">${avatarMarkup("group-avatar tone-0", group.name || "群", group.avatar)}<div><h2>${escapeHtml(group.name || "未命名群聊")}</h2><code class="inspector-id">${escapeHtml(group.group_id)} · ${escapeHtml(memberCount)}</code></div></div><button class="row-action chat-scheduled-entry" type="button">本群的定时任务</button></header>`;
-    const tabs = `<div class="inspector-detail-actions"><button class="row-action" id="refreshGroupPolicy" type="button" ${state.groupPolicies[group.group_id]?.loading ? "disabled" : ""}>重新读取规则</button><button class="row-action" type="button" data-inspector-view="${state.groupInspectorView === "members" ? "policy" : "members"}">${state.groupInspectorView === "members" ? "返回群聊规则" : "查看群成员"}</button><button class="row-action copy-selected-group" type="button">复制群标识</button></div>`;
-    const policyBody = `<div class="inspector-scroll">${groupPolicyMarkup(policyData)}</div><footer class="inspector-footer"><span id="groupPolicyNote" role="status">${groupPolicyNote(group.group_id)}</span><button class="button primary" type="submit" form="groupPolicyForm" ${policyData?.loading || policyData?.error || policyData?.policyConflict ? "disabled" : ""}>保存群聊规则</button></footer>`;
-    const membersBody = `<div class="inspector-scroll members-view"><section class="members-section"><div class="members-heading"><div><strong>群成员</strong><span>按需读取，最多展示 500 人</span></div><button class="button ghost small" id="loadGroupMembers" type="button" ${memberData?.loading ? "disabled" : ""}>${memberData?.loading ? "正在读取…" : "重新读取"}</button></div>${memberMarkup}<div class="policy-summary">微信未提供的信息显示为“未知”。</div></section></div><footer class="inspector-footer"><span>成员列表不会写入配置。</span><button class="button ghost" type="button" data-inspector-view="policy">返回群规则</button></footer>`;
-    panel.innerHTML = `${header}${tabs}${state.groupInspectorView === "members" ? membersBody : policyBody}`;
+    const statusPill = hasPolicy
+      ? `<span class="inspector-status-pill ${botOn ? "is-on" : "is-off"}"><i aria-hidden="true"></i>${botOn ? "机器人运行中" : "机器人已停用"}</span>`
+      : "";
+    const header = `<header class="inspector-hero">
+      <div class="inspector-group-title">
+        ${avatarMarkup("group-avatar tone-0", group.name || "群", group.avatar)}
+        <div class="inspector-identity-copy">
+          <div class="inspector-title-row"><h2>${escapeHtml(group.name || "未命名群聊")}</h2>${statusPill}</div>
+          <div class="inspector-meta-row">
+            <code class="inspector-id">${escapeHtml(group.group_id)}</code>
+            <button class="inspector-inline-copy copy-selected-group" type="button" title="复制群标识">${icon("i-copy")}<span>复制</span></button>
+            <span class="inspector-meta-sep" aria-hidden="true">·</span>
+            <span class="inspector-member-count">${escapeHtml(memberCount)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="inspector-tool-bar">
+        <button class="inspector-tool-btn ${state.groupInspectorView === "members" ? "is-active" : ""}" type="button" data-inspector-view="${state.groupInspectorView === "members" ? "policy" : "members"}">${icon("i-users")}<span>${state.groupInspectorView === "members" ? "返回规则" : "群成员"}</span></button>
+        <button class="inspector-tool-btn chat-scheduled-entry" type="button">${icon("i-clock")}<span>定时任务</span></button>
+        <button class="inspector-tool-btn icon-only" id="refreshGroupPolicy" type="button" title="重新读取规则" aria-label="重新读取规则" ${state.groupPolicies[group.group_id]?.loading ? "disabled" : ""}>${icon("i-refresh")}</button>
+      </div>
+    </header>`;
+    const policyBody = `<div class="inspector-scroll">${groupPolicyMarkup(policyData)}</div>
+      <footer class="inspector-footer">
+        <span id="groupPolicyNote" role="status" class="${isDirty ? "is-dirty" : ""}">${groupPolicyNote(group.group_id)}</span>
+        <div class="inspector-footer-actions">
+          <button class="button ghost small policy-discard-btn" id="discardGroupDraft" type="button" ${isDirty ? "" : "hidden"}>撤销修改</button>
+          <button class="button primary policy-save-btn" type="submit" form="groupPolicyForm" ${policyData?.loading || policyData?.error || policyData?.policyConflict ? "disabled" : ""}>保存群聊规则</button>
+        </div>
+      </footer>`;
+    const membersBody = `<div class="inspector-scroll members-view"><section class="policy-card members-section"><div class="members-heading"><div><strong>群成员</strong><span>按需读取，最多展示 500 人</span></div><div class="members-heading-tools">${memberData?.items?.length ? `<label class="policy-feature-search members-search">${icon("i-search")}<input id="groupMemberSearch" type="search" placeholder="搜索昵称或微信号…" autocomplete="off"></label>` : ""}<button class="button ghost small" id="loadGroupMembers" type="button" ${memberData?.loading ? "disabled" : ""}>${memberData?.loading ? "正在读取…" : "重新读取"}</button></div></div>${memberMarkup}<div class="policy-summary">微信未提供的信息显示为“未知”。</div></section></div><footer class="inspector-footer"><span>成员列表不会写入配置。</span><div class="inspector-footer-actions"><button class="button ghost small" type="button" data-inspector-view="policy">返回群规则</button></div></footer>`;
+    panel.innerHTML = `${header}${state.groupInspectorView === "members" ? membersBody : policyBody}`;
     $(".copy-selected-group", panel)?.addEventListener("click", () => copyText(group.group_id, "群标识"));
-    $(".chat-scheduled-entry", panel)?.addEventListener("click", () => openScheduledForChat({type: "group", id: group.group_id, name: group.name}, state.groupAccount));
+    const openGroupSchedules = () => openScheduledForChat({type: "group", id: group.group_id, name: group.name}, state.groupAccount);
+    $(".chat-scheduled-entry", panel)?.addEventListener("click", openGroupSchedules);
+    $("[data-open-chat-schedules]", panel)?.addEventListener("click", (event) => { event.preventDefault(); openGroupSchedules(); });
     $$('[data-inspector-view]', panel).forEach((button) => button.addEventListener("click", () => {
       state.groupInspectorView = button.dataset.inspectorView;
       renderGroupInspector();
@@ -566,8 +731,23 @@ window.createChatManagement = function (helpers) {
       }
     }));
     $("#loadGroupMembers")?.addEventListener("click", () => loadGroupMembers(group.group_id));
+    $("#groupMemberSearch")?.addEventListener("input", (event) => {
+      const q = (event.target.value || "").trim().toLowerCase();
+      let shown = 0;
+      $$(".member-list article", panel).forEach((node) => {
+        const ok = !q || (node.dataset.memberSearch || "").includes(q);
+        node.hidden = !ok;
+        if (ok) shown += 1;
+      });
+      const empty = $("#groupMemberSearchEmpty", panel);
+      if (empty) empty.hidden = shown > 0;
+    });
     $("#refreshGroupPolicy")?.addEventListener("click", () => refreshGroupPolicy(group.group_id));
     $("#loadGroupPolicy")?.addEventListener("click", () => loadGroupPolicy(group.group_id));
+    $("#discardGroupDraft", panel)?.addEventListener("click", () => {
+      delete groupDrafts[group.group_id];
+      renderGroupInspector();
+    });
     bindAvatarFallbacks(panel);
     const policyForm = $("#groupPolicyForm");
     if (policyForm) {
@@ -578,33 +758,131 @@ window.createChatManagement = function (helpers) {
         const current = groupDrafts[group.group_id] || state.groupPolicies[group.group_id] || policyData;
         groupDrafts[group.group_id] = {...current, featureDirty: current.featureDirty || event.target.name === "allowed_features",
           policy: {...current.policy, ...readGroupPolicyForm(policyForm), daily_limit: policyForm.elements.daily_limit.value}};
-        $("#groupPolicyNote").textContent = groupPolicyNote(group.group_id);
+        updateInspectorDirtyUi(panel, "#groupPolicyNote", "#discardGroupDraft", true, groupPolicyNote(group.group_id));
+        if (event.target.name === "allowed_features") refreshFeatureMatrixUi(policyForm);
+        if (event.target.name === "bot_enabled") updateInspectorStatusPill(panel, policyForm.elements.bot_enabled.checked);
+        if (event.target.name === "reply_mode") syncReplyModeSegmented(policyForm, policyForm.elements.reply_mode.value);
       };
       policyForm.addEventListener("input", rememberDraft);
       policyForm.addEventListener("change", rememberDraft);
       $$(".toggle input", policyForm).forEach((input) => input.addEventListener("change", updatePolicyToggle));
+      $$("[data-reply-mode]", policyForm).forEach((btn) => btn.addEventListener("click", () => {
+        const select = policyForm.elements?.reply_mode;
+        const nextMode = btn.dataset.replyMode;
+        if (!select || !nextMode || select.value === nextMode) return;
+        select.value = nextMode;
+        syncReplyModeSegmented(policyForm, nextMode);
+        select.dispatchEvent(new Event("change", {bubbles: true}));
+      }));
+      bindFeatureMatrixEvents(policyForm);
     }
     syncGroupPolicyPolling();
   }
 
   function groupPolicyMarkup(data) {
-    if (!data) return '<section class="group-policy-form"><h3>本群机器人规则</h3><button class="button secondary small" id="loadGroupPolicy" type="button">读取群聊规则</button></section>';
-    if (data.loading) return '<section class="group-policy-form"><h3>本群机器人规则</h3><div class="loading-row">正在读取规则…</div></section>';
-    if (data.error) return `<section class="group-policy-form"><h3>本群机器人规则</h3><div class="member-empty error">${escapeHtml(data.error)}</div></section>`;
+    if (!data) return '<section class="policy-card policy-card-core"><h3>本群机器人规则</h3><button class="button secondary small" id="loadGroupPolicy" type="button">读取群聊规则</button></section>';
+    if (data.loading) return '<section class="policy-card policy-card-core"><div class="loading-row">正在读取规则…</div></section>';
+    if (data.error) return `<section class="policy-card policy-card-core"><div class="member-empty error">${escapeHtml(data.error)}</div></section>`;
     const policy = data.policy || {};
     const quiet = policy.quiet_hours || {};
     const allowed = new Set(policy.allowed_features || []);
-    const featureChoices = (data.features || []).map((feature) => `<label class="option-check"><input name="allowed_features" type="checkbox" value="${escapeHtml(feature.id)}" ${allowed.has(feature.id) ? "checked" : ""}><span>${escapeHtml(feature.name)}</span></label>`).join("");
+    const features = data.features || [];
+    const checkedCount = features.filter((feature) => allowed.has(feature.id)).length;
+    const replyMode = policy.reply_mode || "mention";
+    const featureChoices = features.map((feature) => {
+      const checked = allowed.has(feature.id);
+      return `<label class="option-check policy-feature-chip ${checked ? "is-checked" : ""}" data-feature-name="${escapeHtml(String(feature.name || "").toLowerCase())}">
+        <input name="allowed_features" type="checkbox" value="${escapeHtml(feature.id)}" ${checked ? "checked" : ""}>
+        <span class="feature-chip-box" aria-hidden="true">${icon("i-check")}</span>
+        <span class="feature-chip-label">${escapeHtml(feature.name)}</span>
+      </label>`;
+    }).join("");
     return `<form class="group-policy-form" id="groupPolicyForm" data-revision="${escapeHtml(policy.revision || "")}" novalidate>
-      <div id="groupChatProfile" class="chat-profile"></div>
-      <div class="toggle-line"><span><strong>在本群使用机器人</strong></span><span class="toggle"><input id="groupBotEnabled" name="bot_enabled" type="checkbox" ${policy.bot_enabled ? "checked" : ""}><label class="toggle-track" for="groupBotEnabled" aria-label="切换本群机器人"></label><span>${policy.bot_enabled ? "已启用" : "已停用"}</span></span></div>
-      <label><span>回复方式</span><select name="reply_mode"><option value="mention" ${policy.reply_mode === "mention" ? "selected" : ""}>仅在点名或引用时回复（推荐）</option><option value="natural" ${policy.reply_mode === "natural" ? "selected" : ""}>相关话题可自然参与</option><option value="off" ${policy.reply_mode === "off" ? "selected" : ""}>不回复</option></select></label>
-      <details class="advanced-details"><summary>可用功能</summary><button type="button" class="button ghost" data-grant-links>一起勾选解析、推特和 UP 主订阅</button><div class="option-grid compact-options group-feature-options">${featureChoices || "<span class='subtle'>当前没有可分配的功能</span>"}</div></details>
-      <details class="advanced-details"><summary>定时任务与安静时段</summary>
-      <div class="toggle-line"><span><strong>接收已配置的定时任务</strong></span><span class="toggle"><input id="groupScheduledEnabled" name="scheduled_enabled" type="checkbox" ${policy.scheduled_enabled !== false ? "checked" : ""}><label class="toggle-track" for="groupScheduledEnabled" aria-label="切换本群定时任务"></label><span>${policy.scheduled_enabled !== false ? "已允许" : "已暂停"}</span></span></div>
-      <div class="toggle-line"><span><strong>定时任务安静时段</strong></span><span class="toggle"><input id="groupQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="groupQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="groupQuietEnabled" aria-label="切换本群安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span></div>
-      <div class="field-pair quiet-hours-fields" id="groupQuietHoursFields" ${quiet.enabled ? "" : "hidden"}><label><span>开始</span><input name="quiet_start" type="time" value="${escapeHtml(quiet.start || "22:00")}"></label><label><span>结束</span><input name="quiet_end" type="time" value="${escapeHtml(quiet.end || "08:00")}"></label></div>
-      <label><span>每日定时任务上限（0 为暂停）</span><input name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"></label>
+      <section class="policy-card policy-card-core">
+        <div class="policy-row toggle-line">
+          <div class="policy-row-copy"><strong>在本群使用机器人</strong><small>关闭后暂停本群全部自动回复、功能触发与主动发言</small></div>
+          <span class="toggle"><input id="groupBotEnabled" name="bot_enabled" type="checkbox" ${policy.bot_enabled ? "checked" : ""}><label class="toggle-track" for="groupBotEnabled" aria-label="切换本群机器人"></label><span>${policy.bot_enabled ? "已启用" : "已停用"}</span></span>
+        </div>
+        <div class="policy-row policy-reply-row">
+          <div class="policy-row-copy"><strong>回复方式</strong><small>决定普通群聊中机器人何时介入对话</small></div>
+          <div class="reply-mode-control">
+            <div class="policy-segmented" role="radiogroup" aria-label="回复方式">
+              <button type="button" role="radio" data-reply-mode="mention" class="${replyMode === "mention" ? "active" : ""}" aria-checked="${replyMode === "mention"}">仅 @ 或引用 <em class="seg-tag">推荐</em></button>
+              <button type="button" role="radio" data-reply-mode="natural" class="${replyMode === "natural" ? "active" : ""}" aria-checked="${replyMode === "natural"}">自然参与</button>
+              <button type="button" role="radio" data-reply-mode="off" class="${replyMode === "off" ? "active" : ""}" aria-checked="${replyMode === "off"}">不回复</button>
+            </div>
+            <select name="reply_mode" class="policy-native-select-sync" aria-label="回复方式" hidden>
+              <option value="mention" ${replyMode === "mention" ? "selected" : ""}>仅在点名或引用时回复（推荐）</option>
+              <option value="natural" ${replyMode === "natural" ? "selected" : ""}>相关话题可自然参与</option>
+              <option value="off" ${replyMode === "off" ? "selected" : ""}>不回复</option>
+            </select>
+          </div>
+        </div>
+        <div id="groupChatProfile" class="chat-profile policy-row-profile"></div>
+      </section>
+
+      <details class="policy-card policy-card-features advanced-details" open>
+        <summary class="policy-card-head">
+          <span class="policy-card-head-left">
+            <span class="policy-card-title">可用功能</span>
+            <span class="policy-count-pill" data-feature-counter>${checkedCount} / ${features.length} 已开启</span>
+          </span>
+          <span class="policy-feature-quick-actions">
+            <button type="button" class="policy-chip-action is-accent" data-grant-links>${icon("i-sparkles")}<span>一键开订阅</span></button>
+            <button type="button" class="policy-chip-action" data-feature-bulk="all">全选</button>
+            <button type="button" class="policy-chip-action" data-feature-bulk="none">清空</button>
+            <button type="button" class="policy-chip-action" data-feature-expand aria-expanded="false">展开全览 ⤢</button>
+          </span>
+        </summary>
+        <div class="policy-card-body">
+          <div class="policy-feature-toolbar">
+            <div class="policy-filter-pills" role="group" aria-label="按开启状态筛选功能">
+              <button type="button" class="active" data-feature-filter="all" aria-pressed="true">全部 (${features.length})</button>
+              <button type="button" data-feature-filter="enabled" aria-pressed="false">已开启 (${checkedCount})</button>
+              <button type="button" data-feature-filter="disabled" aria-pressed="false">未开启 (${features.length - checkedCount})</button>
+            </div>
+            <label class="policy-feature-search">
+              ${icon("i-search")}
+              <input type="search" data-feature-search placeholder="搜索功能名称…" autocomplete="off" aria-label="搜索功能名称">
+              <button type="button" class="policy-search-clear" data-feature-search-clear hidden aria-label="清空功能搜索">×</button>
+            </label>
+          </div>
+          <div class="policy-feature-scroll-wrap">
+            <div class="option-grid compact-options group-feature-options policy-feature-grid">${featureChoices || "<span class='subtle'>当前没有可分配的功能</span>"}</div>
+            <div class="policy-feature-empty" data-feature-empty hidden>没有匹配的功能，试试清除关键词或切换筛选。</div>
+            <div class="policy-feature-fade" aria-hidden="true"></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="policy-card policy-card-schedule advanced-details" open>
+        <summary class="policy-card-head">
+          <span class="policy-card-head-left"><span class="policy-card-title">定时推送与免打扰</span></span>
+          <button type="button" class="policy-card-link" data-open-chat-schedules>查看本群定时任务 →</button>
+        </summary>
+        <div class="policy-card-body policy-schedule-body">
+          <div class="policy-schedule-grid">
+            <div class="policy-subcard toggle-line">
+              <div class="policy-row-copy"><strong>接收定时推送</strong><small>允许本群执行已配置的定时任务</small></div>
+              <span class="toggle"><input id="groupScheduledEnabled" name="scheduled_enabled" type="checkbox" ${policy.scheduled_enabled !== false ? "checked" : ""}><label class="toggle-track" for="groupScheduledEnabled" aria-label="切换本群定时任务"></label><span>${policy.scheduled_enabled !== false ? "已允许" : "已暂停"}</span></span>
+            </div>
+            <div class="policy-subcard policy-limit-subcard">
+              <div class="policy-row-copy"><label for="groupDailyLimit">每日定时上限</label><small>填 0 表示暂停推送</small></div>
+              <div class="policy-limit-input-wrap"><input id="groupDailyLimit" name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><span>条 / 天</span></div>
+            </div>
+          </div>
+          <div class="policy-subcard policy-quiet-subcard toggle-line">
+            <div class="policy-row-copy"><strong>安静时段（免打扰）</strong><small>在设定时段内暂停本群的定时消息推送</small></div>
+            <div class="policy-quiet-controls">
+              <div class="quiet-hours-fields quiet-hours-inline" id="groupQuietHoursFields" ${quiet.enabled ? "" : "hidden"}>
+                <input name="quiet_start" type="time" aria-label="安静时段开始时间" value="${escapeHtml(quiet.start || "22:00")}">
+                <span class="quiet-sep">至</span>
+                <input name="quiet_end" type="time" aria-label="安静时段结束时间" value="${escapeHtml(quiet.end || "08:00")}">
+              </div>
+              <span class="toggle"><input id="groupQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="groupQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="groupQuietEnabled" aria-label="切换本群安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span>
+            </div>
+          </div>
+        </div>
       </details>
     </form>`;
   }
@@ -1020,23 +1298,95 @@ window.createChatManagement = function (helpers) {
   }
 
   function privatePolicyMarkup(data) {
-    if (!data || data.loading) return '<section class="private-feature-policy"><h3>该联系人聊天规则</h3><div class="loading-row">正在读取聊天规则…</div></section>';
-    if (data.error) return `<section class="private-feature-policy"><h3>该联系人聊天规则</h3><div class="member-empty error">${escapeHtml(data.error)}</div></section>`;
+    if (!data || data.loading) return '<section class="policy-card policy-card-core"><div class="loading-row">正在读取聊天规则…</div></section>';
+    if (data.error) return `<section class="policy-card policy-card-core"><div class="member-empty error">${escapeHtml(data.error)}</div></section>`;
     const policy = data.policy || {};
     const quiet = policy.quiet_hours || {};
     const allowed = new Set(policy.allowed_features || []);
+    const features = data.features || [];
+    const checkedCount = features.filter((feature) => allowed.has(feature.id)).length;
     const isWechatTeam = String(policy.contact_id || "").trim().toLowerCase() === "weixin";
-    const choices = (data.features || []).map((feature) => `<label class="option-check"><input name="allowed_features" type="checkbox" value="${escapeHtml(feature.id)}" ${allowed.has(feature.id) ? "checked" : ""}><span><strong>${escapeHtml(feature.name)}</strong></span></label>`).join("");
+    const choices = features.map((feature) => {
+      const checked = allowed.has(feature.id);
+      return `<label class="option-check policy-feature-chip ${checked ? "is-checked" : ""}" data-feature-name="${escapeHtml(String(feature.name || "").toLowerCase())}">
+        <input name="allowed_features" type="checkbox" value="${escapeHtml(feature.id)}" ${checked ? "checked" : ""}>
+        <span class="feature-chip-box" aria-hidden="true">${icon("i-check")}</span>
+        <span class="feature-chip-label">${escapeHtml(feature.name)}</span>
+      </label>`;
+    }).join("");
     return `<form class="private-feature-policy" id="privatePolicyForm" data-revision="${escapeHtml(policy.revision || "")}" novalidate>
-      <div id="privateChatProfile" class="chat-profile"></div><div class="toggle-line"><span><strong>在此私聊使用机器人</strong></span><span class="toggle"><input id="privateBotEnabled" name="bot_enabled" type="checkbox" ${policy.bot_enabled !== false ? "checked" : ""}><label class="toggle-track" for="privateBotEnabled" aria-label="切换此私聊机器人"></label><span>${policy.bot_enabled !== false ? "已启用" : "已停用"}</span></span></div>
-      ${isWechatTeam ? '<div class="toggle-line"><span><strong>微信团队私聊的模型回复</strong></span><span class="toggle"><input id="privateModelReplyDisabled" type="checkbox" disabled><label class="toggle-track" for="privateModelReplyDisabled" aria-label="微信团队私聊模型回复已关闭"></label><span>已关闭</span></span></div>' : ""}
-      <div class="toggle-line"><span><strong>接收已配置的定时任务</strong></span><span class="toggle"><input id="privateScheduledEnabled" name="scheduled_enabled" type="checkbox" ${policy.scheduled_enabled !== false ? "checked" : ""}><label class="toggle-track" for="privateScheduledEnabled" aria-label="切换此私聊定时任务"></label><span>${policy.scheduled_enabled !== false ? "已允许" : "已暂停"}</span></span></div>
-      <details class="advanced-details"><summary>更多私聊规则</summary><div class="toggle-line"><span><strong>安静时段</strong></span><span class="toggle"><input id="privateQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="privateQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="privateQuietEnabled" aria-label="切换此私聊安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span></div>
-      <div class="field-pair quiet-hours-fields" id="privateQuietHoursFields" ${quiet.enabled ? "" : "hidden"}><label><span>开始</span><input name="quiet_start" type="time" value="${escapeHtml(quiet.start || "22:00")}"></label><label><span>结束</span><input name="quiet_end" type="time" value="${escapeHtml(quiet.end || "08:00")}"></label></div>
-      <label class="private-scheduled-limit"><span>每日定时消息上限</span><input name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><small>填 0 表示暂停该联系人的定时推送。</small></label>
-      </details><details class="advanced-details"><summary>可用功能</summary><button type="button" class="button ghost" data-grant-links>一起勾选解析、推特和 UP 主订阅</button>
-      <p>勾选机器人在这段私聊中可以使用的功能。未单独配置的联系人沿用新安装默认启用范围。</p>
-      <div class="option-grid compact-options private-feature-options">${choices || "<span class='subtle'>当前没有可分配的功能</span>"}</div></details>
+      <section class="policy-card policy-card-core">
+        <div class="policy-row toggle-line">
+          <div class="policy-row-copy"><strong>在此私聊使用机器人</strong><small>关闭后暂停此私聊的自动回复与功能触发</small></div>
+          <span class="toggle"><input id="privateBotEnabled" name="bot_enabled" type="checkbox" ${policy.bot_enabled !== false ? "checked" : ""}><label class="toggle-track" for="privateBotEnabled" aria-label="切换此私聊机器人"></label><span>${policy.bot_enabled !== false ? "已启用" : "已停用"}</span></span>
+        </div>
+        ${isWechatTeam ? '<div class="policy-row toggle-line"><div class="policy-row-copy"><strong>微信团队私聊的模型回复</strong><small>系统消息频道默认不触发模型回复</small></div><span class="toggle"><input id="privateModelReplyDisabled" type="checkbox" disabled><label class="toggle-track" for="privateModelReplyDisabled" aria-label="微信团队私聊模型回复已关闭"></label><span>已关闭</span></span></div>' : ""}
+        <div id="privateChatProfile" class="chat-profile policy-row-profile"></div>
+      </section>
+
+      <details class="policy-card policy-card-features advanced-details" open>
+        <summary class="policy-card-head">
+          <span class="policy-card-head-left">
+            <span class="policy-card-title">可用功能</span>
+            <span class="policy-count-pill" data-feature-counter>${checkedCount} / ${features.length} 已开启</span>
+          </span>
+          <span class="policy-feature-quick-actions">
+            <button type="button" class="policy-chip-action is-accent" data-grant-links>${icon("i-sparkles")}<span>一键开订阅</span></button>
+            <button type="button" class="policy-chip-action" data-feature-bulk="all">全选</button>
+            <button type="button" class="policy-chip-action" data-feature-bulk="none">清空</button>
+            <button type="button" class="policy-chip-action" data-feature-expand aria-expanded="false">展开全览 ⤢</button>
+          </span>
+        </summary>
+        <div class="policy-card-body">
+          <div class="policy-feature-toolbar">
+            <div class="policy-filter-pills" role="group" aria-label="按开启状态筛选功能">
+              <button type="button" class="active" data-feature-filter="all" aria-pressed="true">全部 (${features.length})</button>
+              <button type="button" data-feature-filter="enabled" aria-pressed="false">已开启 (${checkedCount})</button>
+              <button type="button" data-feature-filter="disabled" aria-pressed="false">未开启 (${features.length - checkedCount})</button>
+            </div>
+            <label class="policy-feature-search">
+              ${icon("i-search")}
+              <input type="search" data-feature-search placeholder="搜索功能名称…" autocomplete="off" aria-label="搜索功能名称">
+              <button type="button" class="policy-search-clear" data-feature-search-clear hidden aria-label="清空功能搜索">×</button>
+            </label>
+          </div>
+          <div class="policy-feature-scroll-wrap">
+            <div class="option-grid compact-options private-feature-options policy-feature-grid">${choices || "<span class='subtle'>当前没有可分配的功能</span>"}</div>
+            <div class="policy-feature-empty" data-feature-empty hidden>没有匹配的功能，试试清除关键词或切换筛选。</div>
+            <div class="policy-feature-fade" aria-hidden="true"></div>
+          </div>
+        </div>
+      </details>
+
+      <details class="policy-card policy-card-schedule advanced-details" open>
+        <summary class="policy-card-head">
+          <span class="policy-card-head-left"><span class="policy-card-title">定时推送与免打扰</span></span>
+          <button type="button" class="policy-card-link" data-open-chat-schedules>查看该联系人定时任务 →</button>
+        </summary>
+        <div class="policy-card-body policy-schedule-body">
+          <div class="policy-schedule-grid">
+            <div class="policy-subcard toggle-line">
+              <div class="policy-row-copy"><strong>接收定时推送</strong><small>允许向该联系人发送定时任务</small></div>
+              <span class="toggle"><input id="privateScheduledEnabled" name="scheduled_enabled" type="checkbox" ${policy.scheduled_enabled !== false ? "checked" : ""}><label class="toggle-track" for="privateScheduledEnabled" aria-label="切换此私聊定时任务"></label><span>${policy.scheduled_enabled !== false ? "已允许" : "已暂停"}</span></span>
+            </div>
+            <div class="policy-subcard policy-limit-subcard">
+              <div class="policy-row-copy"><label for="privateDailyLimit">每日定时上限</label><small>填 0 表示暂停推送</small></div>
+              <div class="policy-limit-input-wrap"><input id="privateDailyLimit" name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><span>条 / 天</span></div>
+            </div>
+          </div>
+          <div class="policy-subcard policy-quiet-subcard toggle-line">
+            <div class="policy-row-copy"><strong>安静时段（免打扰）</strong><small>在设定时段内暂停该联系人的定时消息推送</small></div>
+            <div class="policy-quiet-controls">
+              <div class="quiet-hours-fields quiet-hours-inline" id="privateQuietHoursFields" ${quiet.enabled ? "" : "hidden"}>
+                <input name="quiet_start" type="time" aria-label="安静时段开始时间" value="${escapeHtml(quiet.start || "22:00")}">
+                <span class="quiet-sep">至</span>
+                <input name="quiet_end" type="time" aria-label="安静时段结束时间" value="${escapeHtml(quiet.end || "08:00")}">
+              </div>
+              <span class="toggle"><input id="privateQuietEnabled" name="quiet_enabled" type="checkbox" aria-controls="privateQuietHoursFields" ${quiet.enabled ? "checked" : ""}><label class="toggle-track" for="privateQuietEnabled" aria-label="切换此私聊安静时段"></label><span>${quiet.enabled ? "已启用" : "已关闭"}</span></span>
+            </div>
+          </div>
+        </div>
+      </details>
     </form>`;
   }
 
@@ -1059,17 +1409,54 @@ window.createChatManagement = function (helpers) {
         ? `<div class="profile-state error">${escapeHtml(detailState.error)}</div>`
         : facts ? `<dl class="contact-facts">${facts}</dl>` : '<div class="profile-state">当前接口没有返回更多个人资料。</div>';
     const policyData = privateDrafts[contact.user_id] || state.privatePolicies[contact.user_id];
+    const isDirty = Boolean(privateDrafts[contact.user_id]);
     const saving = privatePolicySaves.has(contact.user_id);
     const saveDisabled = !policyData || policyData.loading || policyData.error || saving;
-    panel.innerHTML = `<header class="inspector-hero"><div class="inspector-group-title">${avatarMarkup("contact-avatar large", displayName, detail.avatar)}<div><h2>${escapeHtml(displayName)}</h2><code class="inspector-id">${escapeHtml(detail.alias || detail.user_id)}</code></div></div><div class="contact-inspector-actions"><button class="row-action" type="button" data-contact-profile="${escapeHtml(contact.user_id)}">查询好友资料</button><button class="row-action chat-scheduled-entry" type="button">该联系人的定时任务</button></div></header>
-      <div class="inspector-detail-actions"><button class="row-action" id="refreshPrivatePolicy" type="button" ${state.privatePolicies[contact.user_id]?.loading || saving ? "disabled" : ""}>重新读取规则</button></div>
-      <div class="inspector-scroll contact-detail-scroll"><details class="contact-profile"><summary>个人详情</summary><p class="subtle">资料只在当前运行期间保存在内存中。</p><div class="contact-section-heading"><button class="row-action copy-contact" type="button">复制微信标识</button></div>${detailsMessage}</details>${privatePolicyMarkup(policyData)}</div>
-      <footer class="inspector-footer"><span id="privatePolicyNote">${privateDrafts[contact.user_id] ? "有未保存修改，切换联系人会保留。" : policyData?.policy?.saved ? "私聊规则已保存。" : "在线保存会立即应用到此私聊。"}</span><button class="button primary" type="submit" form="privatePolicyForm" ${saveDisabled ? "disabled" : ""} ${saving ? 'aria-busy="true"' : ""}>${saving ? "正在保存…" : "保存私聊规则"}</button></footer>`;
+    const hasPolicy = Boolean(policyData && !policyData.loading && !policyData.error);
+    const botOn = policyData?.policy?.bot_enabled !== false;
+    const statusPill = hasPolicy
+      ? `<span class="inspector-status-pill ${botOn ? "is-on" : "is-off"}"><i aria-hidden="true"></i>${botOn ? "机器人运行中" : "机器人已停用"}</span>`
+      : "";
+    const noteText = isDirty ? "有未保存修改，切换联系人会保留。" : policyData?.policy?.saved ? "私聊规则已保存。" : "在线保存会立即应用到此私聊。";
+    panel.innerHTML = `<header class="inspector-hero">
+        <div class="inspector-group-title">
+          ${avatarMarkup("contact-avatar large", displayName, detail.avatar)}
+          <div class="inspector-identity-copy">
+            <div class="inspector-title-row"><h2>${escapeHtml(displayName)}</h2>${statusPill}</div>
+            <div class="inspector-meta-row">
+              <code class="inspector-id">${escapeHtml(detail.alias || detail.user_id)}</code>
+              <button class="inspector-inline-copy copy-contact" type="button" title="复制微信标识">${icon("i-copy")}<span>复制</span></button>
+            </div>
+          </div>
+        </div>
+        <div class="inspector-tool-bar contact-inspector-actions">
+          <button class="inspector-tool-btn" type="button" data-contact-profile="${escapeHtml(contact.user_id)}">${icon("i-user-card")}<span>个人资料</span></button>
+          <button class="inspector-tool-btn chat-scheduled-entry" type="button">${icon("i-clock")}<span>定时任务</span></button>
+          <button class="inspector-tool-btn icon-only" id="refreshPrivatePolicy" type="button" title="重新读取规则" aria-label="重新读取规则" ${state.privatePolicies[contact.user_id]?.loading || saving ? "disabled" : ""}>${icon("i-refresh")}</button>
+        </div>
+      </header>
+      <div class="inspector-scroll contact-detail-scroll">
+        ${privatePolicyMarkup(policyData)}
+        <details class="policy-card contact-profile"><summary class="policy-card-head"><span class="policy-card-title">个人详情（微信缓存档案）</span></summary><div class="policy-card-body"><p class="subtle">资料只在当前运行期间保存在内存中。</p>${detailsMessage}</div></details>
+      </div>
+      <footer class="inspector-footer">
+        <span id="privatePolicyNote" class="${isDirty ? "is-dirty" : ""}">${noteText}</span>
+        <div class="inspector-footer-actions">
+          <button class="button ghost small policy-discard-btn" id="discardPrivateDraft" type="button" ${isDirty ? "" : "hidden"}>撤销修改</button>
+          <button class="button primary policy-save-btn" type="submit" form="privatePolicyForm" ${saveDisabled ? "disabled" : ""} ${saving ? 'aria-busy="true"' : ""}>${saving ? "正在保存…" : "保存私聊规则"}</button>
+        </div>
+      </footer>`;
     $(".copy-contact", panel)?.addEventListener("click", () => copyText(contact.user_id, "微信标识"));
     const accountId = state.contactAccount;
     $("[data-contact-profile]", panel)?.addEventListener("click", () => openContactProfile({accountId, contactId: contact.user_id, name: displayName}));
-    $(".chat-scheduled-entry", panel)?.addEventListener("click", () => openScheduledForChat({type: "private", id: contact.user_id, name: displayName}, state.contactAccount));
+    const openPrivateSchedules = () => openScheduledForChat({type: "private", id: contact.user_id, name: displayName}, state.contactAccount);
+    $(".chat-scheduled-entry", panel)?.addEventListener("click", openPrivateSchedules);
+    $("[data-open-chat-schedules]", panel)?.addEventListener("click", (event) => { event.preventDefault(); openPrivateSchedules(); });
     $("#refreshPrivatePolicy", panel)?.addEventListener("click", () => refreshPrivatePolicy(contact.user_id));
+    $("#discardPrivateDraft", panel)?.addEventListener("click", () => {
+      delete privateDrafts[contact.user_id];
+      renderContactInspector();
+    });
     bindAvatarFallbacks(panel);
     void chatProfiles.mount($("#privateChatProfile"), contact.user_id, "private", state.contactAccount);
     const policyForm = $("#privatePolicyForm");
@@ -1078,11 +1465,14 @@ window.createChatManagement = function (helpers) {
       const rememberDraft = (event) => {
         if (!event.target.name) return;
         privateDrafts[contact.user_id] = {...policyData, policy: {...policyData.policy, ...readChatPolicyForm(policyForm), daily_limit: policyForm.elements.daily_limit.value}};
-        $("#privatePolicyNote").textContent = "有未保存修改，切换联系人会保留。";
+        updateInspectorDirtyUi(panel, "#privatePolicyNote", "#discardPrivateDraft", true, "有未保存修改，切换联系人会保留。");
+        if (event.target.name === "allowed_features") refreshFeatureMatrixUi(policyForm);
+        if (event.target.name === "bot_enabled") updateInspectorStatusPill(panel, policyForm.elements.bot_enabled.checked);
       };
       policyForm.addEventListener("input", rememberDraft);
       policyForm.addEventListener("change", rememberDraft);
       $$(".toggle input", policyForm).forEach((input) => input.addEventListener("change", updatePolicyToggle));
+      bindFeatureMatrixEvents(policyForm);
     }
   }
 

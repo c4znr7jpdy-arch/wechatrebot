@@ -410,6 +410,26 @@ window.createScheduledTasks = function (helpers) {
     const action = $("#scheduledActionFilter").value;
     const target = $("#scheduledTargetFilter").value;
     const status = $("#scheduledStatusFilter").value;
+    $$(".schedule-stat-pills article").forEach((card, idx) => {
+      const cardFilter = idx === 0 ? "all" : idx === 1 ? "enabled" : "paused";
+      card.dataset.statFilter = cardFilter;
+      card.classList.toggle("is-active", status === cardFilter);
+      if (!card.dataset.statBound) {
+        card.dataset.statBound = "true";
+        card.setAttribute("role", "button");
+        card.setAttribute("tabindex", "0");
+        const applyStatFilter = () => {
+          const sel = $("#scheduledStatusFilter");
+          if (!sel) return;
+          sel.value = cardFilter;
+          renderScheduledTasks();
+        };
+        card.addEventListener("click", applyStatFilter);
+        card.addEventListener("keydown", (event) => {
+          if (["Enter", " "].includes(event.key)) { event.preventDefault(); applyStatFilter(); }
+        });
+      }
+    });
     const chat = state.scheduledChatFilter;
     const clear = $("#clearScheduledChatFilter");
     clear.hidden = !chat;
@@ -423,11 +443,11 @@ window.createScheduledTasks = function (helpers) {
     $("#scheduledTaskHead").hidden = items.length === 0;
     $("#scheduledTaskTable").classList.toggle("is-empty", items.length === 0);
     $("#scheduledTaskRows").innerHTML = items.length ? items.map((item) => `<tr>
-      <td><button class="row-action scheduled-name" data-task-action="${item.action === "agent" ? "runs" : "edit"}" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name || scheduledName(item))}</button><small>${escapeHtml(item.action === "agent" ? "AI 聊天任务" : SCHEDULED_ACTIONS[item.action] || "定时任务")}</small></td>
-      <td><span>${escapeHtml(scheduledTargetText(item.targets))}</span><small class="schedule-target-names">${escapeHtml((item.targets || []).map((entry) => entry.name || "待确认对象").join("、"))}</small></td>
-      <td>${escapeHtml(item.schedule_text || scheduledTimeText(item.schedule))}<small>下次：${escapeHtml(scheduledTime(item.next_run_time))}</small></td>
+      <td><button class="row-action scheduled-name" data-task-action="${item.action === "agent" ? "runs" : "edit"}" data-id="${escapeHtml(item.id)}">${escapeHtml(item.name || scheduledName(item))}</button><small class="schedule-kind-tag">${escapeHtml(item.action === "agent" ? "AI 聊天任务" : SCHEDULED_ACTIONS[item.action] || "定时任务")}</small></td>
+      <td><span class="schedule-target-count">${escapeHtml(scheduledTargetText(item.targets))}</span><small class="schedule-target-names">${escapeHtml((item.targets || []).map((entry) => entry.name || "待确认对象").join("、"))}</small></td>
+      <td><span class="schedule-time-main">${escapeHtml(item.schedule_text || scheduledTimeText(item.schedule))}</span><small>下次：${escapeHtml(scheduledTime(item.next_run_time))}</small></td>
       <td><span class="task-status ${["enabled", "running"].includes(item.status) ? "running" : ["blocked", "needs_review", "waiting_account", "waiting_runtime"].includes(item.status) ? "warning" : ""}">${escapeHtml(scheduledStatus(item))}</span><small>${escapeHtml(item.status_message || scheduledResultText(item.last_result))}</small></td>
-      <td><div class="row-actions"><button class="row-action" data-task-action="${item.draft ? "edit" : "toggle"}" data-id="${escapeHtml(item.id)}">${item.draft ? "继续编辑" : item.enabled ? "暂停" : "启用"}</button><button class="row-action" data-task-action="runs" data-id="${escapeHtml(item.id)}">${item.action === "agent" ? "说明" : "记录"}</button>${item.action === "agent" ? (agentScheduleCanChangeTime(item) ? `<button class="row-action" data-task-action="time" data-id="${escapeHtml(item.id)}">改时间</button>` : "") : `<button class="row-action" data-task-action="copy" data-id="${escapeHtml(item.id)}">复制</button>`}<button class="row-action delete" data-task-action="delete" data-id="${escapeHtml(item.id)}">删除</button></div></td></tr>`).join("") : `<tr><td colspan="5" class="schedule-empty-cell"><div class="schedule-empty-state"><div class="schedule-empty-icon" aria-hidden="true">${icon("i-clock")}</div><h2>${all.length ? "没有符合条件的任务" : "暂无定时任务"}</h2><p>${all.length ? "调整内容、发送对象或状态筛选，查看其他任务。" : "可创建群聊分析日报、每日天气预报、定时资讯或一句提醒，选择发送对象后自动触发。"}</p><button class="button secondary schedule-empty-cta" id="emptyNewScheduledTask">${all.length ? "+ 新建任务" : "+ 创建第一个定时任务"}</button></div></td></tr>`;
+      <td><div class="row-actions"><button class="row-action" data-task-action="${item.draft ? "edit" : "toggle"}" data-id="${escapeHtml(item.id)}">${item.draft ? "继续编辑" : item.enabled ? "暂停" : "启用"}</button><button class="row-action" data-task-action="runs" data-id="${escapeHtml(item.id)}">${item.action === "agent" ? "说明" : "记录"}</button>${item.action === "agent" ? (agentScheduleCanChangeTime(item) ? `<button class="row-action" data-task-action="time" data-id="${escapeHtml(item.id)}">改时间</button>` : "") : `<button class="row-action" data-task-action="copy" data-id="${escapeHtml(item.id)}">复制</button>`}<button class="row-action delete" data-task-action="delete" data-id="${escapeHtml(item.id)}">删除</button></div></td></tr>`).join("") : `<tr><td colspan="5" class="schedule-empty-cell"><div class="schedule-empty-state"><div class="schedule-empty-icon" aria-hidden="true">${icon("i-clock")}</div><h2>${all.length ? "没有符合条件的任务" : "暂无定时任务"}</h2><p>${all.length ? "调整内容、发送对象或状态筛选，查看其他任务。" : "可创建群聊分析日报、每日天气预报、定时资讯或一句提醒，选择发送对象后自动触发。"}</p><button class="button primary schedule-empty-cta" id="emptyNewScheduledTask">${all.length ? "+ 新建任务" : "+ 创建第一个定时任务"}</button></div></td></tr>`;
     $$('[data-task-action]', $("#scheduledTaskRows")).forEach((button) => {
       button.disabled = state.scheduledContext?.loading === true;
       button.addEventListener("click", () => scheduledTaskAction(button.dataset.taskAction, button.dataset.id));

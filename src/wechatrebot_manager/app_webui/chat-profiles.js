@@ -57,7 +57,8 @@ window.createChatProfiles = function (helpers) {
       const missing = choices.missing;
       const status = (statuses || []).find((item) => item.chat_id === key);
       const decision = status?.last_decision;
-      container.innerHTML = `<label class="chat-profile-field"><span>配置方案</span><select aria-label="配置方案" ${!key || missing ? "disabled" : ""}>${choices.markup}</select></label><p class="chat-profile-note" role="status">${!key ? "此联系人尚无对话记录，使用全局默认；产生消息后可绑定模板。" : missing ? "保留原绑定，请恢复连接后重新读取。" : "对话参数跟随所选方案；切换时确认应用。"}</p><p class="chat-decision">最近决策：${decision ? `${decision.should_reply ? "回复" : "不回复"} · ${esc(decision.summary || "暂无说明")}` : "暂无可用记录"}</p>`;
+      container.innerHTML = `<div class="chat-profile-row"><div class="chat-profile-meta"><span class="chat-profile-label">对话配置方案</span><p class="chat-profile-note" role="status">${!key ? "此联系人尚无对话记录，使用全局默认；产生消息后可绑定模板。" : missing ? "保留原绑定，请恢复连接后重新读取。" : "绑定专属人设、模式与知识库，切换时确认应用。"}</p><p class="chat-decision">最近决策：${decision ? `${decision.should_reply ? "回复" : "不回复"} · ${esc(decision.summary || "暂无说明")}` : "暂无可用记录"}</p></div><div class="chat-profile-controls"><label class="chat-profile-field"><span class="visually-hidden">配置方案</span><select aria-label="配置方案" ${!key || missing ? "disabled" : ""}>${choices.markup}</select></label><button type="button" class="policy-mini-btn chat-manage-templates">管理模板</button></div></div>`;
+      container.querySelector(".chat-manage-templates")?.addEventListener("click", () => { void openCoreTemplates(); });
       const select = container.querySelector("select");
       let reapply = null;
       const markModes = () => {

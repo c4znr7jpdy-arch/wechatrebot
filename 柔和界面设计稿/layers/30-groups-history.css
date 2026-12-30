@@ -108,8 +108,48 @@ html[data-skin="soft"] #page-groups .group-inspector,
 html[data-skin="soft"] #page-groups .contact-inspector {
   border: 0;
   border-radius: 0;
-  background: var(--surface);
+  background: var(--canvas);
   box-shadow: none;
+}
+html[data-skin="soft"] #page-groups .group-inspector.empty,
+html[data-skin="soft"] #page-groups .contact-inspector.empty {
+  background: var(--surface);
+}
+html[data-skin="soft"] #page-groups .policy-card {
+  border-radius: var(--radius-card);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+html[data-skin="soft"] #page-groups .inspector-hero,
+html[data-skin="soft"] #page-groups .inspector-footer {
+  background: var(--surface);
+}
+html[data-skin="soft"] #page-groups .policy-segmented,
+html[data-skin="soft"] #page-groups .policy-filter-pills {
+  background: var(--surface-inset);
+}
+html[data-skin="soft"] #page-groups .policy-segmented button.active,
+html[data-skin="soft"] #page-groups .policy-filter-pills button.active {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+}
+html[data-skin="soft"] #page-groups .policy-subcard {
+  border-radius: var(--radius-control);
+  background: var(--surface-2);
+}
+html[data-skin="soft"] #page-groups .policy-feature-chip.option-check {
+  border-radius: var(--radius-sm);
+}
+html[data-skin="soft"] #page-groups .policy-feature-chip.is-checked,
+html[data-skin="soft"] #page-groups .policy-feature-chip:has(input:checked) {
+  color: var(--green-700);
+  background: var(--green-100);
+  border-color: var(--green-line);
+}
+html[data-skin="soft"] #page-groups .policy-save-btn {
+  border-radius: var(--radius-pill);
 }
 
 html[data-skin="soft"] #page-groups .group-toolbar {
@@ -298,18 +338,19 @@ html[data-skin="soft"] #page-groups .policy-summary {
 html[data-skin="soft"] #page-groups .group-policy-form .advanced-details,
 html[data-skin="soft"] #page-groups .private-feature-policy .advanced-details {
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface-2);
+  border-radius: var(--radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 html[data-skin="soft"] #page-groups .advanced-details > summary {
-  color: var(--blue-700);
-  border-radius: var(--radius-sm);
+  color: var(--ink);
+  border-radius: var(--radius-card) var(--radius-card) 0 0;
 }
 html[data-skin="soft"] #page-groups .advanced-details > summary:hover {
   color: var(--ink);
-  background: var(--blue-100);
+  background: var(--surface-hover);
 }
-html[data-skin="soft"] #page-groups .group-feature-options { border-radius: var(--radius-control); }
+html[data-skin="soft"] #page-groups .group-feature-options { border-radius: 0; }
 
 /* ==========================================================================
    消息中心 (#page-history)

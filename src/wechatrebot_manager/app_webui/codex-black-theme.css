@@ -415,11 +415,26 @@ html[data-skin="codex-black"] #page-groups .directory-status.warning {
 html[data-skin="codex-black"] :is(.group-id, .inspector-id, .contact-account, .contact-facts code) { color: var(--ink-2); }
 html[data-skin="codex-black"] .member-empty { color: var(--muted); background: var(--surface-2); }
 html[data-skin="codex-black"] .member-empty.error { color: var(--red-700); background: var(--red-100); }
-html[data-skin="codex-black"] #page-groups .advanced-details { background: var(--surface-2); border-color: var(--line); }
+html[data-skin="codex-black"] #page-groups .advanced-details { background: var(--surface); border-color: var(--line); }
 html[data-skin="codex-black"] #page-groups .advanced-details > summary { color: var(--ink); }
 html[data-skin="codex-black"] #page-groups .advanced-details > summary:hover { color: var(--ink); background: var(--surface-hover); }
+html[data-skin="codex-black"] #page-groups :is(.group-inspector, .contact-inspector) { background: var(--canvas); }
+html[data-skin="codex-black"] #page-groups :is(.group-inspector.empty, .contact-inspector.empty) { background: var(--surface); }
+html[data-skin="codex-black"] #page-groups .policy-card { background: var(--surface); border-color: var(--line); border-radius: 12px; }
+html[data-skin="codex-black"] #page-groups .policy-feature-chip.is-checked .feature-chip-box,
+html[data-skin="codex-black"] #page-groups .policy-feature-chip:has(input:checked) .feature-chip-box {
+  color: #052311;
+}
 
 html[data-skin="codex-black"] #page-schedules :is(.schedule-stat-pills article:nth-child(3) strong, .schedule-task-count strong) { color: var(--ink-2); }
+html[data-skin="codex-black"] #page-schedules .schedule-stat-pills article { border-radius: 12px; background: var(--surface); border-color: var(--line); }
+html[data-skin="codex-black"] #page-schedules .schedule-stat-pills article:hover { background: var(--surface-2); border-color: var(--line-strong); }
+html[data-skin="codex-black"] #page-schedules .schedule-stat-pills article.is-active { border-color: var(--green-600); }
+html[data-skin="codex-black"] #page-schedules :is(.table-panel, .scheduled-form-section, .schedule-summary, #scheduledTaskRuns) { border-radius: 12px; }
+html[data-skin="codex-black"] #page-schedules .scheduled-target-option:has(input:checked) {
+  background: var(--green-100);
+  box-shadow: inset 3px 0 var(--green-600);
+}
 html[data-skin="codex-black"] #page-schedules :is(#scheduledTaskRows td small, .scheduled-form-section .subtle,
   .schedule-summary .subtle, .schedule-summary > small, .schedule-next-times ol, .scheduled-target-option small,
   .schedule-command > small, .schedule-command-catalog, .schedule-runs-heading p, .schedule-empty-state p) { color: var(--muted); }
@@ -616,6 +631,59 @@ html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .cle
 }
 html[data-skin="codex-black"] #page-subscription :is(#licenseRebind, #licenseRebindRefresh) {
   min-height: 24px;
+}
+html[data-skin="codex-black"] #page-groups .inspector-footer .button.primary.policy-save-btn:not(:disabled),
+html[data-skin="codex-black"] #page-schedules :is(#emptyNewScheduledTask, #scheduledSaveEnabled):not(:disabled),
+html[data-skin="codex-black"] #scheduleTopActions #newScheduledTask:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="year"] .button:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="yearly"] .button:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan.is-current .button:not(:disabled),
+html[data-skin="codex-black"] #page-subscription :is(#licensePreviewCode, #licenseConfirmRedeem):not(:disabled) {
+  color: #052311;
+  background: var(--green-600);
+  border-color: var(--green-600);
+  font-weight: 700;
+}
+html[data-skin="codex-black"] #page-groups .inspector-footer .button.primary.policy-save-btn:hover:not(:disabled),
+html[data-skin="codex-black"] #page-schedules :is(#emptyNewScheduledTask, #scheduledSaveEnabled):hover:not(:disabled),
+html[data-skin="codex-black"] #scheduleTopActions #newScheduledTask:hover:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="year"] .button:hover:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="yearly"] .button:hover:not(:disabled),
+html[data-skin="codex-black"] #page-subscription .subscription-plan.is-current .button:hover:not(:disabled),
+html[data-skin="codex-black"] #page-subscription :is(#licensePreviewCode, #licenseConfirmRedeem):hover:not(:disabled) {
+  color: #052311;
+  background: var(--green-700);
+  border-color: var(--green-700);
+}
+html[data-skin="codex-black"] #page-schedules :is(#manageGroupPolicies, #scheduledTaskRows .row-actions .row-action) {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  min-height: 28px;
+  height: 28px;
+}
+html[data-skin="codex-black"] #page-schedules :is(#manageGroupPolicies, #scheduledTaskRows .row-actions .row-action):hover:not(:disabled) {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
+}
+html[data-skin="codex-black"] #page-schedules #scheduledTaskRows .row-actions .row-action.delete {
+  color: var(--red-700);
+  border-color: var(--red-line);
+  background: transparent;
+}
+html[data-skin="codex-black"] #page-schedules #scheduledTaskRows .row-actions .row-action.delete:hover:not(:disabled) {
+  color: var(--red-700);
+  border-color: var(--red-700);
+  background: var(--red-100);
+}
+html[data-skin="codex-black"] #page-subscription :is(.subscription-status, .subscription-plan, .subscription-group, .subscription-redeem, #licenseOptions > summary) {
+  border-radius: 12px;
+}
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="year"],
+html[data-skin="codex-black"] #page-subscription .subscription-plan[data-plan="yearly"] {
+  border-color: var(--green-line);
+  box-shadow: inset 0 2px 0 var(--green-600);
 }
 html[data-skin="codex-black"] :is(.button, .power-button):disabled { opacity: .55; cursor: not-allowed; }
 html[data-skin="codex-black"] :is(.row-action, .theme-toggle, .help-toggle, .provider-back-button):disabled { opacity: .5; }
