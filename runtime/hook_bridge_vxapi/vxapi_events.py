@@ -1,0 +1,333 @@
+"""Normalize VXRobot 4.2.2.13 onData push events into hook_bridge NormalizedEvents."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+import time
+from typing import Any
+
+from .event_normalizer import (
+    IGNORED_PRIVATE_CONTACTS,
+    extract_pat_participants,
+    integer,
+    scalar,
+)
+from .models import NormalizedEvent
+
+
+_IGNORED_PRIVATE_EXACT = frozenset(
+    {
+        *IGNORED_PRIVATE_CONTACTS,
+        "fmessage",
+        "filehelper",
+        "floatbottle",
+        "medianote",
+        "newsapp",
+        "qmessage",
+        "tmessage",
+        "weibo",
+        "qqmail",
+        "brandsessionholder",
+        "notifymessage",
+        "mphelper",
+        "weixingameservice",
+    }
+)
+
+
+def _is_ignored_private_sender(conversation_id: str) -> bool:
+    lowered = conversation_id.strip().lower()
+    if not lowered:
+        return True
+    if lowered in _IGNORED_PRIVATE_EXACT:
+        return True
+    if lowered.startswith("gh_"):
+        return True
+    return False
+
+
+def _normalize_2001(
+    payload: Mapping[str, Any],
+    data: Mapping[str, Any],
+    *,
+    current_bot_wxid: str,
+) -> list[NormalizedEvent]:
+    from_wxid = scalar(data.get("from_wxid")).strip()
+    to_wxid = scalar(data.get("to_wxid")).strip()
+    room_wxid = scalar(data.get("room_wxid")).strip()
+    wx_type = integer(data.get("wx_type"))
+    msg_text = scalar(data.get("msg"))
+    raw_msg = scalar(data.get("raw_msg"))
+    self_sent = bool(data.get("self_sent"))
+    create_time = integer(data.get("create_time"))
+    msg_id = scalar(data.get("msg_id")).strip()
+    new_msg_id = scalar(data.get("new_msg_id")).strip()
+    message_id = new_msg_id or msg_id
+
+    raw_mentions = data.get("at_user_list")
+    mentions: tuple[str, ...] = (
+        tuple(
+            scalar(item).strip()
+            for item in raw_mentions
+            if scalar(item).strip()
+        )
+        if isinstance(raw_mentions, list)
+        else ()
+    )
+
+    is_group = bool(room_wxid)
+    conversation_id = room_wxid if is_group else (to_wxid if self_sent else from_wxid)
+    sender_id = from_wxid
+    account_id = current_bot_wxid or (from_wxid if self_sent else to_wxid)
+    content = msg_text if wx_type == 1 else (raw_msg or msg_text)
+
+    # Embed legacy-compatible XML keys under raw["data"] so existing downstream
+    # helpers (inbound_image, inbound_file, inbound_card, history_original)
+    # operate seamlessly on 4.2.2.13 events.
+    compat_data: dict[str, Any] = dict(data)
+    compat_data.setdefault("content", content)
+    compat_data.setdefault("real_content", content)
+    if raw_msg:
+        compat_data.setdefault("content_xml", raw_msg)
+    compat_data.setdefault("msgType", wx_type)
+    compat_data.setdefault("newMsgId", new_msg_id)
+    compat_data.setdefault("msgId", msg_id)
+    compat_data.setdefault("createTime", create_time)
+    compat_data.setdefault("fromUserName", conversation_id)
+    compat_data.setdefault("toUserName", account_id)
+    compat_raw: dict[str, Any] = {
+        **payload,
+        "account_wxid": account_id,
+        "data": compat_data,
+    }
+
+    if wx_type == 37:
+        return [
+            NormalizedEvent(
+                kind="ignored",
+                account_id=account_id,
+                conversation_id=conversation_id,
+                sender_id=sender_id,
+                message_type=wx_type,
+                content=content,
+                message_id=message_id,
+                create_time=create_time,
+                raw=compat_raw,
+            )
+        ]
+
+    kind = "message"
+    if not is_group and _is_ignored_private_sender(conversation_id):
+        kind = "ignored"
+
+    if wx_type in {10000, 10002}:
+        mentions = ()
+        pat = extract_pat_participants(raw_msg or content)
+        if pat is not None and account_id and pat[1] == account_id and not self_sent:
+            pat_sender, _patted = pat
+            sender_id = pat_sender or sender_id
+            wx_type = 1
+            content = "[拍一拍]"
+            mentions = (account_id,) if is_group else ()
+            kind = "message"
+        elif "<revokemsg" in (raw_msg or content).casefold():
+            kind = "history"
+        else:
+            kind = "ignored"
+
+    if (self_sent or (account_id and sender_id == account_id)) and kind != "history":
+        kind = "ignored"
+
+    return [
+        NormalizedEvent(
+            kind=kind,
+            account_id=account_id,
+            conversation_id=conversation_id,
+            sender_id=sender_id,
+            message_type=wx_type,
+            content=content,
+            mentions=mentions,
+            message_id=message_id,
+            create_time=create_time,
+            raw=compat_raw,
+        )
+    ]
+
+
+def normalize_vxapi_event(
+    payload: Mapping[str, Any],
+    *,
+    current_bot_wxid: str = "",
+) -> list[NormalizedEvent]:
+    """Convert one vxapi.dll onData push event into zero or more NormalizedEvents."""
+    event_type = integer(payload.get("type"), default=-1)
+    raw_data = payload.get("data")
+    data: Mapping[str, Any] = raw_data if isinstance(raw_data, Mapping) else {}
+
+    if event_type == 1001:
+        return [
+            NormalizedEvent(
+                kind="vxapi_ready",
+                raw=dict(payload),
+            )
+        ]
+
+    if event_type == 1002:
+        return [
+            NormalizedEvent(
+                kind="vxapi_qrcode",
+                raw=dict(payload),
+            )
+        ]
+
+    if event_type == 1003:
+        wxid = scalar(data.get("wxid")).strip()
+        nickname = scalar(data.get("nickname")).strip()
+        avatar = scalar(data.get("avatar")).strip()
+        return [
+            NormalizedEvent(
+                kind="login",
+                account_id=wxid,
+                sender_name=nickname,
+                wechat_name=nickname,
+                member_avatar=avatar,
+                raw=dict(payload),
+            )
+        ]
+
+    if event_type == 1004:
+        wxid = scalar(data.get("wxid")).strip() or current_bot_wxid
+        return [
+            NormalizedEvent(
+                kind="logout",
+                account_id=wxid,
+                raw=dict(payload),
+            )
+        ]
+
+    if event_type == 1101 or event_type == 3002:
+        return []
+
+    if event_type == 2001:
+        return _normalize_2001(payload, data, current_bot_wxid=current_bot_wxid)
+
+    if event_type == 3001:
+        room_wxid = scalar(data.get("room_wxid")).strip()
+        changes = data.get("changes")
+        if not room_wxid or not isinstance(changes, list):
+            return []
+        events: list[NormalizedEvent] = []
+        for change in changes:
+            if not isinstance(change, Mapping):
+                continue
+            member_wxid = scalar(change.get("wxid")).strip()
+            if not member_wxid:
+                continue
+            new_nick = scalar(change.get("new_nickname")).strip()
+            events.append(
+                NormalizedEvent(
+                    kind="group_member_update",
+                    account_id=current_bot_wxid,
+                    conversation_id=room_wxid,
+                    sender_id=member_wxid,
+                    group_nickname=new_nick,
+                    raw=dict(payload),
+                )
+            )
+        return events
+
+    if event_type == 3003:
+        room_wxid = scalar(data.get("room_wxid")).strip()
+        return (
+            [
+                NormalizedEvent(
+                    kind="vxapi_group_added",
+                    account_id=current_bot_wxid,
+                    conversation_id=room_wxid,
+                    raw=dict(payload),
+                )
+            ]
+            if room_wxid
+            else []
+        )
+
+    if event_type == 3004:
+        room_wxid = scalar(data.get("room_wxid")).strip()
+        return (
+            [
+                NormalizedEvent(
+                    kind="vxapi_group_removed",
+                    account_id=current_bot_wxid,
+                    conversation_id=room_wxid,
+                    raw=dict(payload),
+                )
+            ]
+            if room_wxid
+            else []
+        )
+
+    if event_type == 3005:
+        room_wxid = scalar(data.get("room_wxid")).strip()
+        removed = data.get("removed")
+        if not room_wxid or not isinstance(removed, list):
+            return []
+        now = int(time.time())
+        events = []
+        for item in removed:
+            if not isinstance(item, Mapping):
+                continue
+            member_wxid = scalar(item.get("wxid")).strip()
+            if not member_wxid:
+                continue
+            events.append(
+                NormalizedEvent(
+                    kind="group_decrease",
+                    account_id=current_bot_wxid,
+                    conversation_id=room_wxid,
+                    sender_id=member_wxid,
+                    message_id=f"group_decrease:{room_wxid}:{member_wxid}",
+                    create_time=now,
+                    notice_sub_type="leave",
+                    raw=dict(payload),
+                )
+            )
+        return events
+
+    if event_type == 3006:
+        room_wxid = scalar(data.get("room_wxid")).strip()
+        added = data.get("added")
+        if not room_wxid or not isinstance(added, list):
+            return []
+        inviter = scalar(data.get("inviter")).strip()
+        create_time = integer(data.get("create_time")) or int(time.time())
+        msg_id = scalar(data.get("msg_id")).strip()
+        events = []
+        for item in added:
+            if not isinstance(item, Mapping):
+                continue
+            member_wxid = scalar(item.get("wxid")).strip()
+            if not member_wxid:
+                continue
+            nickname = scalar(item.get("nickname")).strip()
+            events.append(
+                NormalizedEvent(
+                    kind="group_increase",
+                    account_id=current_bot_wxid,
+                    conversation_id=room_wxid,
+                    sender_id=member_wxid,
+                    sender_name=nickname,
+                    wechat_name=nickname,
+                    group_nickname=nickname,
+                    operator_id=inviter,
+                    notice_sub_type="invite" if inviter else "approve",
+                    message_id=":".join(
+                        part
+                        for part in ("group_increase", room_wxid, member_wxid, msg_id)
+                        if part
+                    ),
+                    create_time=create_time,
+                    raw=dict(payload),
+                )
+            )
+        return events
+
+    return [NormalizedEvent.unknown(payload, event_type)]

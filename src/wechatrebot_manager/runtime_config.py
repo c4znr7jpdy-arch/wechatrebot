@@ -23,6 +23,11 @@ from .provider import (
 )
 from .retired_plugins import purge_retired_plugins
 from .version_slots import active_version_root
+from .wechat_path import (
+    hook_backend_for_version,
+    hook_dll_relative_path_for_backend,
+    read_file_version,
+)
 
 
 _ADMIN_ID = re.compile(r"^[A-Za-z0-9_@.-]{3,128}$")
@@ -55,20 +60,28 @@ def bridge_config_payload(
     wechat_exe_path: str | Path | None = None,
     *,
     ports: RuntimePorts = RuntimePorts(),
+    wechat_version: str | None = None,
 ) -> dict[str, object]:
     errors = ports.validate()
     if errors:
         raise ValueError("；".join(errors))
     wechat_path = ""
+    detected_version = str(wechat_version or "").strip() or None
     if wechat_exe_path:
         selected_path = Path(wechat_exe_path).expanduser()
         if not selected_path.is_absolute():
             raise ValueError("微信主程序路径必须是绝对路径。")
-        wechat_path = str(selected_path.resolve())
+        resolved_wechat = selected_path.resolve()
+        wechat_path = str(resolved_wechat)
+        if detected_version is None and resolved_wechat.is_file():
+            detected_version = read_file_version(resolved_wechat)
+    hook_backend = hook_backend_for_version(detected_version)
+    hook_dll_path = hook_dll_relative_path_for_backend(hook_backend)
     return {
         "wechat_exe_path": wechat_path,
+        "hook_backend": hook_backend,
         "injector_path": "vendor/hook/x64 inject.exe",
-        "hook_dll_path": "vendor/hook/libGLESv1-c2c-video-v2.dll",
+        "hook_dll_path": hook_dll_path,
         "hook_api_host": "127.0.0.1",
         "hook_api_port": ports.hook_api,
         "callback_host": "127.0.0.1",
@@ -664,7 +677,18 @@ def _write_runtime_configs_locked(
         raise ValueError("；".join(errors))
     bridge_config = root / "app" / "bridge" / "config.json"
     bridge_payload = _load_object(bridge_config)
-    bridge_payload.update(bridge_config_payload(wechat_exe_path, ports=ports))
+    effective_bridge_version = wechat_version
+    if effective_bridge_version is None and wechat_exe_path:
+        saved_path = str(manager_payload.get("wechat_exe_path") or "").strip()
+        if saved_path and saved_path == str(Path(wechat_exe_path).expanduser().resolve()):
+            effective_bridge_version = str(manager_payload.get("wechat_version") or "").strip() or None
+    bridge_payload.update(
+        bridge_config_payload(
+            wechat_exe_path,
+            ports=ports,
+            wechat_version=effective_bridge_version,
+        )
+    )
     if not isinstance(bridge_payload.get("manager_query_token"), str) or len(bridge_payload["manager_query_token"]) < 32:
         bridge_payload["manager_query_token"] = secrets.token_urlsafe(32)
     write_json_atomic(

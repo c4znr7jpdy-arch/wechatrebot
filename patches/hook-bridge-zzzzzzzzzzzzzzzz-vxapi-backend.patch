@@ -1,0 +1,811 @@
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+index b47218e..68ae60c 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -241,24 +241,80 @@ class BridgeApplication:
+         self._polled_group_names: dict[str, str] = {}
+         self._injector: subprocess.Popen[bytes] | Any | None = None
+         self._injector_output: InjectorOutput | None = None
++        self._vxapi_runtime: Any | None = None
++        self._vxapi_wechat: Any | None = None
+         self._stop_event = asyncio.Event()
+         self._hook_ready = False
+ 
++    def _is_vxapi_backend(self) -> bool:
++        return (
++            getattr(self.settings, "hook_backend", "legacy_41827") == "vxapi_42213"
++            or getattr(self.hook, "backend_name", "") == "vxapi_42213"
++        )
++
++    def _enqueue_vxapi_event(self, client_id: int, payload: dict[str, Any]) -> None:
++        item = dict(payload)
++        item["_vxapi_event"] = True
++        item["_vxapi_client_id"] = int(client_id)
++        try:
++            self.event_queue.put_nowait(item)
++        except asyncio.QueueFull:
++            logger.warning(
++                "dropped vxapi event type=%r because event queue is full",
++                item.get("type"),
++            )
++
++    def _handle_vxapi_leave(self, client_id: int) -> None:
++        logger.info("vxapi client detached clientId=%s", client_id)
++        self._hook_ready = False
++        from .vxapi_launcher import clear_attached_wechat_record
++
++        clear_attached_wechat_record(self.settings.project_root)
++
++    def _vxapi_is_alive(self) -> bool:
++        runtime = getattr(self, "_vxapi_runtime", None)
++        if runtime is not None and not runtime.is_ready:
++            return False
++        wechat = getattr(self, "_vxapi_wechat", None)
++        if wechat is not None and getattr(wechat, "creation_time", 0):
++            from .vxapi_launcher import is_process_alive
++
++            return is_process_alive(wechat.pid, wechat.creation_time)
++        return True
++
+     async def _ensure_components(self) -> None:
+         if self.hook is None or self.media is None:
+             self._session = ClientSession()
+             self._owns_session = True
+         if self.hook is None:
+-            assert self._session is not None
+-            self.hook = HookClient(
+-                self.settings.hook_base_url,
+-                self._session,
+-                timeout=self.settings.request_timeout_seconds,
+-                image_path_field=self.settings.image_path_field,
+-                video_download_timeout_seconds=self.settings.video_download_timeout_seconds,
+-                file_download_timeout_seconds=self.settings.file_download_timeout_seconds,
+-                video_upload_timeout_seconds=self.settings.video_upload_timeout_seconds,
+-            )
++            if self._is_vxapi_backend():
++                from .vxapi_client import VxApiHookClient
++                from .vxapi_runtime import VxApiRuntime
++
++                if self._vxapi_runtime is None:
++                    self._vxapi_runtime = VxApiRuntime(
++                        self.settings.hook_dll_path,
++                        on_event=self._enqueue_vxapi_event,
++                        on_leave=self._handle_vxapi_leave,
++                    )
++                self.hook = VxApiHookClient(
++                    self._vxapi_runtime,
++                    self.settings.media_root,
++                    timeout=max(self.settings.request_timeout_seconds, 15.0),
++                    video_download_timeout_seconds=self.settings.video_download_timeout_seconds,
++                    video_upload_timeout_seconds=self.settings.video_upload_timeout_seconds,
++                )
++            else:
++                assert self._session is not None
++                self.hook = HookClient(
++                    self.settings.hook_base_url,
++                    self._session,
++                    timeout=self.settings.request_timeout_seconds,
++                    image_path_field=self.settings.image_path_field,
++                    video_download_timeout_seconds=self.settings.video_download_timeout_seconds,
++                    file_download_timeout_seconds=self.settings.file_download_timeout_seconds,
++                    video_upload_timeout_seconds=self.settings.video_upload_timeout_seconds,
++                )
+         if self.media is None:
+             assert self._session is not None
+             self.media = MediaStore(
+@@ -460,6 +516,25 @@ class BridgeApplication:
+     async def _health_snapshot(self) -> dict[str, object]:
+         onebot_connected = bool(getattr(self.onebot, "connected", False))
+         heartbeat_fresh = bool(getattr(self.onebot, "heartbeat_fresh", False))
++        if self._is_vxapi_backend():
++            hook_ready = self._hook_ready and self._vxapi_is_alive()
++            wechat_identity = self.state.bot_wxid if hook_ready else ""
++            snapshot: dict[str, object] = {
++                "service_ready": True,
++                "status_available": True,
++                "hook_ready": hook_ready,
++                "hook_backend": "vxapi_42213",
++                "wechat_logged_in": bool(wechat_identity),
++                "wechat_identity": wechat_identity,
++                "account_session": f"{_BRIDGE_SESSION}:{getattr(self.state, 'account_epoch', 0)}",
++                "upstream_connected": onebot_connected,
++                "heartbeat_fresh": heartbeat_fresh and hook_ready,
++            }
++            wechat = getattr(self, "_vxapi_wechat", None)
++            if wechat is not None:
++                snapshot["wechat_pid"] = int(wechat.pid)
++                snapshot["wechat_creation_time"] = int(wechat.creation_time)
++            return snapshot
+         generation = self._native_download_generation
+         hook_ready = self._hook_ready
+         if hook_ready and not self._hook_check_overlapped_native_download(generation):
+@@ -473,6 +548,7 @@ class BridgeApplication:
+             "service_ready": True,
+             "status_available": True,
+             "hook_ready": hook_ready,
++            "hook_backend": "legacy_41827",
+             "wechat_logged_in": bool(wechat_identity),
+             "wechat_identity": wechat_identity,
+             "account_session": f"{_BRIDGE_SESSION}:{getattr(self.state, 'account_epoch', 0)}",
+@@ -570,162 +646,194 @@ class BridgeApplication:
+             payload = await self.event_queue.get()
+             submitted = False
+             try:
+-                event = normalize_event(payload)
+-                # Process state transitions in callback order. Delivery receipts
+-                # remain immediate while another chat is waiting for media.
+-                if event.kind in {"login", "history", "group_member_update", "group_increase", "group_decrease"}:
+-                    await messages.drain()
+-                callback_account = event.account_id or scalar(payload.get("account_wxid"))
+-                if (event.kind != "login" and callback_account
+-                        and callback_account != self.state.bot_wxid):
+-                    continue
+-                self._observe_outgoing_image_receipt(payload, event)
+-                if event.kind == "login":
+-                    data = payload.get("data")
+-                    details = data if isinstance(data, dict) else payload
+-                    avatar = scalar(details.get("head") or details.get("avatar"))
+-                    if self.state.set_identity(
+-                        event.account_id, event.sender_name, avatar
+-                    ):
++                if payload.get("_vxapi_event"):
++                    from .vxapi_events import normalize_vxapi_event
++
++                    events = normalize_vxapi_event(
++                        payload, current_bot_wxid=self.state.bot_wxid
++                    )
++                else:
++                    events = [normalize_event(payload)]
++                for event in events:
++                    if event.kind in {
++                        "login",
++                        "logout",
++                        "history",
++                        "group_member_update",
++                        "group_increase",
++                        "group_decrease",
++                        "vxapi_group_removed",
++                    }:
++                        await messages.drain()
++                    if event.kind in {"vxapi_ready", "vxapi_qrcode", "vxapi_group_added"}:
++                        continue
++                    if event.kind == "vxapi_group_removed":
++                        self._polled_group_members.pop(event.conversation_id, None)
++                        self._polled_group_names.pop(event.conversation_id, None)
++                        continue
++                    if event.kind == "logout":
++                        logger.info("WeChat account logged out: %s", event.account_id)
++                        self.state.set_identity("", "", "")
+                         self._polled_group_members.clear()
+                         self._polled_group_names.clear()
+-                    await self.onebot.set_identity(
+-                        event.account_id, event.sender_name
+-                    )
+-                    continue
+-                if event.kind in {"message", "group_member_update", "group_increase", "group_decrease"}:
+-                    with account_scope(self.state):
+-                        status = await asyncio.to_thread(runtime_guard().status)
+-                        ensure_current_account()
+-                    if not status.get("can_run"):
++                        await self.onebot.set_identity("", "")
+                         continue
+-                if event.kind == "message":
+-                    if not self.state.accept_message(event.message_id):
+-                        logger.debug("ignored duplicate callback message %s", event.message_id)
++                    callback_account = event.account_id or scalar(payload.get("account_wxid"))
++                    if (event.kind != "login" and callback_account
++                            and callback_account != self.state.bot_wxid):
+                         continue
+-                    messages.submit(event, status.get("run_id", ""))
+-                    submitted = True
+-                elif event.kind == "history":
+-                    if not self.state.accept_message(event.message_id):
+-                        logger.debug("ignored duplicate history callback %s", event.message_id)
++                    self._observe_outgoing_image_receipt(payload, event)
++                    if event.kind == "login":
++                        data = payload.get("data")
++                        details = data if isinstance(data, dict) else payload
++                        avatar = scalar(details.get("head") or details.get("avatar"))
++                        if self.state.set_identity(
++                            event.account_id, event.sender_name, avatar
++                        ):
++                            self._polled_group_members.clear()
++                            self._polled_group_names.clear()
++                        await self.onebot.set_identity(
++                            event.account_id, event.sender_name
++                        )
++                        init_cdn = getattr(self.hook, "init_cdn", None)
++                        if callable(init_cdn):
++                            try:
++                                await init_cdn()
++                            except Exception:
++                                logger.debug("vxapi initial 10400 CDN warm-up deferred", exc_info=True)
+                         continue
+-                    await self._record_inbound_history(event)
+-                elif event.kind == "group_member_update":
+-                    previous = self.state.group_member_identity(
+-                        event.conversation_id, event.sender_id
+-                    )
+-                    avatar = event.member_avatar or (
+-                        previous.avatar if previous is not None else ""
+-                    )
+-                    self.state.remember_group_member_identity(
+-                        event.conversation_id,
+-                        event.sender_id,
+-                        GroupMemberIdentity(
+-                            event.wechat_name,
+-                            event.group_nickname,
+-                            avatar,
+-                        ),
+-                    )
+-                    names_changed = previous is not None and (
+-                        previous.wechat_name != event.wechat_name
+-                        or previous.group_nickname != event.group_nickname
+-                    )
+-                    if names_changed:
+-                        event = replace(
+-                            event,
+-                            account_id=self.state.bot_wxid or event.account_id,
+-                            group_name=self._polled_group_names.get(
+-                                event.conversation_id, ""
+-                            ),
+-                            member_avatar=avatar,
++                    if event.kind in {"message", "group_member_update", "group_increase", "group_decrease"}:
++                        with account_scope(self.state):
++                            status = await asyncio.to_thread(runtime_guard().status)
++                            ensure_current_account()
++                        if not status.get("can_run"):
++                            continue
++                    if event.kind == "message":
++                        if not self.state.accept_message(event.message_id):
++                            logger.debug("ignored duplicate callback message %s", event.message_id)
++                            continue
++                        messages.submit(event, status.get("run_id", ""))
++                        submitted = True
++                    elif event.kind == "history":
++                        if not self.state.accept_message(event.message_id):
++                            logger.debug("ignored duplicate history callback %s", event.message_id)
++                            continue
++                        await self._record_inbound_history(event)
++                    elif event.kind == "group_member_update":
++                        previous = self.state.group_member_identity(
++                            event.conversation_id, event.sender_id
+                         )
+-                        dedup_key = (
+-                            "group-member-update:"
+-                            f"{event.conversation_id}:{event.sender_id}:"
+-                            f"{previous.wechat_name}:{previous.group_nickname}:"
+-                            f"{event.wechat_name}:{event.group_nickname}"
++                        avatar = event.member_avatar or (
++                            previous.avatar if previous is not None else ""
+                         )
+-                        if self.state.accept_message(dedup_key):
+-                            await self.onebot.send_event(
+-                                encode_group_member_update_notice(
+-                                    event,
+-                                    self.state.bot_wxid
+-                                    or event.account_id
+-                                    or "wechat_bot",
+-                                    old_wechat_name=previous.wechat_name,
+-                                    old_group_nickname=previous.group_nickname,
+-                                )
+-                            )
+-                elif event.kind in {"group_increase", "group_decrease"}:
+-                    event = await self._resolve_group_member_notice(event)
+-                    if not event.conversation_id or not event.sender_id:
+-                        raw_data = event.raw.get("data")
+-                        raw_data = raw_data if isinstance(raw_data, Mapping) else event.raw
+-                        raw_member = raw_data.get("memberlist") or raw_data.get("memberList")
+-                        raw_member = raw_member if isinstance(raw_member, Mapping) else {}
+-                        logger.warning(
+-                            "ignored incomplete group member notice kind=%s room=%r member=%r "
+-                            "payload_keys=%s data_keys=%s member_keys=%s",
+-                            event.kind,
+-                            event.conversation_id,
+-                            event.sender_id,
+-                            sorted(event.raw),
+-                            sorted(raw_data),
+-                            sorted(raw_member),
++                        wechat_name = event.wechat_name or (
++                            previous.wechat_name if previous is not None else ""
+                         )
+-                        continue
+-                    if not self._callback_matches_polled_member_transition(event):
+-                        continue
+-                    event = await self._enrich_group_member_notice(event)
+-                    if event.kind == "group_increase" and not (
+-                        event.wechat_name.strip()
+-                        or event.group_nickname.strip()
+-                    ):
+-                        # A 4.1.8.27 callback can arrive before its documented
+-                        # member-list endpoint exposes the new record.  Do not
+-                        # consume the de-dup key or send an "unknown member"
+-                        # card: the polling diff will emit the same join once
+-                        # the authoritative member record becomes available.
+-                        logger.info(
+-                            "deferred group increase callback until member profile is available "
+-                            "room=%s member=%s",
++                        self.state.remember_group_member_identity(
+                             event.conversation_id,
+                             event.sender_id,
++                            GroupMemberIdentity(
++                                wechat_name,
++                                event.group_nickname,
++                                avatar,
++                            ),
+                         )
+-                        continue
+-                    await self._forward_group_member_notice(event, source="callback")
+-                elif event.kind == "unknown":
+-                    nested = payload.get("data")
+-                    nested_mapping = nested if isinstance(nested, Mapping) else {}
+-                    callback_keys = set(payload) | set(nested_mapping)
+-                    callback_labels = tuple(
+-                        payload.get(key)
+-                        for key in (
+-                            "event_type",
+-                            "even_type",
+-                            "messageType",
+-                            "event_desc",
+-                            "eventDesc",
+-                            "messageDesc",
+-                            "even_desc",
+-                        )
+-                        if payload.get(key) not in (None, "")
+-                    )
+-                    if {"memberlist", "member_list"} & callback_keys:
+-                        logger.warning(
+-                            "ignored unrecognized HOOK group member callback labels=%r keys=%s",
+-                            callback_labels,
+-                            sorted(callback_keys),
++                        names_changed = previous is not None and (
++                            previous.wechat_name != wechat_name
++                            or previous.group_nickname != event.group_nickname
+                         )
+-                    else:
+-                        logger.debug(
+-                            "ignored unknown HOOK callback event_type=%r keys=%s",
+-                            payload.get(
++                        if names_changed:
++                            event = replace(
++                                event,
++                                wechat_name=wechat_name,
++                                account_id=self.state.bot_wxid or event.account_id,
++                                group_name=self._polled_group_names.get(
++                                    event.conversation_id, ""
++                                ),
++                                member_avatar=avatar,
++                            )
++                            dedup_key = (
++                                "group-member-update:"
++                                f"{event.conversation_id}:{event.sender_id}:"
++                                f"{previous.wechat_name}:{previous.group_nickname}:"
++                                f"{event.wechat_name}:{event.group_nickname}"
++                            )
++                            if self.state.accept_message(dedup_key):
++                                await self.onebot.send_event(
++                                    encode_group_member_update_notice(
++                                        event,
++                                        self.state.bot_wxid
++                                        or event.account_id
++                                        or "wechat_bot",
++                                        old_wechat_name=previous.wechat_name,
++                                        old_group_nickname=previous.group_nickname,
++                                    )
++                                )
++                    elif event.kind in {"group_increase", "group_decrease"}:
++                        event = await self._resolve_group_member_notice(event)
++                        if not event.conversation_id or not event.sender_id:
++                            raw_data = event.raw.get("data")
++                            raw_data = raw_data if isinstance(raw_data, Mapping) else event.raw
++                            raw_member = raw_data.get("memberlist") or raw_data.get("memberList")
++                            raw_member = raw_member if isinstance(raw_member, Mapping) else {}
++                            logger.warning(
++                                "ignored incomplete group member notice kind=%s room=%r member=%r "
++                                "payload_keys=%s data_keys=%s member_keys=%s",
++                                event.kind,
++                                event.conversation_id,
++                                event.sender_id,
++                                sorted(event.raw),
++                                sorted(raw_data),
++                                sorted(raw_member),
++                            )
++                            continue
++                        if not self._callback_matches_polled_member_transition(event):
++                            continue
++                        event = await self._enrich_group_member_notice(event)
++                        if event.kind == "group_increase" and not (
++                            event.wechat_name.strip()
++                            or event.group_nickname.strip()
++                        ):
++                            logger.info(
++                                "deferred group increase callback until member profile is available "
++                                "room=%s member=%s",
++                                event.conversation_id,
++                                event.sender_id,
++                            )
++                            continue
++                        await self._forward_group_member_notice(event, source="callback")
++                    elif event.kind == "unknown":
++                        nested = payload.get("data")
++                        nested_mapping = nested if isinstance(nested, Mapping) else {}
++                        callback_keys = set(payload) | set(nested_mapping)
++                        callback_labels = tuple(
++                            payload.get(key)
++                            for key in (
+                                 "event_type",
+-                                payload.get("even_type", payload.get("messageType")),
+-                            ),
+-                            sorted(payload),
++                                "even_type",
++                                "messageType",
++                                "event_desc",
++                                "eventDesc",
++                                "messageDesc",
++                                "even_desc",
++                            )
++                            if payload.get(key) not in (None, "")
+                         )
++                        if {"memberlist", "member_list"} & callback_keys:
++                            logger.warning(
++                                "ignored unrecognized HOOK group member callback labels=%r keys=%s",
++                                callback_labels,
++                                sorted(callback_keys),
++                            )
++                        else:
++                            logger.debug(
++                                "ignored unknown HOOK callback event_type=%r keys=%s",
++                                payload.get(
++                                    "event_type",
++                                    payload.get("even_type", payload.get("messageType")),
++                                ),
++                                sorted(payload),
++                            )
+             except AccountChangedError:
+                 logger.debug("discarded callback from a previous account session")
+             except Exception:
+@@ -1705,9 +1813,18 @@ class BridgeApplication:
+                     candidate.image_type,
+                     attempt,
+                 )
+-                complete, actual_size = await self._wait_for_media_download(
+-                    attempt, 0
+-                )
++                if getattr(self.hook, "supports_direct_cdn_download", False):
++                    complete = (
++                        isinstance(response, Mapping)
++                        and response.get("ok") is True
++                        and int(response.get("ret", -1)) == 0
++                        and attempt.is_file()
++                    )
++                    actual_size = attempt.stat().st_size if attempt.is_file() else None
++                else:
++                    complete, actual_size = await self._wait_for_media_download(
++                        attempt, 0
++                    )
+                 logger.info(
+                     "inbound image CDN download message=%s imgType=%s response=%s "
+                     "actual_size=%s complete=%s",
+@@ -1794,6 +1911,10 @@ class BridgeApplication:
+                 self._discard_media(destination, event.message_id)
+                 logger.warning("quoted image download failed for message %s", event.message_id)
+                 return event
++            if getattr(self.hook, "supports_direct_cdn_download", False):
++                return await self._prepare_vxapi_inbound_media(
++                    event, data, destination, destination_root, attachment
++                )
+             video_metadata = (
+                 self._video_xml_metadata(data) if event.message_type == 43 else {}
+             )
+@@ -2103,6 +2224,114 @@ class BridgeApplication:
+             logger.exception("HOOK media download failed for message %s", event.message_id)
+         return event
+ 
++    async def _prepare_vxapi_inbound_media(
++        self,
++        event: NormalizedEvent,
++        data: Mapping[str, Any],
++        destination: Path,
++        destination_root: Path,
++        attachment: Any,
++    ) -> NormalizedEvent:
++        """Download inbound 4.2.2.13 media synchronously via vxapi 10420."""
++        from .vxapi_media import (
++            extract_emoji_metadata,
++            extract_file_cdn,
++            extract_video_cdn,
++            extract_voice_cdn,
++        )
++
++        raw_xml = str(
++            self._field(data, "raw_msg", "content_xml", "real_content", "content", default="")
++        ).strip()
++
++        if event.message_type == 3:
++            candidate_source = event.raw if isinstance(event.raw, Mapping) else data
++            cdn_candidates = callback_image_candidates_from_payload(candidate_source)
++            if await self._download_cdn_candidates(
++                destination, cdn_candidates, event.message_id
++            ):
++                return replace(event, media_path=destination)
++            logger.warning(
++                "vxapi inbound image download failed message=%s candidates=%s",
++                event.message_id,
++                len(cdn_candidates),
++            )
++            return event
++
++        if event.message_type == 47:
++            emoji = extract_emoji_metadata(raw_xml)
++            remember = getattr(self.hook, "remember_inbound_emoji", None)
++            if emoji is not None and emoji.md5 and emoji.size > 0 and callable(remember):
++                remember(emoji.md5, emoji.size)
++            candidate_source = event.raw if isinstance(event.raw, Mapping) else data
++            cdn_candidates = callback_image_candidates_from_payload(candidate_source)
++            if cdn_candidates and await self._download_cdn_candidates(
++                destination, cdn_candidates, event.message_id
++            ):
++                return replace(event, media_path=destination)
++            return event
++
++        desc = None
++        if event.message_type == 34:
++            desc = extract_voice_cdn(raw_xml)
++        elif event.message_type == 43:
++            desc = extract_video_cdn(raw_xml)
++        elif event.message_type == 49 and attachment is not None:
++            desc = extract_file_cdn(raw_xml)
++
++        if desc is None:
++            logger.warning(
++                "vxapi inbound media missing CDN credentials message=%s type=%s",
++                event.message_id,
++                event.message_type,
++            )
++            return event
++
++        expected_size = (
++            attachment.size
++            if attachment is not None and attachment.size > 0
++            else desc.file_size
++        )
++        if expected_size > self.settings.media_max_bytes:
++            logger.warning(
++                "rejected vxapi inbound media larger than %s bytes message=%s",
++                self.settings.media_max_bytes,
++                event.message_id,
++            )
++            return event
++
++        response = await self.hook.download_cdn(
++            desc.file_id,
++            desc.aes_key,
++            desc.file_type,
++            destination,
++            file_size=expected_size,
++            file_key=desc.file_key,
++        )
++        ok = (
++            isinstance(response, Mapping)
++            and response.get("ok") is True
++            and int(response.get("ret", -1)) == 0
++        )
++        if not ok or not destination.is_file():
++            self._discard_media(destination, event.message_id)
++            logger.warning(
++                "vxapi 10420 download failed message=%s type=%s response=%s",
++                event.message_id,
++                event.message_type,
++                self._hook_response_summary(response),
++            )
++            return event
++        resolved_dest = destination.resolve()
++        if not resolved_dest.is_relative_to(destination_root):
++            self._discard_media(destination, event.message_id)
++            return event
++        actual_size = destination.stat().st_size
++        if actual_size <= 0 or actual_size > self.settings.media_max_bytes:
++            self._discard_media(destination, event.message_id)
++            return event
++        return replace(event, media_path=destination)
++
+     async def _periodic_media_cleanup(self) -> None:
+         next_media_cleanup = 0.0
+         while True:
+@@ -2220,12 +2449,25 @@ class BridgeApplication:
+                 stop_wait.cancel()
+                 await asyncio.gather(stop_wait, return_exceptions=True)
+ 
++    async def _watch_vxapi_process(self) -> None:
++        while True:
++            await asyncio.sleep(self.hook_health_interval_seconds)
++            if not self._vxapi_is_alive():
++                self._hook_ready = False
++                from .vxapi_launcher import clear_attached_wechat_record
++
++                clear_attached_wechat_record(self.settings.project_root)
++                pid = getattr(self._vxapi_wechat, "pid", None)
++                raise RuntimeError(
++                    f"attached Weixin 4.2.2.13 process is no longer available (pid={pid})"
++                )
++
+     async def run(self) -> int:
+         configure_logging(self.settings)
+         runtime_guard().start_refresh()
+         code = 0
+         try:
+-            if self.launch_injector:
++            if self.launch_injector and not self._is_vxapi_backend():
+                 await self._select_dedicated_hook_api_port()
+             await self._ensure_components()
+             await self._start_callback_server()
+@@ -2240,7 +2482,36 @@ class BridgeApplication:
+             )
+             await asyncio.sleep(0)
+             if self.launch_injector:
+-                if await self._hook_api_accepting_connections():
++                if self._is_vxapi_backend():
++                    from .vxapi_launcher import (
++                        launch_dedicated_wechat,
++                        write_attached_wechat_record,
++                    )
++
++                    preflight_errors = self.settings.preflight(require_wechat=True)
++                    if preflight_errors:
++                        raise RuntimeError("; ".join(preflight_errors))
++                    assert self.settings.wechat_exe_path is not None
++                    assert self._vxapi_runtime is not None
++                    self._vxapi_runtime.initialize(asyncio.get_running_loop())
++                    self._vxapi_wechat = await launch_dedicated_wechat(
++                        self.settings.wechat_exe_path,
++                        timeout_seconds=self.settings.hook_start_timeout_seconds,
++                    )
++                    client_id = await self._vxapi_runtime.attach_pid(
++                        self._vxapi_wechat.pid,
++                        timeout_seconds=self.settings.hook_start_timeout_seconds,
++                    )
++                    write_attached_wechat_record(
++                        self.settings.project_root,
++                        self._vxapi_wechat,
++                        client_id=client_id,
++                    )
++                    self._hook_ready = True
++                    self._hook_watch_task = asyncio.create_task(
++                        self._watch_vxapi_process(), name="vxapi-wechat-monitor"
++                    )
++                elif await self._hook_api_accepting_connections():
+                     if self.settings.allow_existing_hook_reuse:
+                         self._hook_ready = True
+                         logger.info(
+@@ -2263,9 +2534,10 @@ class BridgeApplication:
+                     self._injector_watch_task = asyncio.create_task(
+                         self._watch_injector(), name="injector-monitor"
+                     )
+-                self._hook_watch_task = asyncio.create_task(
+-                    self._watch_hook_api(), name="hook-api-monitor"
+-                )
++                if not self._is_vxapi_backend():
++                    self._hook_watch_task = asyncio.create_task(
++                        self._watch_hook_api(), name="hook-api-monitor"
++                    )
+             if (
+                 self.group_member_poll_interval_seconds > 0
+                 and callable(getattr(self.hook, "get_groups", None))
+@@ -2331,6 +2603,12 @@ class BridgeApplication:
+         if self.router is not None:
+             await self.router.close()
+         await self._stop_callback_server()
++        if self._vxapi_runtime is not None:
++            self._vxapi_runtime.close()
++            self._vxapi_runtime = None
++            from .vxapi_launcher import clear_attached_wechat_record
++
++            clear_attached_wechat_record(self.settings.project_root)
+         if self._injector is not None and self._injector.poll() is None:
+             self._injector.terminate()
+             try:
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+index 4b1537b..6cc97ba 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+@@ -111,6 +111,7 @@ def _normalize_group(value: Any) -> dict[str, Any] | None:
+             value,
+             record,
+             "group_id",
++            "room_wxid",
+             "room_id",
+             "roomId",
+             "wxid",
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/config.py b/hook_41827_astrbot_bridge/src/hook_bridge/config.py
+index f49cdda..fa6ebbd 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/config.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/config.py
+@@ -79,6 +79,7 @@ class Settings:
+     allow_existing_hook_reuse: bool
+     log_level: str
+     file_download_timeout_seconds: float = 180.0
++    hook_backend: str = "legacy_41827"
+ 
+     @classmethod
+     def load(cls, path: Path) -> "Settings":
+@@ -149,11 +150,26 @@ class Settings:
+         if log_level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+             raise SettingsError("log_level is invalid")
+ 
++        raw_backend = str(raw.get("hook_backend") or "").strip().lower()
++        if not raw_backend:
++            raw_dll_name = Path(str(raw.get("hook_dll_path", ""))).name.casefold()
++            hook_backend = "vxapi_42213" if raw_dll_name == "vxapi.dll" else "legacy_41827"
++        else:
++            hook_backend = raw_backend
++        if hook_backend not in {"legacy_41827", "vxapi_42213"}:
++            raise SettingsError("hook_backend must be legacy_41827 or vxapi_42213")
++
++        default_dll = (
++            "vendor/hook/vxapi.dll"
++            if hook_backend == "vxapi_42213"
++            else "vendor/hook/libGLESv1.dll"
++        )
++
+         return cls(
+             project_root=root,
+             wechat_exe_path=wechat_path,
+             injector_path=resolved_asset("injector_path", "vendor/hook/x64 inject.exe"),
+-            hook_dll_path=resolved_asset("hook_dll_path", "vendor/hook/libGLESv1.dll"),
++            hook_dll_path=resolved_asset("hook_dll_path", default_dll),
+             hook_api_host=hook_api_host,
+             hook_api_port=hook_api_port,
+             callback_host=callback_host,
+@@ -200,6 +216,7 @@ class Settings:
+                 "allow_existing_hook_reuse",
+             ),
+             log_level=log_level,
++            hook_backend=hook_backend,
+         )
+ 
+     @property
+@@ -216,10 +233,10 @@ class Settings:
+             errors.append("wechat_exe_path is not configured")
+         elif require_wechat and self.wechat_exe_path is not None and not self.wechat_exe_path.is_file():
+             errors.append(f"wechat_exe_path does not exist: {self.wechat_exe_path}")
+-        for label, candidate in (
+-            ("injector_path", self.injector_path),
+-            ("hook_dll_path", self.hook_dll_path),
+-        ):
++        checks: list[tuple[str, Path]] = [("hook_dll_path", self.hook_dll_path)]
++        if self.hook_backend == "legacy_41827":
++            checks.insert(0, ("injector_path", self.injector_path))
++        for label, candidate in checks:
+             if not candidate.is_file():
+                 errors.append(f"{label} does not exist: {candidate}")
+         return errors
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+index df74566..ac36206 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+@@ -343,6 +343,11 @@ class OneBotActionRouter:
+                 )
+                 return await self.hook.send_file(command.target, path)
+ 
++            send_native_video = getattr(self.hook, "send_native_video", None)
++            if callable(send_native_video):
++                path = await self.media.materialize(command.source, ".mp4")
++                return await send_native_video(command.target, path)
++
+             video_trace = uuid.uuid4().hex[:12]
+             stage = "materialize"
+             logger.info(
+@@ -476,9 +481,13 @@ class OneBotActionRouter:
+         if command.kind == "file":
+             return await self.hook.send_file(command.target, path)
+         if command.kind == "emotion":
++            if getattr(self.hook, "backend_name", "") == "vxapi_42213":
++                return await self.hook.send_emotion(command.target, path)
+             emotion_path = await self.media.prepare_emotion(path)
+             return await self.hook.send_emotion(command.target, emotion_path)
+         if command.kind == "voice":
++            if getattr(self.hook, "backend_name", "") == "vxapi_42213":
++                return await self.hook.send_silk_voice(command.target, path)
+             prepare_voice = getattr(self.media, "prepare_voice", None)
+             voice_path = (
+                 await prepare_voice(path)

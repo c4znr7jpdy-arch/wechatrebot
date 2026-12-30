@@ -27,6 +27,7 @@ _REQUIRED_ACCEPTANCE_EVIDENCE = {
     "hook-redistribution",
     "hook-security",
     "real-device-wechat-4.1.8.27",
+    "real-device-wechat-4.2.2.13",
     "authenticode",
     "plugin-license-review",
     "runtime-license-review",
@@ -371,13 +372,13 @@ def _validate_signing_evidence(
         errors.append("signing evidence says one or more Authenticode signatures are invalid")
     if not _approval_time(evidence.get("collected_at")):
         errors.append("valid signing evidence has no collection time")
+    allowed_roles = {"manager", "injector", "hook-library"}
+    has_vxapi = any(path.casefold().endswith("vxapi.dll") for path in expected_hook_entries)
+    if has_vxapi:
+        allowed_roles.add("hook-library-vxapi")
     by_role: dict[str, dict[str, object]] = {}
     for item in files:
-        if not isinstance(item, dict) or item.get("role") not in {
-            "manager",
-            "injector",
-            "hook-library",
-        }:
+        if not isinstance(item, dict) or item.get("role") not in allowed_roles:
             errors.append("signing evidence contains an invalid file entry")
             continue
         role = str(item["role"])
@@ -391,19 +392,28 @@ def _validate_signing_evidence(
             errors.append(f"signing evidence hash is invalid: {role}")
         if not item.get("signer_thumbprint") or not item.get("timestamp_thumbprint"):
             errors.append(f"signing evidence has no signer or timestamp: {role}")
-    missing_roles = sorted({"manager", "injector", "hook-library"} - set(by_role))
+    missing_roles = sorted(allowed_roles - set(by_role))
     if missing_roles:
         errors.append(f"signing evidence roles are missing: {missing_roles}")
     hook_hashes_by_role = {
         "injector": next(
-            (digest for path, digest in expected_hook_entries.items() if path.endswith("x64 inject.exe")),
+            (digest for path, digest in expected_hook_entries.items() if path.casefold().endswith("x64 inject.exe")),
             None,
         ),
         "hook-library": next(
-            (digest for path, digest in expected_hook_entries.items() if path.endswith(".dll")),
+            (
+                digest
+                for path, digest in expected_hook_entries.items()
+                if path.casefold().endswith(".dll") and not path.casefold().endswith("vxapi.dll")
+            ),
             None,
         ),
     }
+    if has_vxapi:
+        hook_hashes_by_role["hook-library-vxapi"] = next(
+            (digest for path, digest in expected_hook_entries.items() if path.casefold().endswith("vxapi.dll")),
+            None,
+        )
     for role, expected_hash in hook_hashes_by_role.items():
         item = by_role.get(role)
         if item is not None and expected_hash and str(item.get("sha256", "")).upper() != expected_hash:

@@ -36,8 +36,25 @@ def main(argv: list[str] | None = None) -> int:
         for item in evidence.get("files", [])
         if isinstance(item, dict) and isinstance(item.get("role"), str)
     }
-    if set(signed) != {"manager", "injector", "hook-library"}:
-        raise RuntimeError("signing evidence must contain exactly three release roles")
+    hook_path = root / "release" / "hook-binaries.json"
+    source_path = root / "release" / "source-manifest.json"
+    hook = json.loads(hook_path.read_text(encoding="utf-8"))
+    source = json.loads(source_path.read_text(encoding="utf-8"))
+    role_map = {
+        "injector": "injector",
+        "hook-library-c2c-video-patched": "hook-library",
+        "hook-library-vxapi-42213": "hook-library-vxapi",
+    }
+    expected_evidence_roles = {"manager"}
+    for item in hook.get("files", []):
+        evidence_role = role_map.get(item.get("role"))
+        if evidence_role is None:
+            raise RuntimeError(f"unexpected hook role: {item.get('role')}")
+        expected_evidence_roles.add(evidence_role)
+    if set(signed) != expected_evidence_roles:
+        raise RuntimeError(
+            f"signing evidence must contain exact release roles: {sorted(expected_evidence_roles)}"
+        )
 
     manager_manifest_path = args.manager_build_manifest.resolve()
     manager_manifest = json.loads(manager_manifest_path.read_text(encoding="utf-8"))
@@ -52,19 +69,9 @@ def main(argv: list[str] | None = None) -> int:
     manager_manifest["signer_thumbprint"] = manager_record["signer_thumbprint"]
     manager_manifest["timestamp_thumbprint"] = manager_record["timestamp_thumbprint"]
 
-    hook_path = root / "release" / "hook-binaries.json"
-    source_path = root / "release" / "source-manifest.json"
-    hook = json.loads(hook_path.read_text(encoding="utf-8"))
-    source = json.loads(source_path.read_text(encoding="utf-8"))
-    role_map = {
-        "injector": "injector",
-        "hook-library-c2c-video-patched": "hook-library",
-    }
     hashes: dict[str, str] = {}
     for item in hook["files"]:
-        evidence_role = role_map.get(item.get("role"))
-        if evidence_role is None:
-            raise RuntimeError(f"unexpected hook role: {item.get('role')}")
+        evidence_role = role_map[item["role"]]
         record = signed[evidence_role]
         if record.get("authenticode_status") != "Valid":
             raise RuntimeError(f"hook signature is not valid: {evidence_role}")

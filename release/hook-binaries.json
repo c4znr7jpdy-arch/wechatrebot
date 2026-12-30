@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "redistribution-review-required",
-  "supported_wechat_versions": ["4.1.8.27"],
+  "supported_wechat_versions": ["4.2.2.13", "4.1.8.27"],
   "redistribution_approved": false,
   "security_review": "pending",
   "real_device_validation": "pending",
@@ -25,6 +25,16 @@
       "sha256": "C3F64AF5E3BF30135FF5B193BE7F9BE6E7F03174BDD4B66E5C921E3A0D14B977",
       "authenticode": "not-signed",
       "provenance": "original work independently authored by Wechatrebot, including the C2C video implementation and deterministic explicit-receipt recall adapter; signed rights declaration pending"
+    },
+    {
+      "path": "hook_vxapi_42213/vxapi.dll",
+      "role": "hook-library-vxapi-42213",
+      "architecture": "x64",
+      "pe_machine": "0x8664",
+      "size": 3069440,
+      "sha256": "C118510C662331C722A97E62E3480C43B2092F1BD8A8D98F81FF456D1E8FFFC2",
+      "authenticode": "not-signed",
+      "provenance": "standalone VXRobot 4.2.2.13 native HOOK library; security review and signed rights declaration pending"
     }
   ]
 }

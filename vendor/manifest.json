@@ -5713,6 +5713,10 @@
       "sha256": "f839265d1d986bd072135038a27ddb242f39165c572bcb16609a9030a304734e"
     },
     {
+      "path": "hook_vxapi_42213/vxapi.dll",
+      "sha256": "c118510c662331c722a97e62e3480c43b2092f1bd8a8d98f81ff456d1e8fffc2"
+    },
+    {
       "path": "nonebot-plugin-mystool/LICENSE",
       "sha256": "fd004d3eaae296f0eb8d5a5ddbccf3ac8bc8e249a27ca7966ddab83aa10b0153"
     },

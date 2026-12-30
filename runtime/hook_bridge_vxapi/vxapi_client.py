@@ -1,0 +1,607 @@
+"""HookClient-compatible async adapter backed by VXRobot 4.2.2.13 vxapi.dll."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+from collections import OrderedDict
+from collections.abc import Mapping, Sequence
+import hashlib
+import logging
+from pathlib import Path
+import re
+import time
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+from wechatrebot_manager.licensing.runtime_guard import runtime_guard
+
+from .hook_client import HookApiError
+from .models import ReplyTarget, SendResult
+from .state import ensure_current_account
+from .vxapi_media import (
+    VxApiMediaError,
+    prepare_image,
+    prepare_video,
+    prepare_voice,
+)
+from .vxapi_runtime import VxApiCommandError, VxApiRuntime
+
+
+logger = logging.getLogger(__name__)
+
+_AT_PLACEHOLDER_TOKEN = "{$@}"
+_MANUAL_AT_RE = re.compile(r"@[^\u2005\r\n]+\u2005")
+_MAX_EMOJI_CACHE = 512
+
+
+def _xml_field(value: Any) -> str:
+    return xml_escape(str(value or ""), {"'": "&apos;", '"': "&quot;"})
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _as_int(value: Any, default: int = 0) -> int:
+    if value in (None, ""):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_vx_send_result(
+    raw: Mapping[str, Any], *, target: str | None = None
+) -> SendResult:
+    ok = raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0
+    data = _as_dict(raw.get("data"))
+    newmsgid = str(data.get("newmsgid") or data.get("new_msg_id") or "").strip() or None
+    msg = str(raw.get("msg") or "").strip()
+    return SendResult(
+        ok=ok,
+        message_id=newmsgid,
+        create_time=int(time.time()) if ok and newmsgid else None,
+        to_user_name=target,
+        error=None if ok else (msg or f"VXAPI ret={raw.get('ret')}"),
+        raw=dict(raw),
+    )
+
+
+def _format_at_content(text: str, members: Sequence[str]) -> str:
+    if not members:
+        return text
+    placeholder_count = text.count(_AT_PLACEHOLDER_TOKEN)
+    if placeholder_count == len(members):
+        return text
+    if placeholder_count == 0 and len(_MANUAL_AT_RE.findall(text)) == len(members):
+        return text
+    stripped = text.replace(_AT_PLACEHOLDER_TOKEN, "").lstrip()
+    prefix = " ".join(_AT_PLACEHOLDER_TOKEN for _ in members)
+    return f"{prefix} {stripped}" if stripped else prefix
+
+
+def _normalize_room_record(room: Mapping[str, Any]) -> dict[str, Any]:
+    record = dict(room)
+    room_wxid = str(record.get("room_wxid") or record.get("wxid") or "").strip()
+    if room_wxid:
+        record.setdefault("group_id", room_wxid)
+        record.setdefault("wxid", room_wxid)
+        record.setdefault("userName", room_wxid)
+    return record
+
+
+class VxApiHookClient:
+    """Async HookClient drop-in implementation over native vxapi.dll."""
+
+    backend_name = "vxapi_42213"
+    supports_direct_cdn_download = True
+
+    def __init__(
+        self,
+        runtime: VxApiRuntime,
+        media_root: Path,
+        *,
+        timeout: float = 15.0,
+        video_download_timeout_seconds: float = 180.0,
+        video_upload_timeout_seconds: float = 180.0,
+    ) -> None:
+        self.runtime = runtime
+        self.media_root = media_root.expanduser().resolve()
+        self.timeout = max(1.0, float(timeout))
+        self.video_download_timeout_seconds = max(
+            self.timeout, float(video_download_timeout_seconds)
+        )
+        self.video_upload_timeout_seconds = max(
+            self.timeout, float(video_upload_timeout_seconds)
+        )
+        self._known_emojis: OrderedDict[str, int] = OrderedDict()
+
+    @property
+    def in_flight_requests(self) -> int:
+        return self.runtime.in_flight_requests
+
+    @property
+    def response_generation(self) -> int:
+        return self.runtime.response_generation
+
+    def remember_inbound_emoji(self, md5: str, size: int) -> None:
+        key = str(md5 or "").strip().lower()
+        if not key or size <= 0:
+            return
+        self._known_emojis[key] = int(size)
+        self._known_emojis.move_to_end(key)
+        while len(self._known_emojis) > _MAX_EMOJI_CACHE:
+            self._known_emojis.popitem(last=False)
+
+    async def _call(
+        self,
+        cmd_type: int,
+        data: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+        require_license: bool = True,
+        require_account_scope: bool = True,
+    ) -> dict[str, Any]:
+        if require_account_scope:
+            ensure_current_account()
+        if require_license:
+            runtime_guard().require_hook(f"vxapi:{cmd_type}")
+        try:
+            return await self.runtime.send_command(
+                cmd_type,
+                data or {},
+                timeout_seconds=self.timeout if timeout is None else timeout,
+            )
+        except VxApiCommandError as exc:
+            raise HookApiError(f"vxapi:{cmd_type}", None, str(exc)) from exc
+
+    def _require_ok_data(self, cmd_type: int, raw: Mapping[str, Any]) -> dict[str, Any]:
+        if raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0:
+            return _as_dict(raw.get("data"))
+        detail = str(raw.get("msg") or f"ret={raw.get('ret')}")
+        raise HookApiError(f"vxapi:{cmd_type}", None, detail)
+
+    async def init_cdn(self) -> dict[str, Any]:
+        raw = await self._call(
+            10400, {}, require_license=False, require_account_scope=False
+        )
+        return _as_dict(raw.get("data"))
+
+    async def _upload_media(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        raw = await self._call(
+            10410,
+            payload,
+            timeout=timeout or max(self.timeout, 60.0),
+        )
+        return self._require_ok_data(10410, raw)
+
+    async def send_text(self, wxid: str, text: str) -> SendResult:
+        raw = await self._call(10502, {"to_wxid": wxid, "content": text})
+        return _parse_vx_send_result(raw, target=wxid)
+
+    async def send_reply_text(
+        self, wxid: str, text: str, target: ReplyTarget
+    ) -> SendResult:
+        if target.message_id:
+            try:
+                raw = await self._call(
+                    10576,
+                    {
+                        "to_wxid": wxid,
+                        "content": text,
+                        "newmsgid": str(target.message_id),
+                    },
+                )
+                result = _parse_vx_send_result(raw, target=wxid)
+                if result.ok:
+                    return result
+                logger.info(
+                    "vxapi 10576 quote reply rejected (%s); falling back to 10571 XML",
+                    result.error,
+                )
+            except (HookApiError, asyncio.TimeoutError) as exc:
+                logger.info(
+                    "vxapi 10576 quote reply failed (%s); falling back to 10571 XML",
+                    exc,
+                )
+
+        content = _xml_field(text)
+        quoted = _xml_field(target.content)
+        xml = (
+            '<appmsg appid="" sdkver="0">'
+            f"<title>{content}</title>"
+            f"<des>{content}</des>"
+            "<action>view</action><type>57</type><showtype>0</showtype>"
+            f"<content>{content}</content><url></url><lowurl></lowurl>"
+            "<appattach><totallen>0</totallen><attachid></attachid>"
+            "<fileext></fileext></appattach><extinfo></extinfo>"
+            "<sourceusername></sourceusername><sourcedisplayname></sourcedisplayname>"
+            "<commenturl></commenturl><thumburl></thumburl>"
+            "<messageaction></messageaction><laninfo></laninfo>"
+            "<refermsg>"
+            "<type>1</type>"
+            f"<svrid>{_xml_field(target.message_id)}</svrid>"
+            f"<fromusr>{_xml_field(target.sender_id)}</fromusr>"
+            f"<chatusr>{_xml_field(target.sender_id)}</chatusr>"
+            f"<displayname>{_xml_field(target.sender_name)}</displayname>"
+            f"<content>{quoted}</content>"
+            "<msgsource></msgsource>"
+            "</refermsg></appmsg>"
+        )
+        return await self.send_app_xml(wxid, xml, 57)
+
+    async def send_at_text(
+        self, room_id: str, text: str, wxids: Sequence[str]
+    ) -> SendResult:
+        cleaned = [str(item).strip() for item in wxids if str(item).strip()]
+        at_all = any(item in {"notify@all", "all"} for item in cleaned)
+        if at_all:
+            payload: dict[str, Any] = {
+                "room_wxid": room_id,
+                "members": [],
+                "content": text,
+                "at_all": True,
+            }
+        else:
+            payload = {
+                "room_wxid": room_id,
+                "members": cleaned,
+                "content": _format_at_content(text, cleaned),
+                "at_all": False,
+            }
+        raw = await self._call(10512, payload)
+        return _parse_vx_send_result(raw, target=room_id)
+
+    async def send_image(self, wxid: str, path: Path) -> SendResult:
+        prepared = await prepare_image(path, self.media_root)
+        try:
+            upload_req: dict[str, Any] = {
+                "file_type": "image",
+                "target_wxid": wxid,
+                "thumb_path": str(prepared.thumb_path),
+                "mid_path": str(prepared.mid_path),
+                "progress": False,
+            }
+            if prepared.original_path is not None:
+                upload_req["original_path"] = str(prepared.original_path)
+            uploaded = await self._upload_media(upload_req)
+            file_size = _as_int(uploaded.get("file_size"))
+            mid_size = _as_int(uploaded.get("mid_size")) or file_size
+            send_req: dict[str, Any] = {
+                "to_wxid": wxid,
+                "cdn_handle": str(uploaded.get("file_id") or ""),
+                "aes_key": str(uploaded.get("aes_key") or ""),
+                "file_md5": str(uploaded.get("file_md5") or ""),
+                "file_name": str(uploaded.get("file_name") or path.name),
+                "length": mid_size,
+                "hd_length": file_size or mid_size,
+                "thumb_length": _as_int(uploaded.get("thumb_size")),
+                "thumb_width": _as_int(uploaded.get("thumb_width")),
+                "thumb_height": _as_int(uploaded.get("thumb_height")),
+            }
+            raw = await self._call(10522, send_req)
+            return _parse_vx_send_result(raw, target=wxid)
+        finally:
+            prepared.cleanup()
+
+    async def send_file(self, wxid: str, path: Path) -> SendResult:
+        resolved = path.expanduser().resolve()
+        uploaded = await self._upload_media(
+            {
+                "file_type": "file",
+                "target_wxid": wxid,
+                "file_path": str(resolved),
+                "progress": False,
+            },
+            timeout=self.video_upload_timeout_seconds,
+        )
+        file_name = str(uploaded.get("file_name") or resolved.name)
+        file_ext = resolved.suffix.lstrip(".")
+        send_req = {
+            "to_wxid": wxid,
+            "cdn_handle": str(uploaded.get("file_id") or ""),
+            "aes_key": str(uploaded.get("aes_key") or ""),
+            "file_md5": str(uploaded.get("file_md5") or ""),
+            "file_size": _as_int(uploaded.get("file_size")) or resolved.stat().st_size,
+            "file_name": file_name,
+            "file_ext": file_ext,
+        }
+        raw = await self._call(10542, send_req)
+        return _parse_vx_send_result(raw, target=wxid)
+
+    async def _send_voice_common(self, wxid: str, path: Path) -> SendResult:
+        try:
+            prepared = await prepare_voice(path, self.media_root)
+        except VxApiMediaError as exc:
+            return SendResult(ok=False, error=str(exc), to_user_name=wxid)
+        try:
+            uploaded = await self._upload_media(
+                {
+                    "file_type": "voice",
+                    "target_wxid": wxid,
+                    "file_path": str(prepared.silk_path),
+                    "progress": False,
+                }
+            )
+            send_req = {
+                "to_wxid": wxid,
+                "cdn_handle": str(uploaded.get("file_id") or ""),
+                "aes_key": str(uploaded.get("aes_key") or ""),
+                "length": _as_int(uploaded.get("file_size"))
+                or prepared.silk_path.stat().st_size,
+                "voice_length_ms": _as_int(uploaded.get("voice_length_ms"))
+                or prepared.duration_ms,
+            }
+            raw = await self._call(10561, send_req)
+            return _parse_vx_send_result(raw, target=wxid)
+        finally:
+            prepared.cleanup()
+
+    async def send_silk_voice(self, wxid: str, path: Path) -> SendResult:
+        return await self._send_voice_common(wxid, path)
+
+    async def send_mp3_voice(self, wxid: str, path: Path) -> SendResult:
+        return await self._send_voice_common(wxid, path)
+
+    async def send_emotion(self, wxid: str, path: Path) -> SendResult:
+        resolved = path.expanduser().resolve()
+        if resolved.is_file():
+            data = await asyncio.to_thread(resolved.read_bytes)
+            md5 = hashlib.md5(data).hexdigest().lower()  # noqa: S324 - WeChat emoji protocol identifier
+            cached_size = self._known_emojis.get(md5)
+            if cached_size:
+                raw = await self._call(
+                    10562,
+                    {"to_wxid": wxid, "md5": md5, "size": cached_size},
+                )
+                result = _parse_vx_send_result(raw, target=wxid)
+                if result.ok:
+                    return result
+        # 4.2.2.13 10562 cannot upload arbitrary newly-generated stickers;
+        # degrade cleanly to standard image delivery so chat flow stays unbroken.
+        logger.info(
+            "vxapi emotion_downgraded_to_image target=%s file=%s",
+            wxid,
+            resolved.name,
+        )
+        return await self.send_image(wxid, resolved)
+
+    async def send_native_video(self, wxid: str, path: Path) -> SendResult:
+        prepared = await prepare_video(path, self.media_root)
+        try:
+            try:
+                uploaded = await self._upload_media(
+                    {
+                        "file_type": "video",
+                        "target_wxid": wxid,
+                        "file_path": str(prepared.video_path),
+                        "cover_path": str(prepared.cover_path),
+                        "play_length": prepared.play_length,
+                        "progress": False,
+                    },
+                    timeout=self.video_upload_timeout_seconds,
+                )
+            except (HookApiError, asyncio.TimeoutError) as exc:
+                logger.warning(
+                    "vxapi video upload failed (%s); falling back to file send target=%s",
+                    exc,
+                    wxid,
+                )
+                return await self.send_file(wxid, prepared.video_path)
+
+            file_id = str(uploaded.get("file_id") or "")
+            aes_key = str(uploaded.get("aes_key") or "")
+            file_md5 = str(uploaded.get("file_md5") or "")
+            file_size = _as_int(uploaded.get("file_size")) or prepared.video_length
+            send_req = {
+                "to_wxid": wxid,
+                "cdn_handle": file_id,
+                "aes_key": aes_key,
+                "file_md5": file_md5,
+                "raw_handle": str(uploaded.get("raw_file_id") or file_id),
+                "raw_aes_key": str(uploaded.get("raw_aes_key") or aes_key),
+                "raw_md5": str(uploaded.get("raw_md5") or file_md5),
+                "length": file_size,
+                "raw_length": _as_int(uploaded.get("raw_size")) or file_size,
+                "thumb_length": _as_int(uploaded.get("thumb_size"))
+                or prepared.cover_length,
+                "thumb_width": _as_int(uploaded.get("thumb_width")),
+                "thumb_height": _as_int(uploaded.get("thumb_height")),
+                "play_length": _as_int(uploaded.get("play_length"))
+                or prepared.play_length,
+            }
+            raw = await self._call(10532, send_req)
+            return _parse_vx_send_result(raw, target=wxid)
+        finally:
+            prepared.cleanup()
+
+    async def send_link_card(
+        self,
+        wxid: str,
+        title: str,
+        description: str,
+        thumb_url: str,
+        url: str,
+    ) -> SendResult:
+        xml = (
+            "<msg>"
+            '<appmsg appid="" sdkver="0">'
+            f"<title>{_xml_field(title)}</title>"
+            f"<des>{_xml_field(description)}</des>"
+            "<action>view</action>"
+            "<type>5</type>"
+            "<showtype>0</showtype>"
+            "<content></content>"
+            f"<url>{_xml_field(url)}</url>"
+            f"<lowurl>{_xml_field(url)}</lowurl>"
+            f"<thumburl>{_xml_field(thumb_url)}</thumburl>"
+            "<appattach><totallen>0</totallen><attachid></attachid>"
+            "<fileext></fileext></appattach>"
+            "</appmsg>"
+            "</msg>"
+        )
+        return await self.send_app_xml(wxid, xml, 5)
+
+    async def send_app_xml(
+        self, wxid: str, content: str, app_type: int = 3
+    ) -> SendResult:
+        del app_type  # 10571 determines type from the XML payload itself.
+        raw = await self._call(10571, {"to_wxid": wxid, "xml": content})
+        return _parse_vx_send_result(raw, target=wxid)
+
+    async def recall(
+        self, message_id: str, create_time: int, to_user_name: str
+    ) -> SendResult:
+        payload: dict[str, Any] = {
+            "to_wxid": to_user_name,
+            "newmsgid": str(message_id),
+        }
+        if create_time > 0:
+            payload["create_time"] = int(create_time)
+        raw = await self._call(10582, payload)
+        return _parse_vx_send_result(raw, target=to_user_name)
+
+    async def get_profile(self) -> dict[str, Any]:
+        raw = await self._call(10103, {})
+        data = self._require_ok_data(10103, raw)
+        wxid = str(data.get("wxid") or "").strip()
+        nickname = str(data.get("nickname") or "").strip()
+        alias = str(data.get("alias") or "").strip()
+        avatar = str(data.get("avatar") or "").strip()
+        # Preserve flat fields plus userInfo/userInfoExt views expected by
+        # callback_server.manager_contact_detail for self-profile lookup.
+        return {
+            **data,
+            "userInfo": {
+                "userName": wxid,
+                "wxid": wxid,
+                "nickName": nickname,
+                "nickname": nickname,
+                "alias": alias,
+            },
+            "userInfoExt": {
+                "smallHeadImgUrl": avatar,
+                "bigHeadImgUrl": avatar,
+                "avatar": avatar,
+            },
+        }
+
+    async def get_friends(
+        self, *, force_refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        del force_refresh
+        raw = await self._call(10201, {}, timeout=max(self.timeout, 30.0))
+        data = self._require_ok_data(10201, raw)
+        friends = data.get("friends")
+        if not isinstance(friends, list):
+            raise HookApiError("vxapi:10201", None, "friends list missing")
+        return [dict(item) for item in friends if isinstance(item, Mapping)]
+
+    async def get_groups(self) -> list[dict[str, Any]]:
+        try:
+            return await self.get_groups_strict(force_refresh=False)
+        except (HookApiError, asyncio.TimeoutError):
+            return []
+
+    async def get_groups_strict(
+        self, *, force_refresh: bool = False
+    ) -> list[dict[str, Any]]:
+        del force_refresh
+        raw = await self._call(
+            10301, {"detail_type": 0}, timeout=max(self.timeout, 30.0)
+        )
+        data = self._require_ok_data(10301, raw)
+        rooms = data.get("rooms")
+        if not isinstance(rooms, list):
+            raise HookApiError("vxapi:10301", None, "rooms list missing")
+        return [
+            _normalize_room_record(item)
+            for item in rooms
+            if isinstance(item, Mapping)
+        ]
+
+    async def get_group_members(self, room_id: str) -> list[dict[str, Any]]:
+        try:
+            return await self.get_group_members_strict(room_id)
+        except (HookApiError, asyncio.TimeoutError):
+            return []
+
+    async def get_group_members_strict(self, room_id: str) -> list[dict[str, Any]]:
+        raw = await self._call(
+            10310, {"room_wxid": room_id}, timeout=max(self.timeout, 30.0)
+        )
+        data = self._require_ok_data(10310, raw)
+        members = data.get("members")
+        if not isinstance(members, list):
+            raise HookApiError("vxapi:10310", None, "members list missing")
+        return [dict(item) for item in members if isinstance(item, Mapping)]
+
+    async def get_group_detail_members(self, room_id: str) -> list[dict[str, Any]]:
+        return await self.get_group_members(room_id)
+
+    async def get_group_qrcode(self, room_id: str) -> str:
+        raw = await self._call(10381, {"room_wxid": room_id}, timeout=15.0)
+        data = self._require_ok_data(10381, raw)
+        encoded = data.get("image_base64")
+        if (
+            data.get("available") is False
+            or not isinstance(encoded, str)
+            or not encoded
+            or len(encoded) > 2 * 1024 * 1024
+        ):
+            raise HookApiError(
+                "vxapi:10381", None, "QR code response is unavailable or invalid"
+            )
+        try:
+            image = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise HookApiError("vxapi:10381", None, "QR code base64 is invalid") from exc
+        if image.startswith(b"\x89PNG\r\n\x1a\n") and image.endswith(b"IEND\xaeB`\x82"):
+            mime = "image/png"
+        elif image.startswith(b"\xff\xd8\xff") and image.endswith(b"\xff\xd9"):
+            mime = "image/jpeg"
+        else:
+            raise HookApiError("vxapi:10381", None, "QR code image format is invalid")
+        return f"data:{mime};base64,{encoded}"
+
+    async def get_contact(self, wxid: str) -> dict[str, Any]:
+        if wxid.endswith("@chatroom"):
+            raw = await self._call(10310, {"room_wxid": wxid})
+            return _normalize_room_record(self._require_ok_data(10310, raw))
+        raw = await self._call(10211, {"wxid": wxid})
+        return self._require_ok_data(10211, raw)
+
+    async def download_cdn(
+        self,
+        file_id: str,
+        aes_key: str,
+        image_type: int,
+        destination: Path,
+        *,
+        file_size: int = 0,
+        file_key: str = "",
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "file_id": file_id,
+            "aes_key": aes_key,
+            "file_type": int(image_type),
+            "save_path": str(destination),
+        }
+        if file_size > 0:
+            payload["file_size"] = int(file_size)
+        if file_key:
+            payload["file_key"] = file_key
+        effective_timeout = timeout or (
+            self.video_download_timeout_seconds
+            if int(image_type) in {4, 5}
+            else max(self.timeout, 30.0)
+        )
+        return await self._call(10420, payload, timeout=effective_timeout)

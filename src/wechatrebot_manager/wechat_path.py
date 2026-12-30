@@ -8,7 +8,26 @@ import re
 import struct
 
 
-SUPPORTED_WECHAT_VERSIONS = ("4.1.8.27",)
+SUPPORTED_WECHAT_VERSIONS = ("4.2.2.13", "4.1.8.27")
+HOOK_BACKEND_LEGACY_41827 = "legacy_41827"
+HOOK_BACKEND_VXAPI_42213 = "vxapi_42213"
+_VERSION_TO_HOOK_BACKEND = {
+    "4.2.2.13": HOOK_BACKEND_VXAPI_42213,
+    "4.1.8.27": HOOK_BACKEND_LEGACY_41827,
+}
+
+
+def hook_backend_for_version(version: str | None) -> str:
+    """Select the HOOK backend matching a detected WeChat version."""
+    normalized = str(version or "").strip()
+    return _VERSION_TO_HOOK_BACKEND.get(normalized, HOOK_BACKEND_LEGACY_41827)
+
+
+def hook_dll_relative_path_for_backend(backend: str) -> str:
+    """Return the bridge-relative HOOK DLL path for one backend."""
+    if backend == HOOK_BACKEND_VXAPI_42213:
+        return "vendor/hook/vxapi.dll"
+    return "vendor/hook/libGLESv1-c2c-video-v2.dll"
 _SHLLINK_HEADER_SIZE = 0x4C
 _SHLLINK_CLSID = bytes.fromhex("0114020000000000c000000000000046")
 _MAX_SHORTCUT_BYTES = 1024 * 1024

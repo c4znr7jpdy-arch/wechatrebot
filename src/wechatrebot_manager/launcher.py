@@ -312,7 +312,24 @@ def wait_until_ready(
     return False
 
 
-def _hook_integrity_files(root: Path) -> tuple[tuple[Path, str], ...]:
+def _bridge_configured_backend(bridge_root: Path) -> str:
+    config_path = bridge_root / "config.json"
+    try:
+        payload = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return "legacy_41827"
+    if not isinstance(payload, dict):
+        return "legacy_41827"
+    backend = str(payload.get("hook_backend") or "").strip().lower()
+    if backend:
+        return backend
+    dll_name = Path(str(payload.get("hook_dll_path") or "")).name.casefold()
+    return "vxapi_42213" if dll_name == "vxapi.dll" else "legacy_41827"
+
+
+def _hook_integrity_files(
+    root: Path, *, require_vxapi: bool = False
+) -> tuple[tuple[Path, str], ...]:
     manifest_path = root / "legal" / "hook-binaries.json"
     try:
         payload = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
@@ -328,10 +345,11 @@ def _hook_integrity_files(root: Path) -> tuple[tuple[Path, str], ...]:
     ):
         raise ValueError("微信连接组件完整性清单格式错误。")
     hook_root = root / "app" / "bridge" / "vendor" / "hook"
-    expected_names = {
+    required_names = {
         "x64 inject.exe",
         "libglesv1-c2c-video-v2.dll",
     }
+    known_names = required_names | {"vxapi.dll"}
     results: dict[str, tuple[Path, str]] = {}
     for item in files:
         if not isinstance(item, dict):
@@ -339,10 +357,12 @@ def _hook_integrity_files(root: Path) -> tuple[tuple[Path, str], ...]:
         filename = Path(str(item.get("path", ""))).name
         digest = str(item.get("sha256", "")).upper()
         key = filename.casefold()
-        if key in expected_names and len(digest) == 64:
+        if key in known_names and len(digest) == 64:
             results[key] = (hook_root / filename, digest)
-    if set(results) != expected_names:
+    if not required_names.issubset(results):
         raise ValueError("微信连接组件清单缺少必要文件。")
+    if require_vxapi and "vxapi.dll" not in results:
+        raise ValueError("微信连接组件清单缺少 4.2.2.13 所需的 vxapi.dll。")
     return tuple(results[name] for name in sorted(results))
 
 
@@ -379,7 +399,8 @@ def build_service_specs(
             else f"{ffmpeg_bin}{os.pathsep}{node_bin}"
         ),
     }
-    hook_integrity_files = _hook_integrity_files(code_root)
+    require_vxapi = _bridge_configured_backend(bridge_root) == "vxapi_42213"
+    hook_integrity_files = _hook_integrity_files(code_root, require_vxapi=require_vxapi)
     engine_python = code_root / "app" / "engine" / "python"
     engine_argv = (str(python_exe), "-m", "astrbot.cli.__main__", "run")
     if engine_python.is_dir():
@@ -440,11 +461,7 @@ def build_service_specs(
             bridge_root / "config.json",
             bridge_code_root / "src" / "hook_bridge" / "__init__.py",
             bridge_code_root / "src" / "hook_bridge" / "__main__.py",
-            bridge_code_root / "vendor" / "hook" / "x64 inject.exe",
-            bridge_code_root
-            / "vendor"
-            / "hook"
-            / "libGLESv1-c2c-video-v2.dll",
+            *(path for path, _ in hook_integrity_files),
         ),
         required_hashes=hook_integrity_files,
         display_name="微信连接",
@@ -483,15 +500,43 @@ def installation_services_stopped(install_root: str | Path) -> bool:
         return False
 
 
+def _read_vxapi_attached_wechat(
+    resolved_root: Path,
+) -> tuple[int, int] | None:
+    """Read (pid, creation_time) recorded by a 4.2.2.13 vxapi bridge session."""
+    record_path = resolved_root / "app" / "bridge" / "var" / "attached-wechat.json"
+    if not record_path.is_file():
+        return None
+    try:
+        payload = json.loads(record_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("backend") != "vxapi_42213":
+        return None
+    pid = payload.get("pid")
+    creation_time = payload.get("creation_time")
+    if (
+        isinstance(pid, int)
+        and not isinstance(pid, bool)
+        and pid > 0
+        and isinstance(creation_time, int)
+        and not isinstance(creation_time, bool)
+        and creation_time > 0
+    ):
+        return pid, creation_time
+    return None
+
+
 def capture_update_wechat_process(
     install_root: str | Path, *, required: bool = False,
 ) -> tuple[int, ProcessIdentity] | None:
     """Capture the unique WeChat using this installation's injected HOOK.
 
-    The bridge can choose a dynamic API port, so a process name or the default
-    port cannot establish ownership. The exact loaded DLL path can. Image
-    mappings absent from ToolHelp are checked with Restart Manager. Capture
-    before stopping the bridge and retain the creation time through shutdown.
+    For 4.1.8.27, ownership is established by the loaded libGLESv1 DLL path
+    (checked via ToolHelp and Restart Manager). For 4.2.2.13 vxapi, ownership
+    is additionally checked via the bridge's recorded (pid, creation_time) and
+    vxapi.dll holders when present. Capture before stopping the bridge and
+    retain the creation time through shutdown to prevent PID reuse bugs.
     """
     from .uninstaller import _iter_windows_process_ids, _process_module_paths
 
@@ -504,6 +549,11 @@ def capture_update_wechat_process(
         hook_dll_paths = [_checked_target(code_root, hook_dll_rel)]
         if code_root != resolved_root and (resolved_root / hook_dll_rel).is_file():
             hook_dll_paths.append(_checked_target(resolved_root, hook_dll_rel))
+        vxapi_dll_rel = Path("app/bridge/vendor/hook/vxapi.dll")
+        for base in (code_root, resolved_root):
+            candidate_vxapi = _checked_target(base, vxapi_dll_rel)
+            if candidate_vxapi.is_file() and candidate_vxapi not in hook_dll_paths:
+                hook_dll_paths.append(candidate_vxapi)
         hook_dlls = {_normalized_executable(path) for path in hook_dll_paths}
         for pid in _iter_windows_process_ids(executable_names=names, strict=True):
             identity = process_identity(pid)
@@ -531,6 +581,20 @@ def capture_update_wechat_process(
             if pid in by_pid and by_pid[pid] != identity:
                 raise OSError("微信进程身份在查询过程中发生变化。")
             by_pid[pid] = identity
+
+        vxapi_record = _read_vxapi_attached_wechat(resolved_root)
+        if vxapi_record is not None:
+            rec_pid, rec_creation = vxapi_record
+            rec_identity = process_identity(rec_pid)
+            if (
+                rec_identity is not None
+                and rec_identity.creation_time == rec_creation
+                and Path(rec_identity.executable).name.casefold() in names
+            ):
+                if rec_pid in by_pid and by_pid[rec_pid] != rec_identity:
+                    raise OSError("微信进程身份在查询过程中发生变化。")
+                by_pid[rec_pid] = rec_identity
+
         candidates = list(by_pid.items())
     except (OSError, PayloadError) as exc:
         raise ServiceStopError("wechat", "机器人连接的微信（无法确认进程归属）") from exc

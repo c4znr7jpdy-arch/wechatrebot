@@ -1,0 +1,630 @@
+"""Media pre-processing (§6) and inbound XML CDN parsers for VXRobot 4.2.2.13."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from html import unescape
+import json
+import logging
+import math
+from pathlib import Path
+import re
+import shutil
+import uuid
+import xml.etree.ElementTree as ET
+
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+
+logger = logging.getLogger(__name__)
+
+IMAGE_THUMB_MAX_EDGE = 180
+IMAGE_MID_MAX_EDGE = 1280
+IMAGE_ORIG_MAX_WIDTH = 5000
+IMAGE_ORIG_MAX_HEIGHT = 3750
+VOICE_MAX_DURATION_MS = 60_000
+VIDEO_MAX_WIDTH = 1280
+VIDEO_MAX_HEIGHT = 720
+VIDEO_MAX_FPS = 30.0
+_SUPPORTED_VIDEO_CODECS = frozenset({"h264", "hevc", "h265"})
+_SUPPORTED_AUDIO_CODECS = frozenset({"aac", "mp3", ""})
+
+
+class VxApiMediaError(RuntimeError):
+    """Raised when outbound media cannot be prepared to meet 4.2.2.13 standards."""
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedVxImage:
+    thumb_path: Path
+    mid_path: Path
+    original_path: Path | None
+    cleanup_paths: tuple[Path, ...]
+
+    def cleanup(self) -> None:
+        for path in self.cleanup_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedVxVoice:
+    silk_path: Path
+    duration_ms: int
+    cleanup_paths: tuple[Path, ...]
+
+    def cleanup(self) -> None:
+        for path in self.cleanup_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedVxVideo:
+    video_path: Path
+    cover_path: Path
+    play_length: int
+    video_length: int
+    cover_length: int
+    cleanup_paths: tuple[Path, ...]
+
+    def cleanup(self) -> None:
+        for path in self.cleanup_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True, slots=True)
+class InboundCdnDescriptor:
+    file_id: str
+    aes_key: str
+    file_type: int
+    file_size: int = 0
+    file_key: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class EmojiDescriptor:
+    md5: str
+    size: int
+    cdn_url: str = ""
+    encrypt_url: str = ""
+    aes_key: str = ""
+
+
+def _temp_path(media_root: Path, suffix: str) -> Path:
+    root = media_root.expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    cleaned = suffix if suffix.startswith(".") else f".{suffix}"
+    return root / f"bridge-vx-{uuid.uuid4().hex}{cleaned.lower()}"
+
+
+def _to_rgb(image: Image.Image) -> Image.Image:
+    frame = ImageOps.exif_transpose(image)
+    if frame.mode in {"RGBA", "LA"} or (
+        frame.mode == "P" and "transparency" in frame.info
+    ):
+        rgba = frame.convert("RGBA")
+        background = Image.new("RGB", rgba.size, (255, 255, 255))
+        background.paste(rgba, mask=rgba.getchannel("A"))
+        return background
+    return frame.convert("RGB") if frame.mode != "RGB" else frame.copy()
+
+
+def _save_resized_jpeg(
+    rgb: Image.Image,
+    destination: Path,
+    *,
+    max_width: int,
+    max_height: int,
+    quality: int,
+) -> None:
+    copy = rgb.copy()
+    if copy.width > max_width or copy.height > max_height:
+        copy.thumbnail((max_width, max_height), Image.Resampling.LANCZOS)
+    copy.save(destination, format="JPEG", quality=quality, optimize=True)
+
+
+def prepare_image_sync(source: Path, media_root: Path) -> PreparedVxImage:
+    """Prepare JPEG thumb (<=180), mid (<=1280), and optional original (<=5000x3750)."""
+    resolved = source.expanduser().resolve()
+    if not resolved.is_file():
+        raise VxApiMediaError(f"image file does not exist: {resolved}")
+    created: list[Path] = []
+    try:
+        with Image.open(resolved) as img:
+            rgb = _to_rgb(img)
+        thumb_path = _temp_path(media_root, ".jpg")
+        created.append(thumb_path)
+        _save_resized_jpeg(
+            rgb,
+            thumb_path,
+            max_width=IMAGE_THUMB_MAX_EDGE,
+            max_height=IMAGE_THUMB_MAX_EDGE,
+            quality=80,
+        )
+        mid_path = _temp_path(media_root, ".jpg")
+        created.append(mid_path)
+        _save_resized_jpeg(
+            rgb,
+            mid_path,
+            max_width=IMAGE_MID_MAX_EDGE,
+            max_height=IMAGE_MID_MAX_EDGE,
+            quality=75,
+        )
+        original_path: Path | None = None
+        if max(rgb.width, rgb.height) > IMAGE_MID_MAX_EDGE:
+            original_path = _temp_path(media_root, ".jpg")
+            created.append(original_path)
+            _save_resized_jpeg(
+                rgb,
+                original_path,
+                max_width=IMAGE_ORIG_MAX_WIDTH,
+                max_height=IMAGE_ORIG_MAX_HEIGHT,
+                quality=90,
+            )
+        return PreparedVxImage(
+            thumb_path=thumb_path,
+            mid_path=mid_path,
+            original_path=original_path,
+            cleanup_paths=tuple(created),
+        )
+    except BaseException as exc:
+        for path in created:
+            path.unlink(missing_ok=True)
+        if isinstance(exc, (OSError, ValueError, UnidentifiedImageError)):
+            raise VxApiMediaError(f"failed to prepare JPEG image: {exc}") from exc
+        raise
+
+
+async def prepare_image(source: Path, media_root: Path) -> PreparedVxImage:
+    return await asyncio.to_thread(prepare_image_sync, source, media_root)
+
+
+def _silk_duration_ms(data: bytes) -> int:
+    """Count 20ms SILK frames inside a WeChat SILK v3 stream."""
+    offset = 0
+    if data.startswith(b"\x02#!SILK_V3"):
+        offset = 10
+    elif data.startswith(b"#!SILK_V3"):
+        offset = 9
+    else:
+        return 0
+    frames = 0
+    total = len(data)
+    while offset + 2 <= total:
+        frame_len = int.from_bytes(data[offset : offset + 2], "little", signed=True)
+        offset += 2
+        if frame_len <= 0:
+            break
+        if offset + frame_len > total:
+            break
+        offset += frame_len
+        frames += 1
+    return frames * 20
+
+
+def _is_silk_bytes(header: bytes) -> bool:
+    return header.startswith((b"\x02#!SILK_V3", b"#!SILK_V3"))
+
+
+async def _run_tool(executable: str, *arguments: str) -> str:
+    resolved = shutil.which(executable)
+    if not resolved:
+        raise VxApiMediaError(f"{executable} is not available on PATH")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            resolved,
+            *arguments,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await process.communicate()
+    except OSError as exc:
+        raise VxApiMediaError(f"failed to run {executable}: {exc}") from exc
+    if process.returncode != 0:
+        detail = stderr.decode("utf-8", errors="replace").strip()[-500:]
+        raise VxApiMediaError(
+            f"{executable} failed (code={process.returncode}): {detail}"
+        )
+    return stdout.decode("utf-8", errors="replace")
+
+
+def _encode_pcm_to_silk(pcm_path: Path, silk_path: Path) -> None:
+    try:
+        import pilk  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise VxApiMediaError(
+            "pilk is required to encode voice into WeChat SILK v3"
+        ) from exc
+    pilk.encode(str(pcm_path), str(silk_path), pcm_rate=24000, tencent=True)
+
+
+async def prepare_voice(
+    source: Path,
+    media_root: Path,
+    *,
+    tool_runner: Callable[..., Any] = _run_tool,
+    silk_encoder: Callable[[Path, Path], None] = _encode_pcm_to_silk,
+) -> PreparedVxVoice:
+    """Ensure voice media is valid 24kHz mono WeChat SILK v3 (<=60s)."""
+    resolved = source.expanduser().resolve()
+    if not resolved.is_file():
+        raise VxApiMediaError(f"voice file does not exist: {resolved}")
+
+    raw_bytes = await asyncio.to_thread(resolved.read_bytes)
+    if _is_silk_bytes(raw_bytes[:16]):
+        duration_ms = max(1000, _silk_duration_ms(raw_bytes))
+        if duration_ms > VOICE_MAX_DURATION_MS:
+            raise VxApiMediaError(
+                f"voice duration {duration_ms}ms exceeds 60s limit"
+            )
+        if raw_bytes.startswith(b"\x02#!SILK_V3"):
+            return PreparedVxVoice(
+                silk_path=resolved, duration_ms=duration_ms, cleanup_paths=()
+            )
+        normalized = _temp_path(media_root, ".silk")
+        await asyncio.to_thread(normalized.write_bytes, b"\x02" + raw_bytes)
+        return PreparedVxVoice(
+            silk_path=normalized,
+            duration_ms=duration_ms,
+            cleanup_paths=(normalized,),
+        )
+
+    probe_text = await tool_runner(
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "json",
+        str(resolved),
+    )
+    try:
+        duration_sec = float(json.loads(probe_text)["format"]["duration"])
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise VxApiMediaError("voice duration cannot be read") from exc
+    if not math.isfinite(duration_sec) or duration_sec <= 0:
+        raise VxApiMediaError("voice duration must be positive")
+    duration_ms = max(1000, int(round(duration_sec * 1000)))
+    if duration_ms > VOICE_MAX_DURATION_MS:
+        raise VxApiMediaError(
+            f"voice duration {duration_sec:.1f}s exceeds 60s limit"
+        )
+
+    pcm_path = _temp_path(media_root, ".pcm")
+    silk_path = _temp_path(media_root, ".silk")
+    try:
+        await tool_runner(
+            "ffmpeg",
+            "-y",
+            "-i",
+            str(resolved),
+            "-vn",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            "-f",
+            "s16le",
+            str(pcm_path),
+        )
+        await asyncio.to_thread(silk_encoder, pcm_path, silk_path)
+        if not silk_path.is_file() or silk_path.stat().st_size <= 0:
+            raise VxApiMediaError("SILK encoder produced an empty file")
+        header = await asyncio.to_thread(lambda: silk_path.read_bytes()[:16])
+        if not _is_silk_bytes(header):
+            raise VxApiMediaError("SILK output missing #!SILK_V3 header")
+        silk_ms = _silk_duration_ms(await asyncio.to_thread(silk_path.read_bytes))
+        return PreparedVxVoice(
+            silk_path=silk_path,
+            duration_ms=silk_ms or duration_ms,
+            cleanup_paths=(silk_path,),
+        )
+    except BaseException:
+        silk_path.unlink(missing_ok=True)
+        raise
+    finally:
+        pcm_path.unlink(missing_ok=True)
+
+
+def _parse_fps(raw_rate: Any) -> float:
+    text = str(raw_rate or "").strip()
+    if not text or text == "0/0":
+        return 0.0
+    if "/" in text:
+        num, _, den = text.partition("/")
+        try:
+            d = float(den)
+            return float(num) / d if d > 0 else 0.0
+        except ValueError:
+            return 0.0
+    try:
+        return float(text)
+    except ValueError:
+        return 0.0
+
+
+def _looks_like_fmp4(path: Path) -> bool:
+    try:
+        head = path.read_bytes()[:64 * 1024]
+    except OSError:
+        return False
+    return b"moof" in head
+
+
+async def prepare_video(
+    source: Path,
+    media_root: Path,
+    *,
+    tool_runner: Callable[..., Any] = _run_tool,
+) -> PreparedVxVideo:
+    """Validate/transcode video to 4.2.2.13 §6.4 standards and extract JPEG cover."""
+    resolved = source.expanduser().resolve()
+    if not resolved.is_file():
+        raise VxApiMediaError(f"video file does not exist: {resolved}")
+
+    probe_text = await tool_runner(
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration,format_name:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+        "-of",
+        "json",
+        str(resolved),
+    )
+    try:
+        probe = json.loads(probe_text)
+        duration = float(probe["format"]["duration"])
+        format_name = str(probe["format"].get("format_name", "")).casefold()
+        streams = probe.get("streams") or []
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise VxApiMediaError("video metadata cannot be read") from exc
+    if not math.isfinite(duration) or duration <= 0:
+        raise VxApiMediaError("video duration must be positive")
+
+    video_stream = next(
+        (s for s in streams if isinstance(s, Mapping) and s.get("codec_type") == "video"),
+        None,
+    )
+    if video_stream is None:
+        raise VxApiMediaError("video file has no video stream")
+    audio_stream = next(
+        (s for s in streams if isinstance(s, Mapping) and s.get("codec_type") == "audio"),
+        None,
+    )
+
+    v_codec = str(video_stream.get("codec_name", "")).casefold()
+    width = int(video_stream.get("width") or 0)
+    height = int(video_stream.get("height") or 0)
+    fps = _parse_fps(video_stream.get("avg_frame_rate")) or _parse_fps(
+        video_stream.get("r_frame_rate")
+    )
+    a_codec = str(audio_stream.get("codec_name", "")).casefold() if audio_stream else ""
+
+    container_ok = any(token in format_name for token in ("mp4", "mov")) and not (
+        await asyncio.to_thread(_looks_like_fmp4, resolved)
+    )
+    compliant = (
+        container_ok
+        and v_codec in _SUPPORTED_VIDEO_CODECS
+        and 0 < width <= VIDEO_MAX_WIDTH
+        and 0 < height <= VIDEO_MAX_HEIGHT
+        and (fps <= 0 or fps <= VIDEO_MAX_FPS + 0.5)
+        and a_codec in _SUPPORTED_AUDIO_CODECS
+    )
+
+    cleanup: list[Path] = []
+    final_video = resolved
+    cover_path = _temp_path(media_root, ".jpg")
+    cleanup.append(cover_path)
+    try:
+        if not compliant:
+            transcoded = _temp_path(media_root, ".mp4")
+            cleanup.append(transcoded)
+            scale_filter = (
+                f"scale='min({VIDEO_MAX_WIDTH},iw)':'min({VIDEO_MAX_HEIGHT},ih)'"
+                ":force_original_aspect_ratio=decrease,"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            )
+            args = [
+                "-y",
+                "-i",
+                str(resolved),
+                "-vf",
+                scale_filter,
+                "-r",
+                "30",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-b:v",
+                "1700k",
+                "-maxrate",
+                "2800k",
+                "-bufsize",
+                "3400k",
+                "-movflags",
+                "+faststart",
+            ]
+            if audio_stream is not None:
+                args.extend(["-c:a", "aac", "-b:a", "128k"])
+            else:
+                args.append("-an")
+            args.append(str(transcoded))
+            await tool_runner("ffmpeg", *args)
+            if not transcoded.is_file() or transcoded.stat().st_size <= 0:
+                raise VxApiMediaError("video transcode produced an empty file")
+            final_video = transcoded
+
+        await tool_runner(
+            "ffmpeg",
+            "-y",
+            "-ss",
+            "0",
+            "-i",
+            str(final_video),
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            str(cover_path),
+        )
+        if not cover_path.is_file() or cover_path.stat().st_size <= 0:
+            raise VxApiMediaError("video cover extraction produced an empty file")
+        return PreparedVxVideo(
+            video_path=final_video,
+            cover_path=cover_path,
+            play_length=max(1, math.ceil(duration)),
+            video_length=final_video.stat().st_size,
+            cover_length=cover_path.stat().st_size,
+            cleanup_paths=tuple(cleanup),
+        )
+    except BaseException:
+        for path in cleanup:
+            path.unlink(missing_ok=True)
+        raise
+
+
+def _parse_xml(raw: str) -> ET.Element | None:
+    candidate = str(raw or "").strip()
+    if not candidate or len(candidate) > 2 * 1024 * 1024:
+        return None
+    if "<!doctype" in candidate.casefold() or "<!entity" in candidate.casefold():
+        return None
+    for _ in range(5):
+        try:
+            return ET.fromstring(candidate)
+        except ET.ParseError:
+            next_val = unescape(candidate)
+            if next_val == candidate:
+                return None
+            candidate = next_val
+    return None
+
+
+def _norm_key(name: str) -> str:
+    return re.sub(r"[_-]", "", name.rsplit("}", 1)[-1]).lower()
+
+
+def _tag_attrs(root: ET.Element, tag_name: str) -> dict[str, str]:
+    wanted = _norm_key(tag_name)
+    for node in root.iter():
+        if _norm_key(node.tag) == wanted:
+            attrs = {_norm_key(k): str(v).strip() for k, v in node.attrib.items() if v}
+            for child in node:
+                text = (child.text or "").strip()
+                if text:
+                    attrs.setdefault(_norm_key(child.tag), text)
+            return attrs
+    return {}
+
+
+def _positive_int(values: Mapping[str, str], *keys: str) -> int:
+    for key in keys:
+        raw = values.get(_norm_key(key), "")
+        if not raw:
+            continue
+        try:
+            val = int(raw)
+        except ValueError:
+            continue
+        if val > 0:
+            return val
+    return 0
+
+
+def _first_str(values: Mapping[str, str], *keys: str) -> str:
+    for key in keys:
+        val = values.get(_norm_key(key), "").strip()
+        if val:
+            return val
+    return ""
+
+
+def extract_voice_cdn(raw_msg: str) -> InboundCdnDescriptor | None:
+    root = _parse_xml(raw_msg)
+    if root is None:
+        return None
+    attrs = _tag_attrs(root, "voicemsg")
+    if not attrs:
+        return None
+    file_id = _first_str(attrs, "voiceurl", "cdnvoiceurl", "fileid")
+    aes_key = _first_str(attrs, "aeskey", "cdnaeskey")
+    if not file_id or not aes_key:
+        return None
+    return InboundCdnDescriptor(
+        file_id=file_id,
+        aes_key=aes_key,
+        file_type=15,
+        file_size=_positive_int(attrs, "length", "totallen"),
+    )
+
+
+def extract_video_cdn(raw_msg: str) -> InboundCdnDescriptor | None:
+    root = _parse_xml(raw_msg)
+    if root is None:
+        return None
+    attrs = _tag_attrs(root, "videomsg")
+    if not attrs:
+        return None
+    file_id = _first_str(attrs, "cdnvideourl", "cdnrawvideourl", "fileid")
+    aes_key = _first_str(attrs, "aeskey", "cdnrawvideoaeskey")
+    if not file_id or not aes_key:
+        return None
+    return InboundCdnDescriptor(
+        file_id=file_id,
+        aes_key=aes_key,
+        file_type=4,
+        file_size=_positive_int(attrs, "length", "rawlength"),
+    )
+
+
+def extract_file_cdn(raw_msg: str) -> InboundCdnDescriptor | None:
+    root = _parse_xml(raw_msg)
+    if root is None:
+        return None
+    attrs = _tag_attrs(root, "appattach")
+    if not attrs:
+        return None
+    file_id = _first_str(attrs, "cdnattachurl", "attachid")
+    aes_key = _first_str(attrs, "aeskey", "cdnaeskey")
+    if not file_id or not aes_key:
+        return None
+    return InboundCdnDescriptor(
+        file_id=file_id,
+        aes_key=aes_key,
+        file_type=5,
+        file_size=_positive_int(attrs, "totallen", "length"),
+        file_key=_first_str(attrs, "filekey"),
+    )
+
+
+def extract_emoji_metadata(raw_msg: str) -> EmojiDescriptor | None:
+    root = _parse_xml(raw_msg)
+    if root is None:
+        return None
+    attrs = _tag_attrs(root, "emoji")
+    if not attrs:
+        return None
+    md5 = _first_str(attrs, "md5")
+    size = _positive_int(attrs, "len", "size")
+    if not md5 and not _first_str(attrs, "cdnurl", "encrypturl"):
+        return None
+    return EmojiDescriptor(
+        md5=md5.lower(),
+        size=size,
+        cdn_url=_first_str(attrs, "cdnurl"),
+        encrypt_url=_first_str(attrs, "encrypturl"),
+        aes_key=_first_str(attrs, "aeskey"),
+    )

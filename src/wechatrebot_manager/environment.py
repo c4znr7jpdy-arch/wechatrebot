@@ -139,7 +139,16 @@ def inspect_wechat_environment(
     discovered = tuple(discoverer())
     supported = tuple(item for item in discovered if item.supported)
     if supported:
-        item = sorted(supported, key=lambda value: str(value.path).casefold())[0]
+        version_rank = {
+            version: index for index, version in enumerate(SUPPORTED_WECHAT_VERSIONS)
+        }
+        item = sorted(
+            supported,
+            key=lambda value: (
+                version_rank.get(str(value.version or ""), len(version_rank)),
+                str(value.path).casefold(),
+            ),
+        )[0]
         normal = catalog.get("10000")
         return WechatEnvironment(
             ready=True,

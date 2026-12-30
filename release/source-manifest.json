@@ -430,6 +430,37 @@
       "sha256": "C3F64AF5E3BF30135FF5B193BE7F9BE6E7F03174BDD4B66E5C921E3A0D14B977"
     },
     {
+      "origin": "vendor",
+      "source": "hook_vxapi_42213/vxapi.dll",
+      "target": "app/bridge/vendor/hook/vxapi.dll",
+      "sha256": "C118510C662331C722A97E62E3480C43B2092F1BD8A8D98F81FF456D1E8FFFC2"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_runtime.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_runtime.py"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_launcher.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_launcher.py"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_media.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_media.py"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_events.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_events.py"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_client.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_client.py"
+    },
+    {
       "origin": "commercial",
       "source": "runtime/jiang_commands/command_help.py",
       "target": "app/astrbot/data/plugins/jiang_commands/command_help.py"

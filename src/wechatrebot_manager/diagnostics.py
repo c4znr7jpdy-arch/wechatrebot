@@ -241,7 +241,7 @@ def collect_diagnostics(install_root: str | Path) -> dict[str, Any]:
             "issue_count": len(feature_issues),
         }
 
-    required_files = (
+    required_files = [
         ("python-runtime", root / "runtime" / "python" / "python.exe"),
         ("engine-runtime", root / "app" / "astrbot" / ".astrbot"),
         ("wechat-connection-launcher", code_root / "app" / "bridge" / "vendor" / "hook" / "x64 inject.exe"),
@@ -255,7 +255,13 @@ def collect_diagnostics(install_root: str | Path) -> dict[str, Any]:
             / "libGLESv1-c2c-video-v2.dll",
         ),
         ("wechat-connection-integrity", code_root / "legal" / "hook-binaries.json"),
-    )
+    ]
+    vxapi_dll = code_root / "app" / "bridge" / "vendor" / "hook" / "vxapi.dll"
+    if vxapi_dll.is_file() or (
+        isinstance(captured.get("manager_config"), dict)
+        and str(captured["manager_config"].get("wechat_version") or "") == "4.2.2.13"
+    ):
+        required_files.append(("wechat-connection-library-42213", vxapi_dll))
     for name, path in required_files:
         exists = path.is_file()
         checks.append(

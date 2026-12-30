@@ -22,6 +22,9 @@ class BridgeHealth:
     heartbeat_fresh: bool = False
     legacy_profile_available: bool = False
     account_session: str = ""
+    hook_backend: str = ""
+    wechat_pid: int | None = None
+    wechat_creation_time: int | None = None
 
     @property
     def connected(self) -> bool:
@@ -59,6 +62,14 @@ def probe_bridge_health(
         return BridgeHealth()
     if not isinstance(payload, dict):
         return BridgeHealth()
+    raw_pid = payload.get("wechat_pid")
+    raw_creation = payload.get("wechat_creation_time")
+    wechat_pid = raw_pid if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0 else None
+    wechat_creation_time = (
+        raw_creation
+        if isinstance(raw_creation, int) and not isinstance(raw_creation, bool) and raw_creation > 0
+        else None
+    )
     return BridgeHealth(
         service_ready=payload.get("service_ready") is True,
         status_available=payload.get("status_available") is True,
@@ -68,6 +79,9 @@ def probe_bridge_health(
         upstream_connected=payload.get("upstream_connected") is True,
         heartbeat_fresh=payload.get("heartbeat_fresh") is True,
         account_session=str(payload.get("account_session") or ""),
+        hook_backend=str(payload.get("hook_backend") or "").strip(),
+        wechat_pid=wechat_pid,
+        wechat_creation_time=wechat_creation_time,
         legacy_profile_available=(
             "status_available" not in payload and payload.get("service_ready") is True
         ),
