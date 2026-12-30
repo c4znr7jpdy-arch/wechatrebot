@@ -516,3 +516,158 @@ def test_manager_exposes_repeater_config_and_hides_core_echo_fields(
     )
     assert updated["config"] == {"leave_reply": {"leave_dense_reply": True}}
     assert recorded[-1][2]["config"] == {"leave_reply": {"leave_dense_reply": True}}
+
+
+def test_repeater_sends_with_temporary_wake_for_mention_only_groups_and_restores_flag(
+    patched_plugins: Path,
+    tmp_path: Path,
+) -> None:
+    mod = _load_repeater_module(patched_plugins)
+    clock = _FakeClock(5000.0)
+    plugin = mod.Main(NS(), {"repeat_threshold": 2, "cooldown_seconds": 120}, clock=clock)
+
+    class _FakeReply:
+        def __init__(self, id: str) -> None:
+            self.type = "reply"
+            self.id = id
+
+    class _FakeResult:
+        def __init__(self, text: str) -> None:
+            self.chain = [NS(type="plain", text=text)]
+
+    comp_mod = types.ModuleType("astrbot.api.message_components")
+    comp_mod.Reply = _FakeReply
+    sent_records: list[dict] = []
+
+    def _make_live_event(text: str, sender: str, msg_id: str, *, fail_send: bool = False):
+        event = NS(
+            get_message_str=lambda: text,
+            get_group_id=lambda: "room_mention@chatroom",
+            get_sender_id=lambda: sender,
+            get_self_id=lambda: "wxid_bot",
+            get_messages=lambda: [NS(type="plain", text=text)],
+            is_at_or_wake_command=False,
+            message_obj=NS(raw_message=None, message_id=msg_id),
+            plain_result=lambda value: _FakeResult(value),
+        )
+
+        async def _send_fn(result):
+            sent_records.append(
+                {
+                    "wake_during_send": event.is_at_or_wake_command,
+                    "chain": list(result.chain),
+                }
+            )
+            if fail_send:
+                raise RuntimeError("simulated outbound failure")
+
+        event.send = _send_fn
+        return event
+
+    saved_mods = {
+        name: sys.modules.get(name)
+        for name in ("astrbot", "astrbot.api", "astrbot.api.message_components")
+    }
+    try:
+        sys.modules["astrbot"] = types.ModuleType("astrbot")
+        sys.modules["astrbot.api"] = types.ModuleType("astrbot.api")
+        sys.modules["astrbot.api.message_components"] = comp_mod
+
+        ev1 = _make_live_event("哈哈", "wxid_u1", "101")
+        ev2 = _make_live_event("哈哈", "wxid_u2", "102")
+        assert _send(plugin, ev1) == []
+        assert sent_records == []
+        # Direct event.send delivers without yielding to ResultDecorateStage/AngelHeart.
+        assert _send(plugin, ev2) == []
+        assert len(sent_records) == 1
+        assert sent_records[0]["wake_during_send"] is True
+        assert isinstance(sent_records[0]["chain"][0], _FakeReply)
+        assert sent_records[0]["chain"][0].id == "102"
+        assert sent_records[0]["chain"][1].text == "哈哈"
+        # Flag must be restored to False immediately so later handlers (AngelHeart/LLM) do not wake.
+        assert ev2.is_at_or_wake_command is False
+
+        # Send error must not leak unhandled exception or leave is_at_or_wake_command stuck True.
+        clock.advance(130)
+        ev3 = _make_live_event("早安", "wxid_u1", "103")
+        ev4 = _make_live_event("早安", "wxid_u2", "104", fail_send=True)
+        assert _send(plugin, ev3) == []
+        assert _send(plugin, ev4) == []
+        assert len(sent_records) == 2
+        assert sent_records[1]["wake_during_send"] is True
+        assert ev4.is_at_or_wake_command is False
+    finally:
+        for name, original in saved_mods.items():
+            if original is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = original
+
+    # Generator-only fallback (no event.send) also sets wake during yield and restores after.
+    clock.advance(130)
+    ev5 = _group_event("晚安", sender="wxid_u1", group="room_mention@chatroom")
+    ev6 = _group_event("晚安", sender="wxid_u2", group="room_mention@chatroom")
+    assert _send(plugin, ev5) == []
+    seen_wake_at_yield: list[bool] = []
+
+    async def _collect_with_wake_check():
+        out = []
+        async for item in plugin.on_group_message(ev6):
+            seen_wake_at_yield.append(ev6.is_at_or_wake_command)
+            out.append(item)
+        return out
+
+    assert asyncio.run(_collect_with_wake_check()) == [("plain", "晚安")]
+    assert seen_wake_at_yield == [True]
+    assert ev6.is_at_or_wake_command is False
+
+    # Verify patched OutboundGroupPolicy authorizes reply+wake=True in mention mode,
+    # denies reply+wake=False in mention mode, and still denies off / bot_enabled=False.
+    import subprocess as _sp
+
+    patch_root = Path(__file__).resolve().parents[1]
+    bridge_dir = tmp_path / "bridge"
+    (bridge_dir / "hook_41827_astrbot_bridge" / "src" / "hook_bridge").mkdir(parents=True)
+    # Extract outbound_policy.py from hook-bridge-outbound-policy.patch using git apply into tmp_path
+    patch_text = (patch_root / "patches" / "hook-bridge-outbound-policy.patch").read_text("utf-8")
+    first_file = patch_text.split("\ndiff --git ", 1)[0] + "\n"
+    (tmp_path / "outbound_only.patch").write_text(first_file, encoding="utf-8", newline="\n")
+    _sp.run(["git", "init", "--quiet"], cwd=bridge_dir, check=True)
+    _sp.run(["git", "apply", str(tmp_path / "outbound_only.patch")], cwd=bridge_dir, check=True)
+    op_path = bridge_dir / "hook_41827_astrbot_bridge" / "src" / "hook_bridge" / "outbound_policy.py"
+    op_spec = importlib.util.spec_from_file_location("test_repeater_outbound_policy", op_path)
+    assert op_spec and op_spec.loader
+    op_mod = importlib.util.module_from_spec(op_spec)
+    sys.modules["test_repeater_outbound_policy"] = op_mod
+    try:
+        op_spec.loader.exec_module(op_mod)
+    finally:
+        sys.modules.pop("test_repeater_outbound_policy", None)
+
+    policy_file = tmp_path / "group-policies.json"
+    policy_file.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "accounts": {
+                    "wxid_bot": {
+                        "groups": {
+                            "room_mention@chatroom": {"bot_enabled": True, "reply_mode": "mention"},
+                            "room_off@chatroom": {"bot_enabled": True, "reply_mode": "off"},
+                            "room_disabled@chatroom": {"bot_enabled": False, "reply_mode": "mention"},
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    policy = op_mod.OutboundGroupPolicy(policy_file)
+    blocked = asyncio.run(policy.authorize("wxid_bot", "room_mention@chatroom", delivery="reply", wake=False))
+    allowed = asyncio.run(policy.authorize("wxid_bot", "room_mention@chatroom", delivery="reply", wake=True))
+    off_res = asyncio.run(policy.authorize("wxid_bot", "room_off@chatroom", delivery="reply", wake=True))
+    dis_res = asyncio.run(policy.authorize("wxid_bot", "room_disabled@chatroom", delivery="reply", wake=True))
+    assert blocked.allowed is False
+    assert allowed.allowed is True
+    assert off_res.allowed is False
+    assert dis_res.allowed is False
