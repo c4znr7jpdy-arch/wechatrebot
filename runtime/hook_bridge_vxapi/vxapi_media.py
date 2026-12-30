@@ -325,10 +325,13 @@ async def prepare_voice(
         await asyncio.to_thread(silk_encoder, pcm_path, silk_path)
         if not silk_path.is_file() or silk_path.stat().st_size <= 0:
             raise VxApiMediaError("SILK encoder produced an empty file")
-        header = await asyncio.to_thread(lambda: silk_path.read_bytes()[:16])
-        if not _is_silk_bytes(header):
+        raw_silk = await asyncio.to_thread(silk_path.read_bytes)
+        if not _is_silk_bytes(raw_silk[:16]):
             raise VxApiMediaError("SILK output missing #!SILK_V3 header")
-        silk_ms = _silk_duration_ms(await asyncio.to_thread(silk_path.read_bytes))
+        if not raw_silk.startswith(b"\x02#!SILK_V3"):
+            raw_silk = b"\x02" + raw_silk
+            await asyncio.to_thread(silk_path.write_bytes, raw_silk)
+        silk_ms = _silk_duration_ms(raw_silk)
         return PreparedVxVoice(
             silk_path=silk_path,
             duration_ms=silk_ms or duration_ms,
@@ -505,6 +508,18 @@ _XML_SENDER_PREFIX_RE = re.compile(
     r"^[^:\s<>]{1,128}:\s*\r?\n(?=\s*(?:<|&lt;))",
     re.DOTALL,
 )
+_CDATA_SPLIT_RE = re.compile(r"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
+_BARE_AMPERSAND_RE = re.compile(
+    r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)",
+    re.IGNORECASE,
+)
+
+
+def _escape_bare_ampersands(xml: str) -> str:
+    parts = _CDATA_SPLIT_RE.split(xml)
+    for index in range(0, len(parts), 2):
+        parts[index] = _BARE_AMPERSAND_RE.sub("&amp;", parts[index])
+    return "".join(parts)
 
 
 def _parse_xml(raw: str) -> ET.Element | None:
@@ -518,6 +533,12 @@ def _parse_xml(raw: str) -> ET.Element | None:
         try:
             return ET.fromstring(candidate)
         except ET.ParseError:
+            sanitized = _escape_bare_ampersands(candidate)
+            if sanitized != candidate:
+                try:
+                    return ET.fromstring(sanitized)
+                except ET.ParseError:
+                    pass
             next_val = unescape(candidate)
             if next_val == candidate:
                 return None
@@ -590,13 +611,33 @@ def extract_video_cdn(raw_msg: str) -> InboundCdnDescriptor | None:
     attrs = _tag_attrs(root, "videomsg")
     if not attrs:
         return None
-    file_id = _first_str(attrs, "cdnvideourl", "cdnrawvideourl", "fileid")
-    aes_key = _first_str(attrs, "aeskey", "cdnrawvideoaeskey")
-    if not file_id or not aes_key:
+    # Pair standard video URL with standard aeskey/length first, then raw video
+    # URL with its matching raw key/length so keys and handles never mismatch.
+    standard_url = _first_str(attrs, "cdnvideourl")
+    standard_key = _first_str(attrs, "aeskey")
+    if standard_url and standard_key:
+        return InboundCdnDescriptor(
+            file_id=standard_url,
+            aes_key=standard_key,
+            file_type=4,
+            file_size=_positive_int(attrs, "length", "rawlength"),
+        )
+    raw_url = _first_str(attrs, "cdnrawvideourl")
+    raw_key = _first_str(attrs, "cdnrawvideoaeskey", "aeskey")
+    if raw_url and raw_key:
+        return InboundCdnDescriptor(
+            file_id=raw_url,
+            aes_key=raw_key,
+            file_type=4,
+            file_size=_positive_int(attrs, "rawlength", "length"),
+        )
+    file_id = _first_str(attrs, "fileid")
+    fallback_key = _first_str(attrs, "aeskey", "cdnrawvideoaeskey")
+    if not file_id or not fallback_key:
         return None
     return InboundCdnDescriptor(
         file_id=file_id,
-        aes_key=aes_key,
+        aes_key=fallback_key,
         file_type=4,
         file_size=_positive_int(attrs, "length", "rawlength"),
     )

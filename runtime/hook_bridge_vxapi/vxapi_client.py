@@ -292,6 +292,7 @@ class VxApiHookClient:
 
         content = _xml_field(text)
         quoted = _xml_field(target.content)
+        from_usr = wxid if wxid.endswith("@chatroom") else target.sender_id
         xml = (
             '<appmsg appid="" sdkver="0">'
             f"<title>{content}</title>"
@@ -306,7 +307,7 @@ class VxApiHookClient:
             "<refermsg>"
             "<type>1</type>"
             f"<svrid>{_xml_field(target.message_id)}</svrid>"
-            f"<fromusr>{_xml_field(target.sender_id)}</fromusr>"
+            f"<fromusr>{_xml_field(from_usr)}</fromusr>"
             f"<chatusr>{_xml_field(target.sender_id)}</chatusr>"
             f"<displayname>{_xml_field(target.sender_name)}</displayname>"
             f"<content>{quoted}</content>"
@@ -319,12 +320,14 @@ class VxApiHookClient:
         self, room_id: str, text: str, wxids: Sequence[str]
     ) -> SendResult:
         cleaned = [str(item).strip() for item in wxids if str(item).strip()]
+        if not cleaned:
+            return await self.send_text(room_id, text)
         at_all = any(item in {"notify@all", "all"} for item in cleaned)
         if at_all:
             payload: dict[str, Any] = {
                 "room_wxid": room_id,
                 "members": [],
-                "content": text,
+                "content": text if text else " ",
                 "at_all": True,
             }
         else:
@@ -383,6 +386,13 @@ class VxApiHookClient:
             timeout=self.video_upload_timeout_seconds,
         )
         preferred_name = _sanitize_upload_filename(file_name)
+        if (
+            preferred_name
+            and not Path(preferred_name).suffix
+            and resolved.suffix
+            and resolved.suffix.lower() != ".bin"
+        ):
+            preferred_name = f"{preferred_name}{resolved.suffix}"
         effective_name = (
             preferred_name
             or str(uploaded.get("file_name") or "").strip()

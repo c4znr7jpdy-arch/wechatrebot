@@ -563,7 +563,10 @@ def has_open_db_storage(pid: int) -> bool:
                     kernel32.GetFinalPathNameByHandleW(dup, path_buf, len(path_buf), 0)
                 )
                 if 0 < length < len(path_buf):
-                    if "\\db_storage\\" in path_buf.value.casefold():
+                    folded = path_buf.value.casefold()
+                    if "\\db_storage\\" in folded and folded.endswith(
+                        (".db", ".db-wal", ".db-shm")
+                    ):
                         return True
             finally:
                 kernel32.CloseHandle(dup)
@@ -576,8 +579,8 @@ async def wait_until_wechat_logged_in(
     wechat: LaunchedWechat,
     *,
     poll_interval_seconds: float = 0.4,
-    settle_after_db_seconds: float = 1.5,
-    db_wait_timeout_seconds: float = 8.0,
+    settle_after_db_seconds: float = 2.0,
+    db_wait_timeout_seconds: float = 10.0,
     alive_fn: Callable[[int, int], bool] = is_process_alive,
     user_mutex_fn: Callable[[int], bool] = has_logged_in_user_mutex,
     db_storage_fn: Callable[[int], bool] = has_open_db_storage,
@@ -587,8 +590,9 @@ async def wait_until_wechat_logged_in(
     Attaching vxapi.dll before WeChat logs in leaves its internal CDN
     credential provider and account seed uninitialized (``deps_uin=0``, empty
     ``self_wxid``), breaking 10410 uploads, 10571 XML sends, and 10576 quote
-    replies for the entire session. Waiting for both the user identity mutex
-    and ``db_storage`` guarantees VX_AttachByPid runs against a live session.
+    replies for the entire session. Polling both ``db_storage`` SQLite handles
+    and the user identity mutex independently ensures we never deadlock if one
+    signal behaves differently while still waiting for database initialization.
     """
     loop = asyncio.get_running_loop()
     poll_interval = max(0.05, float(poll_interval_seconds))
@@ -602,6 +606,25 @@ async def wait_until_wechat_logged_in(
                 f"独立机器人微信进程在登录完成前已退出（pid={wechat.pid}）"
             )
 
+        db_ready = await asyncio.to_thread(db_storage_fn, wechat.pid)
+        if db_ready:
+            logger.info(
+                "Weixin 4.2.2.13 post-login readiness reached: pid=%s "
+                "db_storage=True mutex_seen=%s settle=%.2fs",
+                wechat.pid,
+                mutex_seen_at is not None,
+                settle,
+            )
+            if settle > 0:
+                await asyncio.sleep(settle)
+            if not await asyncio.to_thread(
+                alive_fn, wechat.pid, wechat.creation_time
+            ):
+                raise VxApiLaunchError(
+                    f"独立机器人微信进程在附着前已退出（pid={wechat.pid}）"
+                )
+            return
+
         if mutex_seen_at is None:
             if await asyncio.to_thread(user_mutex_fn, wechat.pid):
                 mutex_seen_at = loop.time()
@@ -610,26 +633,22 @@ async def wait_until_wechat_logged_in(
                     "pid=%s; waiting for db_storage before VX_AttachByPid",
                     wechat.pid,
                 )
-        if mutex_seen_at is not None:
-            db_ready = await asyncio.to_thread(db_storage_fn, wechat.pid)
-            timed_out = (loop.time() - mutex_seen_at) >= db_timeout
-            if db_ready or timed_out:
-                logger.info(
-                    "Weixin 4.2.2.13 post-login readiness reached: pid=%s "
-                    "db_storage=%s settle=%.2fs",
-                    wechat.pid,
-                    db_ready,
-                    settle,
+        elif (loop.time() - mutex_seen_at) >= db_timeout:
+            logger.info(
+                "Weixin 4.2.2.13 post-login readiness reached via mutex timeout: "
+                "pid=%s db_storage=False settle=%.2fs",
+                wechat.pid,
+                settle,
+            )
+            if settle > 0:
+                await asyncio.sleep(settle)
+            if not await asyncio.to_thread(
+                alive_fn, wechat.pid, wechat.creation_time
+            ):
+                raise VxApiLaunchError(
+                    f"独立机器人微信进程在附着前已退出（pid={wechat.pid}）"
                 )
-                if settle > 0:
-                    await asyncio.sleep(settle)
-                if not await asyncio.to_thread(
-                    alive_fn, wechat.pid, wechat.creation_time
-                ):
-                    raise VxApiLaunchError(
-                        f"独立机器人微信进程在附着前已退出（pid={wechat.pid}）"
-                    )
-                return
+            return
 
         await asyncio.sleep(poll_interval)
 

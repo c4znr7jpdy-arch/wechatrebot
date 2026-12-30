@@ -677,9 +677,31 @@ def stop_installation_processes(install_root: str | Path) -> int:
     root = validate_uninstall_root(install_root)
     if os.name != "nt":
         return 0
-    from .launcher import process_identity
+    from .launcher import _read_vxapi_attached_wechat, process_identity
 
     stopped = 0
+    # 4.2.2.13 loads vxapi.dll out-of-process inside python.exe rather than
+    # inside Weixin.exe. Capture and stop the verified robot WeChat process
+    # from attached-wechat.json BEFORE stopping python.exe (which clears it),
+    # strictly verifying creation_time so personal WeChat is never touched.
+    vxapi_record = _read_vxapi_attached_wechat(root)
+    if vxapi_record is not None:
+        rec_pid, rec_creation = vxapi_record
+        try:
+            rec_identity = process_identity(rec_pid)
+        except OSError:
+            rec_identity = None
+        if (
+            rec_identity is not None
+            and rec_identity.creation_time == rec_creation
+            and Path(rec_identity.executable).name.casefold()
+            in {"weixin.exe", "wechat.exe"}
+        ):
+            if _terminate_windows_process(
+                rec_pid, expected_creation_time=rec_creation
+            ):
+                stopped += 1
+
     for _attempt in range(2):
         candidates: list[int] = []
         for pid in _iter_windows_process_ids():

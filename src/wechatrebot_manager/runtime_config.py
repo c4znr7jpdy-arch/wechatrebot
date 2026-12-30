@@ -94,7 +94,7 @@ def bridge_config_payload(
         "request_timeout_seconds": 10,
         "video_download_timeout_seconds": 180,
         "video_upload_timeout_seconds": 180,
-        "video_send_mode": "file",
+        "video_send_mode": "native" if hook_backend == "vxapi_42213" else "file",
         "image_path_field": "filepath",
         "callback_max_body_bytes": 16 * 1024 * 1024,
         "media_root": "../../data/media",

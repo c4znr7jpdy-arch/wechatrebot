@@ -222,6 +222,11 @@ def wechat_config_matches_environment(
         actual_dll = str(bridge.get("hook_dll_path") or "").strip().replace("\\", "/")
         if actual_backend != expected_backend or actual_dll != expected_dll:
             return False
+        if (
+            expected_backend == "vxapi_42213"
+            and str(bridge.get("video_send_mode") or "").strip().lower() != "native"
+        ):
+            return False
     return True
 
 

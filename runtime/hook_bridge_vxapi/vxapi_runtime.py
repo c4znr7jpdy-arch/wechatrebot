@@ -240,7 +240,9 @@ class VxApiRuntime:
         waiter: asyncio.Future[int] = loop.create_future()
         self._ready_waiters[int(pid)] = waiter
         try:
-            code = int(self._binding.lib.VX_AttachByPid(int(pid)))
+            code = int(
+                await asyncio.to_thread(self._binding.lib.VX_AttachByPid, int(pid))
+            )
             if code != 0:
                 raise VxApiRuntimeError(
                     f"VX_AttachByPid({pid}) failed with native code {code}"
@@ -428,6 +430,11 @@ class VxApiRuntime:
                 # only fall back when there is a single active attach attempt.
                 waiter = next(iter(self._ready_waiters.values()))
             if waiter is not None and not waiter.done():
+                # Bind client_id eagerly so an immediately following 1003 login
+                # push event can call 10400/10103 before attach_pid resumes.
+                self._client_id = int(client_id)
+                if pid > 0:
+                    self._attached_pid = pid
                 waiter.set_result(client_id)
 
         if self._on_event is not None:
