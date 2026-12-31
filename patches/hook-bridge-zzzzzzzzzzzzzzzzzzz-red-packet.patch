@@ -14,7 +14,7 @@
  
      async def _shutdown_components(self) -> None:
          runtime_guard().stop_refresh()
-+        stop_payments = getattr(self.hook, "stop_payments", None)
++        stop_payments = getattr(getattr(self, "hook", None), "stop_payments", None)
 +        if callable(stop_payments):
 +            await stop_payments()
          for task in (

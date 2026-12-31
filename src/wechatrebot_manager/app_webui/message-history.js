@@ -170,11 +170,6 @@ window.createMessageHistory = function (helpers) {
 
   function closeSenderProfileCard() {
     senderProfileGeneration += 1;
-    // Closing the card also clears the visual selection; sender identity is
-    // retained for the inspector summary and the next click replaces it.
-    state.selectedSenderMessageKey = "";
-    updateSelectedSenderButtons();
-    saveSelectedHistoryMessages();
     if (senderProfileCard) {
       const restore = senderProfileCard.contains(document.activeElement);
       senderProfileCard.hidden = true;
