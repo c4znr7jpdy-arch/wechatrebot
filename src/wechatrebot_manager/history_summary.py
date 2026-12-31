@@ -16,7 +16,7 @@ VISIBLE_IN_CHAT = """NOT (
     account_id <> '' AND conversation_type = 'private'
     AND conversation_id = account_id AND sender_id = account_id
     AND role = 'user' AND message_kind = 'revoke'
-    AND session_id = 'hook_bridge:FriendMessage:' || account_id
+    AND session_id = ('hook_bridge:FriendMessage:' || account_id)
 )"""
 
 
