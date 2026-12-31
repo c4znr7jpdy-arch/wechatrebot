@@ -1641,4 +1641,95 @@ async def test_vxapi_v1067_bugfixes_regression(
     rt.close()
 
 
+@pytest.mark.asyncio
+async def test_vxapi_video_transcode_lgpl_encoder_fallback_and_file_degrade(
+    staged_bridge_modules, tmp_path: Path, monkeypatch
+) -> None:
+    """Portrait 720x1280 MP4 transcodes via LGPL h264_mf/libopenh264 and degrades cleanly on error."""
+    media_mod = staged_bridge_modules.vxapi_media
+    base_media = importlib.import_module("hook_bridge.media")
+    assert issubclass(media_mod.VxApiMediaError, base_media.MediaError)
+
+    src_mp4 = tmp_path / "douyin_720x1280.mp4"
+    src_mp4.write_bytes(b"\x00\x00\x00 ftypisom" + b"\x00" * 128)
+    media_root = tmp_path / "media"
+
+    # 1. Portrait 720x1280 triggers transcode (vxapi.dll enforces width<=1280 && height<=720);
+    #    when h264_mf fails at runtime, prepare_video falls back to libopenh264 (never requiring libx264).
+    attempted_encoders: list[str] = []
+
+    async def fake_tool(exe: str, *args: str) -> str:
+        if exe == "ffprobe":
+            return json.dumps(
+                {
+                    "format": {"duration": "7.13", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+                    "streams": [
+                        {"codec_type": "audio", "codec_name": "aac"},
+                        {
+                            "codec_type": "video",
+                            "codec_name": "h264",
+                            "width": 720,
+                            "height": 1280,
+                            "avg_frame_rate": "30/1",
+                        },
+                    ],
+                }
+            )
+        if "-c:v" in args:
+            enc = args[args.index("-c:v") + 1]
+            attempted_encoders.append(enc)
+            if enc == "h264_mf":
+                raise media_mod.VxApiMediaError("h264_mf unavailable in headless VM")
+            Path(args[-1]).write_bytes(b"transcoded-h264-mp4")
+            return ""
+        # Cover extraction call
+        Path(args[-1]).write_bytes(b"\xff\xd8\xff\xd9")
+        return ""
+
+    prepared = await media_mod.prepare_video(src_mp4, media_root, tool_runner=fake_tool)
+    try:
+        assert attempted_encoders == ["h264_mf", "libopenh264"]
+        assert prepared.video_path != src_mp4 and prepared.video_path.is_file()
+        assert prepared.cover_path.is_file() and prepared.play_length == 8
+    finally:
+        prepared.cleanup()
+
+    # 2. send_native_video falls back to send_file(original_path) if prepare_video fails.
+    fake_dll = _FakeVxDll()
+    fake_dll.command_responder = lambda req: {
+        "type": req["type"],
+        "trace": req["trace"],
+        "ok": True,
+        "ret": 0,
+        "msg": "ok",
+        "data": {
+            "newmsgid": f"m_{req['type']}",
+            "file_id": "fid_fallback",
+            "aes_key": "a" * 32,
+            "file_md5": "b" * 32,
+            "file_size": src_mp4.stat().st_size,
+            "file_name": src_mp4.name,
+        },
+    }
+    dummy_guard = SimpleNamespace(require_hook=lambda _p: None)
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client, "runtime_guard", lambda: dummy_guard)
+    rt = staged_bridge_modules.vxapi_runtime.VxApiRuntime(
+        tmp_path / "vxapi.dll", dll_loader=lambda _p: fake_dll
+    )
+    await rt.attach_pid(27980)
+    client = staged_bridge_modules.vxapi_client.VxApiHookClient(rt, media_root)
+
+    async def boom_prepare(_path: Path, _root: Path):
+        raise media_mod.VxApiMediaError("simulated ffmpeg encoder missing")
+
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client, "prepare_video", boom_prepare)
+    res = await client.send_native_video("88@chatroom", src_mp4)
+    assert res.ok is True
+    assert [cmd["type"] for _, cmd in fake_dll.sent_commands] == [10410, 10542]
+    assert fake_dll.sent_commands[0][1]["data"]["file_type"] == "file"
+    assert fake_dll.sent_commands[0][1]["data"]["file_path"] == str(src_mp4.resolve())
+    rt.close()
+
+
+
 
