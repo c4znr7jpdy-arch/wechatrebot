@@ -6,13 +6,16 @@ import base64
 import binascii
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import closing
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import time
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -24,7 +27,7 @@ from wechatrebot_manager.licensing.runtime_guard import runtime_guard
 from .hook_client import HookApiError
 from .media import MediaError
 from .models import ReplyTarget, SendResult
-from .state import ensure_current_account
+from .state import account_scope, ensure_current_account
 from .vxapi_media import (
     VxApiMediaError,
     prepare_image,
@@ -57,6 +60,10 @@ def _as_int(value: Any, default: int = 0) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _valid_message_id(value: str) -> bool:
+    return bool(re.fullmatch(r"[1-9][0-9]{0,19}", value)) and int(value) < 1 << 64
 
 
 def _parse_vx_send_result(
@@ -144,6 +151,128 @@ def _normalize_room_record(room: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(item, Mapping)
         ]
     return record
+
+
+def _packet_enabled(manager: Path, account: str, chat: str, stamp: int) -> bool:
+    group = chat.endswith("@chatroom")
+    path = manager / ("group-policies.json" if group else "private-chat-policies.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            return False
+        record = data["accounts"][account]["groups" if group else "contacts"][chat]
+        since = record.get("auto_red_packet_since")
+        return (record.get("bot_enabled", True) is True and record.get("auto_red_packet") is True
+                and type(since) is int and 0 < since < stamp)
+    except (OSError, KeyError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def _packet_record(manager: Path, account: str, chat: str, digest: str, state: str) -> bool:
+    # The unique reservation is durable BEFORE submitting. Neither a crash nor
+    # a timeout can lead to replay. No raw XML, payment IDs or responses on disk.
+    with closing(sqlite3.connect(manager / "red-packets.sqlite3", timeout=2)) as db, db:
+        if state == "pending":
+            db.execute("CREATE TABLE IF NOT EXISTS red_packets (account TEXT NOT NULL, "
+                       "conversation TEXT NOT NULL, packet_hash TEXT NOT NULL, state TEXT NOT NULL, "
+                       "stamp INTEGER NOT NULL, PRIMARY KEY(account, packet_hash))")
+            result = db.execute(
+                "INSERT OR IGNORE INTO red_packets(account,conversation,packet_hash,state,stamp) "
+                "VALUES(?,?,?,?,?)", (account, chat, digest, state, int(time.time())),
+            )
+        else:
+            result = db.execute(
+                "UPDATE red_packets SET state=?,stamp=? WHERE account=? AND packet_hash=? "
+                "AND conversation=? AND state='pending'",
+                (state, int(time.time()), account, digest, chat),
+            )
+        return result.rowcount == 1
+
+
+def _packet_result(result: Mapping[str, Any], chat: str, number: str) -> str:
+    data = _as_dict(result.get("data"))
+    if (data.get("send_id", number) != number or data.get("wxid", chat) != chat
+            or data.get("session", chat) != chat):
+        return "unknown"
+    code = data.get("open_retcode")
+    if result.get("ok") is True and type(code) is int and code == 0:
+        return "claimed" if data.get("send_id") == number and data.get("wxid") == chat else "unknown"
+    text = " ".join(str(x or "") for x in (
+        data.get("status_mess"), data.get("open_retmsg"), result.get("msg"),
+    ))
+    if "过期" in text or "超时退回" in text:
+        return "expired"
+    if any(t in text for t in ("领完", "抢完", "抢光", "领光", "手慢了")):
+        return "empty"
+    if ("仅" in text and "可领" in text) or "专属" in text or "指定" in text:
+        return "restricted"
+    received = data.get("receive_status")
+    if (result.get("ok") is True and code is None and
+            (data.get("hb_status") in (3, 4) or (type(received) is int and received >= 2)
+             or "已领取" in text or "已领过" in text)):
+        return "already"
+    if "超时" in text or "timeout" in text.lower():
+        return "unknown"
+    return "failed" if result.get("ok") is False or type(code) is int else "unknown"
+
+
+def _transfer_enabled(manager: Path, account: str, chat: str, stamp: int) -> bool:
+    group = chat.endswith("@chatroom")
+    path = manager / ("group-policies.json" if group else "private-chat-policies.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            return False
+        record = data["accounts"][account]["groups" if group else "contacts"][chat]
+        since = record.get("auto_transfer_since")
+        return (
+            record.get("bot_enabled") is True
+            and record.get("auto_transfer") is True
+            and type(since) is int and 0 < since < stamp
+        )
+    except (OSError, KeyError, ValueError, AttributeError, TypeError):
+        return False
+
+
+def _transfer_record(manager: Path, account: str, chat: str, digest: str, state: str) -> bool:
+    with closing(sqlite3.connect(manager / "red-packets.sqlite3", timeout=2)) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS transfers (account TEXT NOT NULL, "
+            "conversation TEXT NOT NULL, transfer_hash TEXT NOT NULL, state TEXT NOT NULL, "
+            "stamp INTEGER NOT NULL, PRIMARY KEY(account, transfer_hash))"
+        )
+        if state == "pending":
+            result = db.execute(
+                "INSERT OR IGNORE INTO transfers(account,conversation,transfer_hash,state,stamp) "
+                "VALUES(?,?,?,?,?)", (account, chat, digest, state, int(time.time())),
+            )
+        else:
+            result = db.execute(
+                "UPDATE transfers SET state=?,stamp=? WHERE account=? AND transfer_hash=? "
+                "AND conversation=? AND state='pending'",
+                (state, int(time.time()), account, digest, chat),
+            )
+        return result.rowcount == 1
+
+
+def _transfer_result(result: Mapping[str, Any], transfer_id: str) -> str:
+    # ret=-2 means submission without a corresponding payment response.
+    ret = result.get("ret")
+    if ret == -2:
+        return "unknown"
+    if result.get("ok") is False:
+        return "failed"
+    data = _as_dict(result.get("data"))
+    code = data.get("retcode")
+    if (
+        result.get("ok") is not True or type(ret) is not int or ret != 0
+        or data.get("transfer_id") != transfer_id
+        or data.get("action") != "accept"
+        or data.get("status_source") != "tenpay-response"
+        or type(code) is not int
+    ):
+        return "unknown"
+    return "accepted" if code == 0 else "failed"
 
 
 def _is_cdn_session_error(detail: str) -> bool:
@@ -319,9 +448,210 @@ class VxApiHookClient:
         self._album_lock = asyncio.Lock()
         self._album_receipts: set[str] | None = None
         self._album_changed = asyncio.Event()
+        self._packet_tasks: set[asyncio.Task[None]] = set()
+        self._packet_login = object()
+        self._packet_since = 0
 
     def set_self_wxid(self, wxid: str) -> None:
         self._self_wxid = str(wxid or "").strip()
+        self._packet_login = object()
+        self._packet_since = int(time.time()) if self._self_wxid else 0
+
+    def consume_payment(self, app, client_id: int, payload: Mapping[str, Any]) -> bool:
+        """Consume only original native payment messages before normal dispatch."""
+        if payload.get("type") in (1001, 1003, 1004) and client_id == getattr(
+            self.runtime, "client_id", None
+        ):
+            self._packet_since = 0
+            self._packet_login = object()
+        data = _as_dict(payload.get("data"))
+        raw = data.get("raw_msg")
+        if (
+            payload.get("type") != 2001
+            or data.get("wx_type") != 49
+            or not isinstance(raw, str)
+            or "<wcpayinfo" not in raw
+            or not any(token in raw for token in ("<sendid", "<transferid", "<nativeurl"))
+        ):
+            return False
+        from .vxapi_events import payment_fields
+
+        account = self._self_wxid
+        payment = payment_fields(payload, account)
+        if payment is None or not self._packet_since or len(self._packet_tasks) >= 8:
+            return True
+        stamp = payment.stamp
+        epoch, login = app.state.account_epoch, self._packet_login
+        connection = getattr(app.onebot, "_connected_at", 0)
+
+        def current() -> bool:
+            return (
+                login is self._packet_login
+                and 0 < self._packet_since < stamp
+                and 0 <= time.time() - stamp <= 30
+                and 0 < int(connection) < stamp
+                and app.state.account_epoch == epoch
+                and app.state.bot_wxid == account == self._self_wxid
+                and app.hook is self
+                and app._vxapi_runtime is self.runtime
+                and client_id > 0
+                and client_id == self.runtime.client_id
+                and self.runtime.is_ready
+                and app._hook_ready
+                and app._vxapi_attached
+                and not app._stop_event.is_set()
+                and app.onebot.connected
+                and app.onebot.connected_identity == account
+                and app.onebot._connected_at == connection
+                and app.onebot.heartbeat_fresh
+                and app._vxapi_is_alive()
+            )
+
+        manager = app.settings.project_root.parent.parent / "data/manager"
+        if current():
+            with account_scope(app.state):
+                if payment.native_url:
+                    task = asyncio.create_task(
+                        self._claim_red_packet(
+                            manager, current, account, payment.chat,
+                            payment.number, payment.native_url, stamp,
+                        ),
+                        name="incoming-red-packet",
+                    )
+                else:
+                    task = asyncio.create_task(
+                        self._accept_transfer(
+                            manager, current, account, payment.chat,
+                            payment.number, payment.invalid_time, stamp,
+                        ),
+                        name="incoming-transfer",
+                    )
+            self._packet_tasks.add(task)
+            task.add_done_callback(self._packet_tasks.discard)
+        return True
+
+    def consume_red_packet(self, app, client_id: int, payload: Mapping[str, Any]) -> bool:
+        return self.consume_payment(app, client_id, payload)
+
+    async def stop_payments(self) -> None:
+        self._packet_since = 0
+        tasks = list(self._packet_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stop_red_packets(self) -> None:
+        await self.stop_payments()
+
+    async def _accept_transfer(
+        self, manager, current, account, chat, transfer_id, invalid_time, stamp
+    ):
+        def authorized(run=None):
+            state = runtime_guard().require(account, session=run)
+            granted = state.get("run_granted_at")
+            run_id = state.get("run_id")
+            if (
+                state.get("enabled") is True
+                and state.get("can_run") is True
+                and state.get("account") == account
+                and type(granted) is int
+                and 0 < granted < stamp
+                and isinstance(run_id, str)
+                and run_id
+                and (run is None or run == run_id)
+            ):
+                return run_id
+            return None
+
+        digest = hashlib.sha256((account + "\0" + transfer_id).encode()).hexdigest()
+        reserved, outcome = False, "skipped"
+        try:
+            if not current() or not await asyncio.to_thread(
+                _transfer_enabled, manager, account, chat, stamp
+            ):
+                return
+            run = await asyncio.to_thread(authorized)
+            if not run or not current():
+                return
+            reserved = await asyncio.to_thread(
+                _transfer_record, manager, account, chat, digest, "pending"
+            )
+            if not reserved:
+                return
+            ensure_current_account()
+            if (
+                not authorized(run)
+                or not _transfer_enabled(manager, account, chat, stamp)
+                or not current()
+            ):
+                return
+            if int(invalid_time) <= time.time():
+                outcome = "expired"
+                return
+            outcome = "unknown"
+            result = await self._call(
+                10900,
+                {
+                    "transfer_id": transfer_id,
+                    "invalid_time": invalid_time,
+                    "wxid": chat,
+                    "action": "accept",
+                },
+                timeout=25,
+            )
+            outcome = _transfer_result(result, transfer_id)
+        except Exception:
+            logger.warning("transfer not confirmed; no retry")
+        finally:
+            if reserved:
+                try:
+                    await asyncio.to_thread(
+                        _transfer_record, manager, account, chat, digest, outcome
+                    )
+                except Exception:
+                    logger.warning("transfer status unavailable; reservation retained")
+
+    async def _claim_red_packet(self, manager, current, account, chat, number, native, stamp):
+        def authorized(run=None):
+            state = runtime_guard().require(account, session=run)
+            granted = state.get("run_granted_at")
+            run_id = state.get("run_id")
+            if (state.get("enabled") is True and state.get("can_run") is True
+                    and state.get("account") == account and type(granted) is int and 0 < granted < stamp
+                    and isinstance(run_id, str) and run_id and (run is None or run == run_id)):
+                return run_id
+            return None
+
+        digest = hashlib.sha256((account + "\0" + number).encode()).hexdigest()
+        reserved, outcome = False, "skipped"
+        try:
+            if not current() or not await asyncio.to_thread(_packet_enabled, manager, account, chat, stamp):
+                return
+            run = await asyncio.to_thread(authorized)
+            if not run or not current():
+                return
+            reserved = await asyncio.to_thread(_packet_record, manager, account, chat, digest, "pending")
+            if not reserved:
+                return
+            # No await between final checks and the native command submission.
+            ensure_current_account()
+            if not authorized(run) or not _packet_enabled(manager, account, chat, stamp) or not current():
+                return
+            outcome = "unknown"
+            result = await self._call(10910, {
+                "send_id": number, "wxid": chat, "native_url": native,
+            }, timeout=45)
+            outcome = _packet_result(result, chat, number)
+        except Exception:
+            # Never log transport details or the server's payment payload.
+            logger.warning("red packet not confirmed; no retry")
+        finally:
+            if reserved:
+                try:
+                    await asyncio.to_thread(_packet_record, manager, account, chat, digest, outcome)
+                except Exception:
+                    logger.warning("red packet status unavailable; reservation retained")
 
     @property
     def in_flight_requests(self) -> int:
@@ -529,7 +859,7 @@ class VxApiHookClient:
         ):
             return
         source = str(item.get("new_msg_id") or "").strip()
-        if re.fullmatch(r"[1-9][0-9]{0,19}", source) and len(seen) < 256:
+        if _valid_message_id(source) and len(seen) < 256:
             seen.add(source)
             self._album_changed.set()
 
@@ -565,10 +895,7 @@ class VxApiHookClient:
                         return failed("账号或群权限已变化，图集已取消。")
                     sent = await self.send_image("filehelper", path)
                     source = str(sent.message_id or "").strip()
-                    if (
-                        not sent.ok or not re.fullmatch(r"[1-9][0-9]{0,19}", source)
-                        or int(source) > 2**64 - 1 or source in ids
-                    ):
+                    if not sent.ok or not _valid_message_id(source) or source in ids:
                         return failed("文件传输助手未返回有效的图片消息标识。")
                     ids.append(source)
 
@@ -586,7 +913,7 @@ class VxApiHookClient:
                     return failed("账号或群权限已变化，图集已取消。")
                 raw = await self._call(10574, {"to_wxid": target, "newmsgid": ids})
                 final = _parse_vx_send_result(raw, target=target)
-                if not final.ok or not final.message_id:
+                if not final.ok or not _valid_message_id(final.message_id or "") or final.message_id in ids:
                     return failed("合并转发未确认，请检查原群，勿重复发送。")
                 return final
             finally:
@@ -740,14 +1067,24 @@ class VxApiHookClient:
     async def send_native_video(self, wxid: str, path: Path) -> SendResult:
         try:
             prepared = await prepare_video(path, self.media_root)
-        except (VxApiMediaError, MediaError, OSError) as exc:
-            logger.warning(
-                "vxapi video prepare failed (%s); falling back to file send target=%s",
-                exc,
-                wxid,
+        except (MediaError, OSError, ValueError) as exc:
+            logger.warning("vxapi video preparation failed (%s); not sent", type(exc).__name__)
+            return SendResult(ok=False, to_user_name=wxid, error="视频转码失败，未发送文件。")
+
+        async def local_video(reason: str) -> SendResult:
+            # 10410 is upload only. Never invoke this after a message was
+            # submitted, even if its receipt was lost.
+            logger.info("vxapi video %s; using local video command", reason)
+            raw = await self._call(
+                10531,
+                {"to_wxid": wxid, "file_path": str(prepared.video_path)},
+                timeout=self.video_upload_timeout_seconds,
             )
-            return await self.send_file(wxid, path)
+            return _parse_vx_send_result(raw, target=wxid)
+
         try:
+            if prepared.cover_path is None:
+                return await local_video("cover unavailable")
             try:
                 uploaded = await self._upload_media(
                     {
@@ -760,17 +1097,14 @@ class VxApiHookClient:
                     },
                     timeout=self.video_upload_timeout_seconds,
                 )
-            except (HookApiError, asyncio.TimeoutError) as exc:
-                logger.warning(
-                    "vxapi video upload failed (%s); falling back to file send target=%s",
-                    exc,
-                    wxid,
-                )
-                return await self.send_file(wxid, path)
+            except (HookApiError, asyncio.TimeoutError):
+                return await local_video("upload not confirmed")
 
-            file_id = str(uploaded.get("file_id") or "")
-            aes_key = str(uploaded.get("aes_key") or "")
-            file_md5 = str(uploaded.get("file_md5") or "")
+            file_id = str(uploaded.get("file_id") or "").strip()
+            aes_key = str(uploaded.get("aes_key") or "").strip()
+            file_md5 = str(uploaded.get("file_md5") or "").strip()
+            if not (file_id and aes_key and file_md5):
+                return await local_video("upload metadata incomplete")
             file_size = _as_int(uploaded.get("file_size")) or prepared.video_length
             send_req = {
                 "to_wxid": wxid,

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .feature_policy import DeliveryFeature, load_delivery_features
 from .json_io import write_json_atomic
-from .group_policy import QuietHours
+from .group_policy import QuietHours, payment_cutoff, payment_since, red_packet_since
 
 
 _ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
@@ -21,9 +21,21 @@ _CONTACT_ID = re.compile(r"^[A-Za-z0-9_.@-]{1,128}$")
 _MODULE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _CLOCK = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 _POLICY_FIELDS = frozenset({
-    "allowed_features", "bot_enabled", "scheduled_enabled", "quiet_hours", "daily_limit"
+    "allowed_features", "bot_enabled", "scheduled_enabled", "quiet_hours", "daily_limit",
+    "auto_red_packet",
+    "auto_transfer",
 })
 _STORE_LOCK = threading.RLock()
+
+
+def _supports_payment(account_id: str, contact_id: str) -> bool:
+    # Match the system channels filtered by the WeChat event normalizer.
+    contact = contact_id.lower()
+    return contact != account_id.lower() and not contact.startswith("gh_") and contact not in {
+        "weixin", "fmessage", "filehelper", "floatbottle", "medianote", "newsapp", "qmessage",
+        "tmessage", "weibo", "qqmail", "brandsessionholder", "notifymessage", "mphelper",
+        "weixingameservice",
+    }
 
 
 class PrivatePolicyError(ValueError):
@@ -40,12 +52,20 @@ class PrivateChatPolicy:
     daily_limit: int = 3
     updated_at: str = ""
     updated_by: str = ""
+    auto_red_packet: bool = False
+    auto_red_packet_since: int = 0
+    auto_transfer: bool = False
+    auto_transfer_since: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
             "allowed_features": list(self.allowed_features),
             "bot_enabled": self.bot_enabled,
             "scheduled_enabled": self.scheduled_enabled,
+            "auto_red_packet": self.auto_red_packet,
+            "auto_red_packet_since": self.auto_red_packet_since,
+            "auto_transfer": self.auto_transfer,
+            "auto_transfer_since": self.auto_transfer_since,
             "quiet_hours": self.quiet_hours.to_dict(),
             "daily_limit": self.daily_limit,
             "updated_at": self.updated_at,
@@ -123,6 +143,8 @@ class PrivateChatPolicyService:
             for item in values
             if isinstance(item, str) and _MODULE_ID.fullmatch(item)
         )
+        since = red_packet_since(raw)
+        transfer_start = payment_since(raw, "auto_transfer")
         quiet_raw = raw.get("quiet_hours")
         quiet = quiet_raw if isinstance(quiet_raw, dict) else {}
         return PrivateChatPolicy(
@@ -133,6 +155,10 @@ class PrivateChatPolicyService:
                 if isinstance(raw.get("scheduled_enabled"), bool)
                 else True
             ),
+            auto_red_packet=since > 0,
+            auto_red_packet_since=since,
+            auto_transfer=transfer_start > 0,
+            auto_transfer_since=transfer_start,
             quiet_hours=QuietHours(
                 enabled=quiet.get("enabled") if isinstance(quiet.get("enabled"), bool) else False,
                 start=quiet.get("start") if isinstance(quiet.get("start"), str) else "22:00",
@@ -167,6 +193,8 @@ class PrivateChatPolicyService:
             "contact_id": contact_id,
             "configured": configured,
             **policy.to_dict(),
+            "auto_red_packet_supported": _supports_payment(account_id, contact_id),
+            "auto_transfer_supported": "@" not in contact_id and _supports_payment(account_id, contact_id),
             "revision": self._revision(policy),
         }
 
@@ -230,8 +258,16 @@ class PrivateChatPolicyService:
                 allowed.insert(0, "astrbot_plugin_angel_heart")
             bot_enabled = values.get("bot_enabled", current.bot_enabled)
             scheduled_enabled = values.get("scheduled_enabled", current.scheduled_enabled)
-            if not isinstance(bot_enabled, bool) or not isinstance(scheduled_enabled, bool):
+            auto_red_packet = values.get("auto_red_packet", current.auto_red_packet)
+            auto_transfer = values.get("auto_transfer", current.auto_transfer)
+            if any(not isinstance(value, bool) for value in (
+                bot_enabled, scheduled_enabled, auto_red_packet, auto_transfer
+            )):
                 raise PrivatePolicyError("私聊开关格式不正确。")
+            if auto_red_packet and not _supports_payment(account, contact):
+                raise PrivatePolicyError("此联系人不支持自动领取红包。")
+            if auto_transfer and ("@" in contact or not _supports_payment(account, contact)):
+                raise PrivatePolicyError("此联系人不支持自动收取转账。")
             daily_limit = values.get("daily_limit", current.daily_limit)
             if isinstance(daily_limit, bool) or not isinstance(daily_limit, int) or not 0 <= daily_limit <= 100:
                 raise PrivatePolicyError("每日定时推送上限应为 0 到 100。")
@@ -252,6 +288,14 @@ class PrivateChatPolicyService:
                 allowed_features=tuple(allowed),
                 bot_enabled=bot_enabled,
                 scheduled_enabled=scheduled_enabled,
+                auto_red_packet=auto_red_packet,
+                auto_transfer=auto_transfer,
+                auto_red_packet_since=payment_cutoff(
+                    auto_red_packet, bot_enabled, current.bot_enabled, current.auto_red_packet_since
+                ),
+                auto_transfer_since=payment_cutoff(
+                    auto_transfer, bot_enabled, current.bot_enabled, current.auto_transfer_since
+                ),
                 quiet_hours=QuietHours(**quiet),
                 daily_limit=daily_limit,
                 updated_at=datetime.now(timezone.utc).isoformat(),

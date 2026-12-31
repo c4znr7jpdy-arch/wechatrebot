@@ -1,6 +1,7 @@
 """Chat directories, policies and account-scoped message history."""
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime
 import math
 from pathlib import Path
@@ -298,6 +299,70 @@ class ChatApiMixin:
         except GroupDirectoryError as exc:
             return {"ok": False, "error": {"title": "群二维码暂不可用", "message": str(exc)}}
 
+    def _payment_statuses(self, account, conversation):
+        """Read only the last outcome per channel, never amounts or payment identifiers."""
+        path = self._install_root / "data/manager/red-packets.sqlite3"
+        empty = {"red_packet_status": "", "transfer_status": ""}
+        if not path.is_file():
+            return empty
+        common = {
+            "pending": "等待确认", "expired": "已过期", "unknown": "结果待核实", "skipped": "已跳过",
+        }
+        channels = (
+            ("red_packets", "red_packet_status", "上次红包", {
+                **common, "claimed": "已领取", "already": "此前已领",
+                "empty": "已领完", "restricted": "非指定领取人", "failed": "领取失败",
+            }),
+            ("transfers", "transfer_status", "上次转账", {
+                **common, "accepted": "已收款", "failed": "收款失败",
+            }),
+        )
+        result = empty.copy()
+        try:
+            active = self._history_data_identity()
+            if account != active or not active:
+                return empty
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+                for table, key, title, labels in channels:
+                    # Tables are created independently on the first receipt of each kind.
+                    if not db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                    ).fetchone():
+                        continue
+                    row = db.execute(
+                        f"SELECT state,stamp FROM {table} WHERE account=? AND conversation=? "
+                        "ORDER BY rowid DESC LIMIT 1", (account, conversation)
+                    ).fetchone()
+                    if row and row[0] in labels:
+                        when = datetime.fromtimestamp(row[1]).strftime("%m-%d %H:%M")
+                        result[key] = f"{title}：{labels[row[0]]} · {when}"
+            self._require_history_account(active)
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, LicenseError):
+            return empty
+        return result
+
+    def _red_packet_status(self, account, conversation):
+        return self._payment_statuses(account, conversation)["red_packet_status"]
+
+    def _check_payment_account(self, account, values, revision, *, contact=None):
+        if not isinstance(values, dict) or not (
+            values.get("auto_red_packet") is True or values.get("auto_transfer") is True
+        ):
+            return
+        if not revision or not account:
+            raise ValueError("请先重新读取当前会话的规则。")
+        active = self._history_data_identity()
+        if not active or active != account:
+            raise ValueError("微信账号已变化，请刷新后重试。")
+        if contact is not None and values.get("auto_transfer") is True:
+            # Some official accounts have verify_flag but no gh_ prefix.
+            if not isinstance(contact, str) or not contact or contact.strip() != contact:
+                raise PrivatePolicyError("请重新选择联系人。")
+            item = self._history_contacts([contact]).get(contact)
+            if not item or item.get("user_id") != contact or item.get("contact_type") != "微信好友":
+                raise PrivatePolicyError("请先确认当前联系人是微信好友，再开启转账自动收款。")
+            self._require_history_account(active)
+
     def get_group_policy(
         self, account_id: str, group_id: str, features_only: bool = False,
     ) -> dict[str, object]:
@@ -305,6 +370,7 @@ class ChatApiMixin:
             service = self._group_policy_service()
             data = (service.feature_permissions(account_id, group_id) if features_only is True
                     else service.overview(account_id, group_id))
+            data = {**data, **self._payment_statuses(account_id, group_id)}
             return self._ok(data)
         except (OSError, ValueError, sqlite3.Error, GroupPolicyError) as exc:
             return self._failed(exc, "15001")
@@ -317,6 +383,7 @@ class ChatApiMixin:
         revision: str = "",
     ) -> dict[str, object]:
         try:
+            self._check_payment_account(account_id, values, revision)
             saved = self._group_policy_service().save(
                 account_id,
                 group_id,
@@ -373,7 +440,8 @@ class ChatApiMixin:
         self, account_id: str, contact_id: str
     ) -> dict[str, object]:
         try:
-            return self._ok(self._private_policies.overview(account_id, contact_id))
+            data = self._private_policies.overview(account_id, contact_id)
+            return self._ok({**data, **self._payment_statuses(account_id, contact_id)})
         except (OSError, ValueError, PrivatePolicyError) as exc:
             return self._failed(exc, "15002")
 
@@ -385,6 +453,7 @@ class ChatApiMixin:
         revision: str = "",
     ) -> dict[str, object]:
         try:
+            self._check_payment_account(account_id, values, revision, contact=contact_id)
             saved = self._private_policies.save(
                 account_id,
                 contact_id,

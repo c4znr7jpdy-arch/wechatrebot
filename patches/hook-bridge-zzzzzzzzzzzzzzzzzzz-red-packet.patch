@@ -1,0 +1,22 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -264,6 +264,9 @@
+         observer = getattr(getattr(self, "hook", None), "observe_album_receipt", None)
+         if callable(observer):
+             observer(client_id, payload)
++        consume = getattr(getattr(self, "hook", None), "consume_payment", None)
++        if callable(consume) and consume(self, client_id, payload):
++            return
+         item["_vxapi_event"] = True
+         item["_vxapi_client_id"] = int(client_id)
+         try:
+@@ -2790,6 +2793,9 @@
+ 
+     async def _shutdown_components(self) -> None:
+         runtime_guard().stop_refresh()
++        stop_payments = getattr(self.hook, "stop_payments", None)
++        if callable(stop_payments):
++            await stop_payments()
+         for task in (
+             self._consumer_task,
+             self._cleanup_task,

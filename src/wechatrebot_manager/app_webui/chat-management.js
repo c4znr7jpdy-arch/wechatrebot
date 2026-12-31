@@ -58,6 +58,8 @@ window.createChatManagement = function (helpers) {
   let privateDrafts = {};
   let privatePolicySaves = new Set();
   let chatContextGeneration = 0;
+  const loginSession = () => JSON.stringify([state.status?.runtime?.account_session || "", state.historySession || ""]);
+  let policySession = loginSession();
   let groupMemberRequestsActive = 0;
   const groupMemberRequestQueue = [];
   const groupMemberLoadsInFlight = new Set();
@@ -227,6 +229,63 @@ window.createChatManagement = function (helpers) {
     refreshFeatureMatrixUi(form);
   }
 
+  const packetNote = (data) => data.red_packet_status || "仅领取新收到的红包，停用机器人后暂停";
+  const transferNote = (data) => data.transfer_status || "仅收取新转给本账号的款项，停用机器人后暂停";
+
+  function paymentMarkup(data, scope) {
+    const group = scope === "group";
+    const row = (key, id, label, noteAttr, note) => {
+      const enabled = data.policy?.[key] === true;
+      return `<div class="policy-subcard toggle-line">
+        <div class="policy-row-copy"><strong>${label}</strong><small ${noteAttr}>${escapeHtml(note)}</small></div>
+        <span class="toggle"><input id="${id}" name="${key}" autocomplete="off" type="checkbox" ${enabled ? "checked" : ""}><label class="toggle-track" for="${id}" aria-label="${label}"></label><span>${enabled ? "已启用" : "已关闭"}</span></span>
+      </div>`;
+    };
+    const packet = group || data.policy?.auto_red_packet_supported === true
+      ? row("auto_red_packet", `${scope}AutoRedPacket`, group ? "群红包自动抢" : "私聊红包自动领", "data-red-packet-note", packetNote(data)) : "";
+    const transfer = data.policy?.auto_transfer_supported === true
+      ? row("auto_transfer", `${scope}AutoTransfer`, "转账自动收款", "data-transfer-note", transferNote(data)) : "";
+    return packet + transfer;
+  }
+
+  function bindPolicyForm(form, account, id, name, isGroup) {
+    const generation = chatContextGeneration;
+    const session = policySession;
+    const sameLogin = () => generation === chatContextGeneration && session === policySession
+      && session === loginSession() && state.chatManagementAccount === account
+      && (isGroup ? state.groupAccount : state.contactAccount) === account;
+    const current = () => form.isConnected && canUseChatAccount() && sameLogin()
+      && (isGroup ? state.selectedGroup : state.selectedContact) === id
+      && (!state.chatManagementTab || state.chatManagementTab === (isGroup ? "groups" : "private"));
+    const save = isGroup ? saveGroupPolicy : savePrivatePolicy;
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (current()) void save(form, account, id, current, sameLogin);
+    });
+    const source = `「${name || id}」（${id}）`;
+    const bind = (input, title, message) => {
+      input?.addEventListener("click", (event) => {
+        if (!input.checked) return;
+        event.preventDefault();
+        const revision = form.dataset.revision;
+        confirmAction({
+          title, message, confirmText: "确认开启", intent: "primary",
+          onConfirm: () => {
+            if (!input.isConnected || !current() || form.dataset.revision !== revision) {
+              throw new Error("账号、会话或规则已变化，请重新选择。");
+            }
+            input.checked = true;
+            input.dispatchEvent(new Event("change", {bubbles: true}));
+          },
+        });
+      });
+    };
+    bind(form.elements.auto_red_packet, isGroup ? "开启群红包自动抢？" : "开启私聊红包自动领？",
+      `保存后，微信账号 ${account} 将自动领取${source}新收到的红包，不补领历史红包。停用机器人后暂停领取。`);
+    bind(form.elements.auto_transfer, "开启转账自动收款？",
+      `保存后，微信账号 ${account} 将自动收取${source}中新转给本账号的款项，不再逐笔确认。不会收取历史转账，停用机器人后暂停收款。`);
+  }
+
   function syncGroupPolicyForm(form, data, preserveOtherFields) {
     const policy = data.policy;
     const allowed = new Set(policy.allowed_features || []);
@@ -236,6 +295,11 @@ window.createChatManagement = function (helpers) {
     form.dataset.revision = policy.revision;
     refreshFeatureMatrixUi(form);
     if (preserveOtherFields) return;
+    for (const key of ["auto_red_packet", "auto_transfer"]) {
+      if (!form.elements[key]) continue;
+      form.elements[key].checked = policy[key] === true;
+      updatePolicyToggle({currentTarget: form.elements[key]});
+    }
     for (const name of ["bot_enabled", "scheduled_enabled", "quiet_enabled"]) {
       const input = form.elements[name];
       input.checked = name === "quiet_enabled" ? Boolean(policy.quiet_hours?.enabled) : policy[name] !== false;
@@ -265,9 +329,19 @@ window.createChatManagement = function (helpers) {
           || result.policy.account_id !== account || result.policy.group_id !== groupId
           || !Array.isArray(result.policy.allowed_features) || !Array.isArray(result.features)) return;
       const previous = policies[groupId];
-      if (previous?.policy?.revision === result.policy.revision) return;
       const draft = groupDrafts[groupId];
-      const otherFieldsChanged = ["bot_enabled", "reply_mode", "scheduled_enabled", "quiet_hours", "daily_limit"]
+      for (const [key, selector, format] of [
+        ["red_packet_status", "[data-red-packet-note]", packetNote],
+        ["transfer_status", "[data-transfer-note]", transferNote],
+      ]) {
+        if (typeof result[key] !== "string") continue;
+        previous[key] = result[key];
+        if (draft) draft[key] = result[key];
+        const note = $(`#groupPolicyForm ${selector}`);
+        if (note) note.textContent = format(result);
+      }
+      if (previous?.policy?.revision === result.policy.revision) return;
+      const otherFieldsChanged = ["bot_enabled", "reply_mode", "scheduled_enabled", "auto_red_packet", "auto_transfer", "quiet_hours", "daily_limit"]
         .some((key) => JSON.stringify(previous.policy[key]) !== JSON.stringify(result.policy[key]));
       policies[groupId] = {...previous, ...result};
       if (draft && (draft.policyConflict || draft.featureDirty || otherFieldsChanged)) {
@@ -434,9 +508,24 @@ window.createChatManagement = function (helpers) {
 
   function updateChatManagementAccount(account, unavailable) {
     const changed = !unavailable && state.chatManagementAccount !== account;
+    const session = loginSession();
+    const newLogin = policySession !== session;
+    policySession = session;
     if (changed) {
       state.chatManagementAccount = account;
       invalidateChatManagementContext();
+    } else if (newLogin) {
+      // Revoke only unsaved opt-ins on same-account relogin. Existing rules,
+      // opt-outs and unrelated edits must not be lost or silently re-enabled.
+      for (const [drafts, saved] of [[groupDrafts, state.groupPolicies], [privateDrafts, state.privatePolicies]]) {
+        for (const [id, draft] of Object.entries(drafts)) {
+          for (const field of ["auto_red_packet", "auto_transfer"]) {
+            if (draft.policy[field] === true && saved?.[id]?.policy?.[field] !== true) draft.policy[field] = false;
+          }
+        }
+      }
+      if ($("#groupPolicyForm")) renderGroupInspector();
+      if ($("#privatePolicyForm")) renderContactInspector();
     }
     const blocked = unavailable || !account;
     if (blocked) {
@@ -752,7 +841,7 @@ window.createChatManagement = function (helpers) {
     const policyForm = $("#groupPolicyForm");
     if (policyForm) {
       void chatProfiles.mount($("#groupChatProfile"), group.group_id, "group", state.groupAccount);
-      policyForm.addEventListener("submit", saveGroupPolicy);
+      bindPolicyForm(policyForm, state.groupAccount, group.group_id, group.name, true);
       const rememberDraft = (event) => {
         if (!event.target.name) return;
         const current = groupDrafts[group.group_id] || state.groupPolicies[group.group_id] || policyData;
@@ -871,6 +960,7 @@ window.createChatManagement = function (helpers) {
               <div class="policy-limit-input-wrap"><input id="groupDailyLimit" name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><span>条 / 天</span></div>
             </div>
           </div>
+          ${paymentMarkup(data, "group")}
           <div class="policy-subcard policy-quiet-subcard toggle-line">
             <div class="policy-row-copy"><strong>安静时段（免打扰）</strong><small>在设定时段内暂停本群的定时消息推送</small></div>
             <div class="policy-quiet-controls">
@@ -891,6 +981,8 @@ window.createChatManagement = function (helpers) {
     return {
       bot_enabled: form.elements.bot_enabled.checked,
       scheduled_enabled: form.elements.scheduled_enabled.checked,
+      ...(form.elements.auto_red_packet ? {auto_red_packet: form.elements.auto_red_packet.checked} : {}),
+      ...(form.elements.auto_transfer ? {auto_transfer: form.elements.auto_transfer.checked} : {}),
       allowed_features: $$('input[name="allowed_features"]:checked', form).map((input) => input.value),
       quiet_hours: {
         enabled: form.elements.quiet_enabled.checked,
@@ -916,16 +1008,11 @@ window.createChatManagement = function (helpers) {
     return {...readChatPolicyForm(form), reply_mode: form.elements.reply_mode.value};
   }
 
-  async function saveGroupPolicy(event) {
-    event.preventDefault();
-    if (!canUseChatAccount()) return;
-    const form = event.currentTarget;
+  async function saveGroupPolicy(form, account, groupId, current, sameLogin) {
     if (!validateChatPolicyForm(form)) return;
     const button = $('button[form="groupPolicyForm"]');
     if (!button) return;
-    const groupId = state.selectedGroup;
     if (groupDrafts[groupId]?.policyConflict) return;
-    const account = state.groupAccount;
     const policies = state.groupPolicies;
     button.disabled = true;
     button.textContent = "正在检查影响…";
@@ -934,6 +1021,14 @@ window.createChatManagement = function (helpers) {
       const revision = form.dataset.revision || "";
       const draft = groupDrafts[groupId];
       const preview = await api("preview_group_policy", account, groupId, values, revision);
+      const guardTransfer = () => {
+        if (!current() || form.dataset.revision !== revision
+            || (values.auto_transfer && !form.elements.auto_transfer?.checked)
+            || (values.auto_red_packet && !form.elements.auto_red_packet?.checked)) {
+          throw new Error("群聊或收款规则已变化，请重新核对后保存。");
+        }
+      };
+      guardTransfer();
       const impact = Array.isArray(preview.impact) ? preview.impact : ["本次修改只影响当前群的机器人规则。"];
       button.disabled = false;
       button.textContent = "保存群聊规则";
@@ -944,11 +1039,12 @@ window.createChatManagement = function (helpers) {
         intent: "primary",
         onConfirm: async () => {
           if (!canUseChatAccount() || state.groupAccount !== account || state.groupPolicies !== policies) throw new Error("微信账号尚未确认或已变化，请恢复连接后重新选择群聊。");
+          guardTransfer();
           groupPolicySaves.add(groupId);
           let saved;
           try { saved = await api("save_group_policy", account, groupId, values, revision); }
           finally { groupPolicySaves.delete(groupId); }
-          if (state.groupAccount !== account || state.groupPolicies !== policies) return;
+          if (!sameLogin() || state.groupPolicies !== policies) return;
           if (!saved?.saved || saved.account_id !== account || saved.group_id !== groupId || !saved.revision) {
             throw new Error("未收到本群规则的保存确认，请重新读取规则后核对。");
           }
@@ -1297,7 +1393,7 @@ window.createChatManagement = function (helpers) {
     } else void refresh();
   }
 
-  function privatePolicyMarkup(data) {
+  function privatePolicyMarkup(data, contact) {
     if (!data || data.loading) return '<section class="policy-card policy-card-core"><div class="loading-row">正在读取聊天规则…</div></section>';
     if (data.error) return `<section class="policy-card policy-card-core"><div class="member-empty error">${escapeHtml(data.error)}</div></section>`;
     const policy = data.policy || {};
@@ -1374,6 +1470,8 @@ window.createChatManagement = function (helpers) {
               <div class="policy-limit-input-wrap"><input id="privateDailyLimit" name="daily_limit" type="number" min="0" max="100" required value="${escapeHtml(policy.daily_limit ?? 3)}"><span>条 / 天</span></div>
             </div>
           </div>
+          ${!["公众号", "系统联系人"].includes(contact.contact_type)
+            ? paymentMarkup(data, "private") : ""}
           <div class="policy-subcard policy-quiet-subcard toggle-line">
             <div class="policy-row-copy"><strong>安静时段（免打扰）</strong><small>在设定时段内暂停该联系人的定时消息推送</small></div>
             <div class="policy-quiet-controls">
@@ -1436,7 +1534,7 @@ window.createChatManagement = function (helpers) {
         </div>
       </header>
       <div class="inspector-scroll contact-detail-scroll">
-        ${privatePolicyMarkup(policyData)}
+        ${privatePolicyMarkup(policyData, detail)}
         <details class="policy-card contact-profile"><summary class="policy-card-head"><span class="policy-card-title">个人详情（微信缓存档案）</span></summary><div class="policy-card-body"><p class="subtle">资料只在当前运行期间保存在内存中。</p>${detailsMessage}</div></details>
       </div>
       <footer class="inspector-footer">
@@ -1461,7 +1559,7 @@ window.createChatManagement = function (helpers) {
     void chatProfiles.mount($("#privateChatProfile"), contact.user_id, "private", state.contactAccount);
     const policyForm = $("#privatePolicyForm");
     if (policyForm) {
-      policyForm.addEventListener("submit", savePrivatePolicy);
+      bindPolicyForm(policyForm, accountId, contact.user_id, displayName, false);
       const rememberDraft = (event) => {
         if (!event.target.name) return;
         privateDrafts[contact.user_id] = {...policyData, policy: {...policyData.policy, ...readChatPolicyForm(policyForm), daily_limit: policyForm.elements.daily_limit.value}};
@@ -1476,15 +1574,10 @@ window.createChatManagement = function (helpers) {
     }
   }
 
-  async function savePrivatePolicy(event) {
-    event.preventDefault();
-    if (!canUseChatAccount()) return;
-    const form = event.currentTarget;
+  async function savePrivatePolicy(form, accountId, contactId, _current, sameLogin) {
     if (!validateChatPolicyForm(form)) return;
     const button = $('button[form="privatePolicyForm"]');
-    if (!button || !state.selectedContact) return;
-    const contactId = state.selectedContact;
-    const accountId = state.contactAccount;
+    if (!button || !contactId) return;
     const policies = state.privatePolicies;
     const saves = privatePolicySaves;
     if (saves.has(contactId)) return;
@@ -1502,7 +1595,7 @@ window.createChatManagement = function (helpers) {
         values,
         form.dataset.revision || "",
       );
-      if (state.contactAccount !== accountId || state.privatePolicies !== policies) return;
+      if (!sameLogin() || state.privatePolicies !== policies) return;
       if (!saved?.saved || saved.account_id !== accountId || saved.contact_id !== contactId || !saved.revision) {
         throw new Error("未收到此私聊规则的保存确认，请重新读取规则后核对。");
       }
@@ -1520,7 +1613,7 @@ window.createChatManagement = function (helpers) {
         button.removeAttribute("aria-busy");
         button.textContent = "保存私聊规则";
       }
-      if (state.selectedContact === contactId && state.contactAccount === accountId && state.privatePolicies === policies) renderContactInspector();
+      if (sameLogin() && state.selectedContact === contactId && state.privatePolicies === policies) renderContactInspector();
     }
   }
 

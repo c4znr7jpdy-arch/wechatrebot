@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import tempfile
 
 
 def _text(value, limit=256, *, required=True):
@@ -47,6 +48,33 @@ def _file(value, video=False):
     if not (head[4:8] == b"ftyp" if video else head.startswith(b"\xff\xd8\xff")):
         raise ValueError("invalid media")
     return str(path)
+
+
+async def _sns_picture(call, p):
+    """SDK 10770, using only fixed files in the manager's temporary directory."""
+    handle, key = _text(p["handle"], 64), _text(p["key"], 32)
+    size = p["enclen"]
+    if not re.fullmatch(r"wrb-sns-[a-z0-9_]{8}", handle):
+        raise ValueError("invalid image handle")
+    if not re.fullmatch(r"[0-9]{1,20}|0x[0-9a-fA-F]{1,16}", key):
+        raise ValueError("invalid image metadata")
+    if int(key, 16 if key.startswith("0x") else 10) >= 2**64:
+        raise ValueError("invalid image metadata")
+    root = Path(tempfile.gettempdir()).resolve() / handle
+    source, target = root / "cdn.bin", root / "image.jpg"
+    if (source.resolve(strict=True) != source or not source.is_file() or source.stat().st_nlink != 1
+            or target.exists() or target.is_symlink() or target.resolve() != target):
+        raise ValueError("invalid image files")
+    length = source.stat().st_size
+    if type(size) is not int or not 0 <= size <= length or not 0 < length <= 12 * 1024 * 1024:
+        raise ValueError("invalid image length")
+    data = await call(10770, {"cdn_path": str(source), "key": key,
+                              "enclen": size, "save_path": str(target)})
+    if (not target.is_file() or target.resolve() != target or target.stat().st_nlink != 1
+            or Path(data.get("file_path") or "") != target or target.stat().st_size != data.get("size")
+            or not 0 < target.stat().st_size <= 12 * 1024 * 1024):
+        raise ValueError("image not confirmed")
+    return {"ready": True}
 
 
 async def dispatch_social(hook, account, p, current):
@@ -98,6 +126,8 @@ async def dispatch_social(hook, account, p, current):
         await call(10351 if op == "rename" else 10353,
                    {"room_wxid": room, key: _text(p["content"], 64 if op == "rename" else 4000)})
         return {"accepted": True}
+    if op == "sns_picture":
+        return await _sns_picture(call, p)
     if op == "feed":
         fields = {k: _text(p.get(k, ""), 8192, required=False) for k in ("cursor", "token")}
         if p.get("wxid"):

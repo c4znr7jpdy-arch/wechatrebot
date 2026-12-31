@@ -44,7 +44,7 @@ hook_bridge (app.py + callback_server.py + onebot_client.py)
 | 图片发送 | `send_image(wxid, path) -> SendResult` | `10410(image)` + `10522` | 预处理为 JPEG thumb(≤180) + mid(≤1280) + 可选原图(≤5000×3750) |
 | 文件发送 | `send_file(wxid, path, *, file_name="") -> SendResult` | `10410(file)` + `10542` | 保留 `File(name=...)` 自定义展示文件名与后缀（如点歌 `歌名_歌手.mp3`） |
 | 语音发送 | `send_silk_voice` / `send_mp3_voice` | `10410(voice)` + `10561` | 统一转 24kHz 单声道 SILK v3（`0x02#!SILK_V3`），时长 ≤60s |
-| 视频发送 | `send_native_video(wxid, path) -> SendResult` | `10410(video)` + `10532` | 合规 720p H.264/HEVC MP4 + JPEG 封面；上传失败优雅降级 `send_file` |
+| 视频发送 | `send_native_video(wxid, path) -> SendResult` | `10410(video)` + `10532` | 合规 720p H.264/HEVC MP4 + JPEG 封面；封面或上传失败时，仅用合规本地视频走 10531；不自动改发文件 |
 | 表情发送 | `send_emotion(wxid, path) -> SendResult` | `10562`（兜底 `send_image`） | 命中入站已知 `(md5, size)` 走 `10562`，未知贴图平滑降级普通图片 |
 | 链接/音乐卡 | `send_link_card(...)` / `send_app_xml(wxid, content, app_type)` | `10571` | `<appmsg appid="" sdkver="0">...</appmsg>` 根节点，无需多余 `<msg>` 包装 |
 | 拍一拍 | `send_pat(wxid, room_id="") -> SendResult` | `10581` | 显式传 `self_wxid`，支持 `send_poke`/`group_poke`/`friend_poke` |
@@ -109,7 +109,7 @@ hook_bridge (app.py + callback_server.py + onebot_client.py)
 - **`state.set_identity` 保留字段**：`app.py` 写入 `(wxid, nickname, avatar)` 后紧接着会调 `onebot.set_identity(wxid, nickname)`（默认 `avatar=""`），因此同一 `wxid` 刷新时必须保留已有的非空 `bot_avatar` 与 `bot_nickname`，避免每次登录把头像清零。
 - **原生异步化与 `1001`/`1003` 竞态**：同步 C 导出调用（如 `VX_AttachByPid`）必须经 `asyncio.to_thread` 移出事件循环避免阻塞 `/api/health`；收到 `1001` 就绪包时必须先绑定 `_client_id` 再分发事件，防止紧随其后的 `1003` 登录事件调用 `10400` 竞态报错。
 - **进程外 DLL 卸载与升级隔离**：`vxapi.dll` 加载在 `python.exe` 进程内而非 `Weixin.exe` 内，卸载（`uninstaller.py`）和更新停服（`launcher.py`）都必须**在停止 `python.exe` 之前**读取并校对 `var/attached-wechat.json` 的 `(pid, creation_time)`，精准停止机器人微信且绝不误杀个人微信。
-- **视频发送模式与 LGPL FFmpeg 编码器**：4.2.2.13 支持原生 `10410(video)` + `10532`（且 DLL 内部严格校验 `width <= 1280 && height <= 720`，竖屏 `720x1280` 需等比缩放到 `404x720`）。商业版随包 `ffmpeg.exe` 为 **LGPL 编译版（不含 GPL `libx264`）**，转码必须按 `h264_mf`（Windows 原生加速）→ `libopenh264`（纯 CPU LGPL）→ `libx264` 动态探测并逐级回退，且 `prepare_video` / `10410` 任一阶段失败均优雅降级 `send_file` 发送原视频。`runtime_config.py` 对 `vxapi_42213` 默认输出 `video_send_mode="native"` 并由 `wechat_config_matches_environment()` 驱动老配置自动同步；`10400` 必须校验 `data.status == 1` 才缓存为已初始化。
+- **视频发送模式与 LGPL FFmpeg 编码器**：4.2.2.13 支持原生 `10410(video)` + `10532`（且 DLL 内部严格校验 `width <= 1280 && height <= 720`，竖屏 `720x1280` 需等比缩放到 `404x720`）。商业版随包 `ffmpeg.exe` 为 **LGPL 编译版（不含 GPL `libx264`）**，转码必须按 `h264_mf`（Windows 原生加速）→ `libopenh264`（纯 CPU LGPL）→ `libx264` 动态探测并逐级回退。编码、分辨率和帧率合规的 MOV 或分片 MP4 优先无损换封装为普通 MP4；换封装失败再转码。转码失败时停止并报告；已通过检查的视频若不能生成封面、10410 上传失败或回执缺少关键字段，则仅调用一次本地视频接口 10531。10531 或 10532 已提交后不因回执不明补发；显式文件消息仍走文件通道。`runtime_config.py` 对 `vxapi_42213` 默认输出 `video_send_mode="native"` 并由 `wechat_config_matches_environment()` 驱动老配置自动同步；`10400` 必须校验 `data.status == 1` 才缓存为已初始化。
 - **CDN `10410` 传输容错、`10571` 卡片封面上传与 `10420` 明文大小校验**：
   - `10410` 上传大图（带 `original_path`）可能偶发 `send failed (WSA 10054)` 瞬断，须自动退避重试并在 `original_path` 失败后降级为 `thumb_path + mid_path` 发送。
   - 微信 4.2.2.13 `10571`（`sendappmsg`）不会替调用方转存外链 `<thumburl>`（超过 ~32 KB 或非微信白名单域名的封面在卡片中不显示）；`send_link_card` 须先安全下载外链封面、压缩为 `<=24 KiB` / `<=180px` JPEG 并经 `10410(image)` 上传到 C2C CDN，再将 `<cdnthumburl>`/`<cdnthumbaeskey>`/`<cdnthumblength>`/`<cdnthumbwidth>`/`<cdnthumbheight>`/`<cdnthumbmd5>`/`<encryver>0</encryver>` 写入 `<appattach>`（`wx.qlogo.cn` 头像可走直连快路径）。

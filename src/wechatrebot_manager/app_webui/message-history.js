@@ -55,6 +55,7 @@ window.createMessageHistory = function (helpers) {
   let historyContextMenu = null;
   let senderProfileCard = null;
   let senderProfileGeneration = 0;
+  let senderProfileAnchor = null;
   let historyComposerSending = false;
   let historyComposerComposing = false;
   let historyComposerMentions = new Map();
@@ -152,11 +153,34 @@ window.createMessageHistory = function (helpers) {
     });
   }
 
+  function trustedAvatar(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return "";
+    try {
+      const url = new URL(raw, window.location.href);
+      if (url.protocol === "http:" && url.hostname.toLowerCase() === "wx.qlogo.cn"
+          && !url.username && !url.password && (url.port === "" || url.port === "80")) {
+        url.protocol = "https:";
+        url.port = "";
+        return url.href;
+      }
+    } catch (_error) {}
+    return raw;
+  }
+
   function closeSenderProfileCard() {
     senderProfileGeneration += 1;
+    // Closing the card also clears the visual selection; sender identity is
+    // retained for the inspector summary and the next click replaces it.
+    state.selectedSenderMessageKey = "";
+    updateSelectedSenderButtons();
+    saveSelectedHistoryMessages();
     if (senderProfileCard) {
+      const restore = senderProfileCard.contains(document.activeElement);
       senderProfileCard.hidden = true;
       senderProfileCard.replaceChildren();
+      if (restore && senderProfileAnchor?.isConnected) senderProfileAnchor.focus({preventScroll:true});
+      senderProfileAnchor = null;
     }
   }
 
@@ -199,7 +223,7 @@ window.createMessageHistory = function (helpers) {
 
     card.innerHTML = `
       <div class="sender-card-head">
-        ${avatarMarkup("sender-card-avatar", displayName, info.avatar)}
+        ${avatarMarkup("sender-card-avatar", displayName, trustedAvatar(info.avatar))}
         <div class="sender-card-identity">
           <div class="sender-card-name-row">
             <strong>${escapeHtml(displayName)}</strong>${genderBadge}
@@ -248,11 +272,15 @@ window.createMessageHistory = function (helpers) {
   }
 
   async function openSenderProfileCard(senderInfo, anchorEl) {
+    // Moments can be the first page opened, before the chat canvas is bound.
+    ensureHistoryUiBound();
+    senderProfileAnchor = anchorEl;
     closeHistoryContextMenu();
     closeComposerPopovers();
     if (!senderProfileCard) {
       senderProfileCard = document.createElement("div");
       senderProfileCard.id = "senderProfileCard";
+      senderProfileCard.tabIndex = -1;
       senderProfileCard.className = "sender-profile-card";
       senderProfileCard.setAttribute("role", "dialog");
       senderProfileCard.setAttribute("aria-label", "联系人资料");
@@ -260,10 +288,11 @@ window.createMessageHistory = function (helpers) {
       document.body.append(senderProfileCard);
     }
     const accountId = state.historyAccount;
-    const isGroup = state.selectedConversation?.type === "group";
+    const isGroup = state.activePage === "history" && state.selectedConversation?.type === "group";
     const userId = String(senderInfo.user_id || senderInfo.sender_id || "").trim();
     const key = JSON.stringify([accountId, userId]);
-    const cachedContact = (state.contacts || []).find((c) => c.user_id === userId) || {};
+    const cachedContact = state.contactAccount === accountId
+      ? (state.contacts || []).find((c) => c.user_id === userId) || {} : {};
     const groupEntry = isGroup && state.selectedConversation?.conversation_id
       ? historyDrawerMembers.get(drawerKey(accountId, state.selectedConversation.conversation_id))
       : null;
@@ -277,7 +306,7 @@ window.createMessageHistory = function (helpers) {
       ...senderInfo,
       ...(freshRemote || {}),
       user_id: userId || senderInfo.wechat_id || "",
-      avatar: freshRemote?.avatar || senderInfo.avatar || cachedMember.avatar || cachedContact.avatar || "",
+      avatar: trustedAvatar(freshRemote?.avatar || senderInfo.avatar || cachedMember.avatar || cachedContact.avatar || ""),
       group_nickname: senderInfo.group_nickname || cachedMember.group_nickname || "",
     };
     const canFetchRemote = Boolean(
@@ -287,6 +316,7 @@ window.createMessageHistory = function (helpers) {
     senderProfileCard.hidden = false;
     renderSenderProfileCardBody(senderProfileCard, mergedBase, {loading: canFetchRemote, isGroup});
     positionFloatingCard(senderProfileCard, anchorEl);
+    senderProfileCard.focus({preventScroll:true});
     if (!canFetchRemote) return;
     try {
       const result = await api("get_contact_network_profile", accountId, userId);
@@ -303,7 +333,7 @@ window.createMessageHistory = function (helpers) {
         {
           ...mergedBase,
           ...(item || {}),
-          avatar: item?.avatar || mergedBase.avatar || "",
+          avatar: trustedAvatar(item?.avatar || mergedBase.avatar || ""),
           group_nickname: mergedBase.group_nickname || "",
         },
         {loading: false, isGroup},
@@ -439,6 +469,7 @@ window.createMessageHistory = function (helpers) {
         state.historyMessageQuery = "";
         state.selectedMessages = [];
         state.selectedSenderKey = "";
+        state.selectedSenderMessageKey = "";
         const headerInfo = $("#conversationHeaderInfo");
         (headerInfo?.isConnected ? headerInfo : $("#conversationHeader")).textContent = "没有匹配的聊天";
         $("#messageList").removeAttribute("aria-busy");
@@ -525,6 +556,7 @@ window.createMessageHistory = function (helpers) {
     state.selectedConversation = null;
     state.selectedMessages = [];
     state.selectedSenderKey = "";
+    state.selectedSenderMessageKey = "";
     state.historyHasMore = false;
     state.historyHasNewer = false;
     state.historyLoadingOlder = false;
@@ -655,6 +687,7 @@ window.createMessageHistory = function (helpers) {
       hasNewer: state.historyHasNewer,
       scrollTop: $("#messageList").scrollTop,
       senderKey: state.selectedSenderKey,
+      senderMessageKey: state.selectedSenderMessageKey,
       fetchedAt: previous?.fetchedAt || 0,
       revision: previous?.revision || "",
     });
@@ -912,6 +945,16 @@ window.createMessageHistory = function (helpers) {
     return message?.group_nickname || message?.wechat_name || message?.sender_name || message?.sender_id || "用户";
   }
 
+  // A sender can have several visible messages. Selection is per message, not
+  // per sender, so clicking one avatar never highlights the whole conversation.
+  function messageSelectionKey(message) {
+    const sender = messageSenderKey(message);
+    if (!sender) return "";
+    const identity = String(message?.id ?? "").trim()
+      || `${String(message?.timestamp ?? "").trim()}::${String(message?.content ?? "").slice(0, 160)}`;
+    return `${sender}::${identity}`;
+  }
+
   function messageSenderIdentity(message) {
     return message?.wechat_id || message?.sender_id || "";
   }
@@ -938,7 +981,8 @@ window.createMessageHistory = function (helpers) {
     const assistant = message.role === "assistant";
     const name = assistant ? (message.sender_name || "机器人") : messageSenderName(message);
     const senderKey = messageSenderKey(message);
-    const selected = !assistant && senderKey && senderKey === state.selectedSenderKey;
+    const senderMessageKey = messageSelectionKey(message);
+    const selected = !assistant && senderMessageKey && senderMessageKey === state.selectedSenderMessageKey;
     const relativeTime = formatChatTimestamp(message.timestamp);
     const exactTime = fullTime(message.timestamp);
     const dividerHtml = showDivider && relativeTime
@@ -946,31 +990,36 @@ window.createMessageHistory = function (helpers) {
       : "";
     const avatar = assistant || !senderKey
       ? avatarMarkup("message-avatar", name, message.avatar)
-      : `<button class="message-avatar-button${selected ? " selected" : ""}" type="button" data-sender-key="${escapeHtml(senderKey)}" aria-label="选中消息发送者：${escapeHtml(name)}" aria-pressed="${selected ? "true" : "false"}">${avatarMarkup("message-avatar", name, message.avatar)}</button>`;
+      : `<button class="message-avatar-button${selected ? " selected" : ""}" type="button" data-sender-key="${escapeHtml(senderKey)}" data-sender-message-key="${escapeHtml(senderMessageKey)}" aria-label="选中消息发送者：${escapeHtml(name)}" aria-pressed="${selected ? "true" : "false"}">${avatarMarkup("message-avatar", name, message.avatar)}</button>`;
     const authorHtml = assistant || !senderKey
       ? `<span class="message-author-name">${escapeHtml(name)}</span>`
-      : `<button type="button" class="message-author-name message-author-trigger" data-sender-key="${escapeHtml(senderKey)}">${escapeHtml(name)}</button>`;
+      : `<button type="button" class="message-author-name message-author-trigger" data-sender-key="${escapeHtml(senderKey)}" data-sender-message-key="${escapeHtml(senderMessageKey)}">${escapeHtml(name)}</button>`;
     return `<article class="message ${assistant ? "assistant" : ""}${dividerHtml ? " has-time-divider" : ""}">${dividerHtml}${avatar}<div class="message-content"><div class="message-meta"><span class="message-author">${authorHtml}</span><time title="${escapeHtml(exactTime)}">${escapeHtml(relativeTime)}</time></div>${messageBubbleMarkup(message)}</div></article>`;
   }
 
   function updateSelectedSenderButtons() {
     $$(".message-avatar-button", $("#messageList")).forEach((button) => {
-      const selected = Boolean(state.selectedSenderKey && button.dataset.senderKey === state.selectedSenderKey);
+      const selected = Boolean(state.selectedSenderMessageKey
+        && button.dataset.senderMessageKey === state.selectedSenderMessageKey);
       button.classList.toggle("selected", selected);
       button.setAttribute("aria-pressed", String(selected));
     });
   }
 
-  function findSenderMessage(senderKey) {
+  function findSenderMessage(senderKey, senderMessageKey = "") {
     if (!senderKey) return null;
-    return [...state.selectedMessages].reverse().find((message) => messageSenderKey(message) === senderKey) || null;
+    const messages = [...state.selectedMessages].reverse();
+    return messages.find((message) => senderMessageKey && messageSelectionKey(message) === senderMessageKey)
+      || messages.find((message) => messageSenderKey(message) === senderKey)
+      || null;
   }
 
-  function selectMessageSender(senderKey, {anchorEl = null, showCard = true} = {}) {
+  function selectMessageSender(senderKey, {anchorEl = null, showCard = true, senderMessageKey = ""} = {}) {
     if (!senderKey) return;
-    const sender = findSenderMessage(senderKey);
+    const sender = findSenderMessage(senderKey, senderMessageKey);
     if (!sender) return;
     state.selectedSenderKey = senderKey;
+    state.selectedSenderMessageKey = senderMessageKey || messageSelectionKey(sender);
     saveSelectedHistoryMessages();
     updateSelectedSenderButtons();
     if (state.selectedConversation) renderDrawerSenderSlot(state.selectedConversation);
@@ -986,9 +1035,9 @@ window.createMessageHistory = function (helpers) {
     }
   }
 
-  function openSenderContextMenu(event, senderKey, anchorEl) {
+  function openSenderContextMenu(event, senderKey, anchorEl, senderMessageKey = "") {
     event.preventDefault();
-    const sender = findSenderMessage(senderKey);
+    const sender = findSenderMessage(senderKey, senderMessageKey);
     if (!sender) return;
     const name = messageSenderName(sender);
     const userId = String(sender.sender_id || "").trim();
@@ -1009,7 +1058,7 @@ window.createMessageHistory = function (helpers) {
     items.push({
       label: "查看资料卡片",
       icon: "i-user-card",
-      onSelect: () => selectMessageSender(senderKey, {anchorEl, showCard: true}),
+      onSelect: () => selectMessageSender(senderKey, {anchorEl, showCard: true, senderMessageKey}),
     });
     if (copyId) {
       items.push({divider: true});
@@ -1054,10 +1103,13 @@ window.createMessageHistory = function (helpers) {
       button.dataset.senderSelectionBound = "true";
       button.addEventListener("click", (event) => {
         event.stopPropagation();
-        selectMessageSender(button.dataset.senderKey || "", {anchorEl: button, showCard: true});
+        selectMessageSender(button.dataset.senderKey || "", {
+          anchorEl: button, showCard: true, senderMessageKey: button.dataset.senderMessageKey || "",
+        });
       });
       button.addEventListener("contextmenu", (event) => {
-        openSenderContextMenu(event, button.dataset.senderKey || "", button);
+        openSenderContextMenu(event, button.dataset.senderKey || "", button,
+          button.dataset.senderMessageKey || "");
       });
     });
   }
@@ -1095,6 +1147,11 @@ window.createMessageHistory = function (helpers) {
     state.historyMessageDom = {context, rows: nextRows};
     bindAvatarFallbacks(list);
     state.selectedMessages = messages;
+    if (state.selectedSenderMessageKey
+        && !messages.some((message) => messageSelectionKey(message) === state.selectedSenderMessageKey)) {
+      state.selectedSenderMessageKey = "";
+      saveSelectedHistoryMessages();
+    }
     bindMessageSenderSelection(list);
     updateSelectedSenderButtons();
     const newButton = $("#newMessageButton");
@@ -1168,6 +1225,7 @@ window.createMessageHistory = function (helpers) {
     if (changed) {
       state.selectedMessages = cacheEntry?.messages.slice() || [];
       state.selectedSenderKey = cacheEntry?.senderKey || "";
+      state.selectedSenderMessageKey = cacheEntry?.senderMessageKey || "";
       state.historyHasMore = cacheEntry?.hasMore || false;
       state.historyHasNewer = cacheEntry?.hasNewer || false;
       state.historyLoadingOlder = false;
@@ -1241,6 +1299,9 @@ window.createMessageHistory = function (helpers) {
       }
       const scrollTop = current ? list.scrollTop : (previous?.scrollTop || cacheEntry?.scrollTop || 0);
       const senderKey = current ? state.selectedSenderKey : (previous?.senderKey || cacheEntry?.senderKey || "");
+      const senderMessageKey = current
+        ? state.selectedSenderMessageKey
+        : (previous?.senderMessageKey || cacheEntry?.senderMessageKey || "");
       setHistoryMessageCacheEntry(key, {
         accountId: requestAccount,
         conversationId,
@@ -1250,6 +1311,7 @@ window.createMessageHistory = function (helpers) {
         hasNewer: false,
         scrollTop,
         senderKey,
+        senderMessageKey,
         fetchedAt: Date.now(),
         revision,
       });
@@ -1917,6 +1979,8 @@ window.createMessageHistory = function (helpers) {
       bot_enabled: policy.bot_enabled !== false,
       reply_mode: policy.reply_mode || "mention",
       scheduled_enabled: policy.scheduled_enabled !== false,
+      auto_red_packet: policy.auto_red_packet === true,
+      auto_transfer: policy.auto_transfer === true,
       quiet_enabled: Boolean(quiet.enabled),
       quiet_start: quiet.start || "22:00",
       quiet_end: quiet.end || "08:00",
@@ -1949,6 +2013,10 @@ window.createMessageHistory = function (helpers) {
     }
     const data = entry.data;
     const draft = drawerPolicyDraft(key, data);
+    const packetLabel = isGroup ? "群红包自动抢" : "私聊红包自动领";
+    const supportedChat = isGroup || !["公众号", "系统联系人"].includes(item.contact_type);
+    const canClaim = isGroup || (supportedChat && data.policy.auto_red_packet_supported === true);
+    const canCollect = supportedChat && data.policy.auto_transfer_supported === true;
     const features = Array.isArray(data.features) ? data.features : [];
     const allowedSet = new Set(draft.allowed_features || []);
     const enabledCount = features.filter((f) => allowedSet.has(f.id)).length;
@@ -1973,6 +2041,18 @@ window.createMessageHistory = function (helpers) {
           <span class="drawer-setting-label">接收定时推送</span>
           <label class="wechat-switch"><input type="checkbox" name="scheduled_enabled" aria-label="接收定时推送" ${draft.scheduled_enabled ? "checked" : ""}><span class="wechat-switch-track"></span></label>
         </div>
+        ${canClaim ? `<div class="drawer-setting-row">
+          <div><span class="drawer-setting-label">${packetLabel}</span>
+            ${data.red_packet_status ? `<div class="drawer-muted-note">${escapeHtml(data.red_packet_status)}</div>` : ""}
+          </div>
+          <label class="wechat-switch"><input type="checkbox" name="auto_red_packet" aria-label="${packetLabel}" ${draft.auto_red_packet ? "checked" : ""} ${saving ? "disabled" : ""}><span class="wechat-switch-track"></span></label>
+        </div>` : ""}
+        ${canCollect ? `<div class="drawer-setting-row">
+          <div><span class="drawer-setting-label">转账自动收款</span>
+            ${data.transfer_status ? `<div class="drawer-muted-note">${escapeHtml(data.transfer_status)}</div>` : ""}
+          </div>
+          <label class="wechat-switch"><input type="checkbox" name="auto_transfer" autocomplete="off" aria-label="转账自动收款" ${draft.auto_transfer ? "checked" : ""} ${saving ? "disabled" : ""}><span class="wechat-switch-track"></span></label>
+        </div>` : ""}
         <div class="drawer-setting-row">
           <span class="drawer-setting-label">安静时段</span>
           <div class="drawer-quiet-inline">
@@ -2011,6 +2091,8 @@ window.createMessageHistory = function (helpers) {
         bot_enabled: Boolean(form.elements.bot_enabled?.checked),
         reply_mode: form.elements.reply_mode ? form.elements.reply_mode.value : draft.reply_mode,
         scheduled_enabled: Boolean(form.elements.scheduled_enabled?.checked),
+        ...(form.elements.auto_red_packet ? {auto_red_packet: form.elements.auto_red_packet.checked} : {}),
+        ...(form.elements.auto_transfer ? {auto_transfer: form.elements.auto_transfer.checked} : {}),
         quiet_enabled: Boolean(form.elements.quiet_enabled?.checked),
         quiet_start: form.elements.quiet_start?.value || "22:00",
         quiet_end: form.elements.quiet_end?.value || "08:00",
@@ -2039,6 +2121,30 @@ window.createMessageHistory = function (helpers) {
       quietEditor.hidden = !quietEditor.hidden;
       $("#drawerQuietToggleBtn", form)?.setAttribute("aria-expanded", String(!quietEditor.hidden));
     });
+    const currentForm = () => form.isConnected && canEditHistory(account) && account === state.historyAccount
+      && item.conversation_id === state.selectedConversation?.conversation_id
+      && historyDrawerPolicies.get(key) === entry && !historyDrawerPolicySaving.has(key);
+    const source = `「${item.display_name || item.conversation_id}」（${item.conversation_id}）`;
+    const bindPayment = (input, label, message) => {
+      input?.addEventListener("click", (event) => {
+        if (!input.checked) return;
+        event.preventDefault();
+        confirmAction({
+          title: `开启${label}？`, message, confirmText: "确认开启", intent: "primary",
+          onConfirm: () => {
+            if (!currentForm() || !isHistoryInspectorOpen()) {
+              throw new Error("账号或会话已变化，请重新选择。");
+            }
+            input.checked = true;
+            updateDraftFromForm();
+          },
+        });
+      });
+    };
+    bindPayment(form.elements.auto_red_packet, packetLabel,
+      `保存后，微信账号 ${account} 将自动领取${source}新收到的红包，不补领历史红包。停用机器人后暂停领取。`);
+    bindPayment(form.elements.auto_transfer, "转账自动收款",
+      `保存后，微信账号 ${account} 将自动收取${source}中新转给本账号的款项，不再逐笔确认。不会收取历史转账，停用机器人后暂停收款。`);
     form.addEventListener("change", updateDraftFromForm);
     form.addEventListener("input", updateDraftFromForm);
     $$(".drawer-feature-chip", form).forEach((chip) => chip.addEventListener("click", () => {
@@ -2059,7 +2165,7 @@ window.createMessageHistory = function (helpers) {
     }));
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (historyDrawerPolicySaving.has(key) || !canEditHistory(account)) return;
+      if (!currentForm()) return;
       const currentDraft = drawerPolicyDraft(key, data);
       const limit = Number(form.elements.daily_limit?.value ?? currentDraft.daily_limit);
       if (!Number.isFinite(limit) || limit < 0 || limit > 100) {
@@ -2069,6 +2175,8 @@ window.createMessageHistory = function (helpers) {
       const values = {
         bot_enabled: Boolean(form.elements.bot_enabled?.checked),
         scheduled_enabled: Boolean(form.elements.scheduled_enabled?.checked),
+        ...(form.elements.auto_red_packet ? {auto_red_packet: form.elements.auto_red_packet.checked} : {}),
+        ...(form.elements.auto_transfer ? {auto_transfer: form.elements.auto_transfer.checked} : {}),
         allowed_features: [...(currentDraft.allowed_features || [])],
         quiet_hours: {
           enabled: Boolean(form.elements.quiet_enabled?.checked),
@@ -2206,6 +2314,7 @@ window.createMessageHistory = function (helpers) {
           state.selectedMessages = [];
           state.selectedConversation = null;
           state.selectedSenderKey = "";
+          state.selectedSenderMessageKey = "";
           $("#messageList").innerHTML = '<div class="empty-state compact"><p>请选择聊天记录</p></div>';
           $("#conversationInspector").innerHTML = '<span class="eyebrow">聊天信息</span><h2>尚未选择</h2>';
           await loadConversations(); toast("聊天记录副本已删除。 ");
@@ -2236,6 +2345,8 @@ window.createMessageHistory = function (helpers) {
 
   return {
     canEditHistory,
+    openSenderProfileCard,
+    closeSenderProfileCard,
     clearHistoryMessageCache,
     handleHistoryActionDenied,
     invalidateHistoryState,

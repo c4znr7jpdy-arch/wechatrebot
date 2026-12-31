@@ -122,7 +122,7 @@ class PreparedVxVoice:
 @dataclass(frozen=True, slots=True)
 class PreparedVxVideo:
     video_path: Path
-    cover_path: Path
+    cover_path: Path | None
     play_length: int
     video_length: int
     cover_length: int
@@ -546,7 +546,8 @@ def _parse_fps(raw_rate: Any) -> float:
 
 def _looks_like_fmp4(path: Path) -> bool:
     try:
-        head = path.read_bytes()[:64 * 1024]
+        with path.open("rb") as fh:
+            head = fh.read(64 * 1024)
     except OSError:
         return False
     return b"moof" in head
@@ -569,7 +570,8 @@ async def prepare_video(
         "-v",
         "error",
         "-show_entries",
-        "format=duration,format_name:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+        "format=duration,format_name:format_tags=major_brand:stream=codec_type,codec_name,codec_tag_string,"
+        "width,height,avg_frame_rate,r_frame_rate",
         "-of",
         "json",
         str(resolved),
@@ -598,20 +600,19 @@ async def prepare_video(
     v_codec = str(video_stream.get("codec_name", "")).casefold()
     width = int(video_stream.get("width") or 0)
     height = int(video_stream.get("height") or 0)
-    fps = _parse_fps(video_stream.get("avg_frame_rate")) or _parse_fps(
-        video_stream.get("r_frame_rate")
+    fps = max(
+        _parse_fps(video_stream.get("avg_frame_rate")),
+        _parse_fps(video_stream.get("r_frame_rate")),
     )
+    tag = str(video_stream.get("codec_tag_string", "")).casefold()
     a_codec = str(audio_stream.get("codec_name", "")).casefold() if audio_stream else ""
 
-    container_ok = any(token in format_name for token in ("mp4", "mov")) and not (
-        await asyncio.to_thread(_looks_like_fmp4, resolved)
-    )
-    compliant = (
-        container_ok
-        and v_codec in _SUPPORTED_VIDEO_CODECS
+    compatible_streams = (
+        v_codec in _SUPPORTED_VIDEO_CODECS
         and 0 < width <= VIDEO_MAX_WIDTH
         and 0 < height <= VIDEO_MAX_HEIGHT
-        and (fps <= 0 or fps <= VIDEO_MAX_FPS + 0.5)
+        and 0 < fps <= VIDEO_MAX_FPS
+        and tag in ({"avc1"} if v_codec == "h264" else {"hvc1", "hev1"})
         and a_codec in _SUPPORTED_AUDIO_CODECS
     )
 
@@ -620,13 +621,34 @@ async def prepare_video(
     cover_path = _temp_path(media_root, ".jpg")
     cleanup.append(cover_path)
     try:
-        if not compliant:
+        # 10531 needs a local MP4, even when the source was a MOV. Rewrap
+        # compatible streams (including fragmented MP4) without quality loss.
+        brand = str(probe["format"].get("tags", {}).get("major_brand", "")).strip()
+        if compatible_streams and (
+            resolved.suffix.lower() != ".mp4"
+            or "mp4" not in format_name.split(",")
+            or brand == "qt"
+            or await asyncio.to_thread(_looks_like_fmp4, resolved)
+        ):
+            remuxed = _temp_path(media_root, ".mp4")
+            cleanup.append(remuxed)
+            try:
+                await tool_runner(
+                    "ffmpeg", "-y", "-i", str(resolved), "-map", "0:V:0",
+                    "-map", "0:a:0?", "-c", "copy", "-movflags", "+faststart", str(remuxed),
+                )
+                if not remuxed.is_file() or not remuxed.stat().st_size:
+                    raise VxApiMediaError("empty remuxed MP4")
+                final_video = remuxed
+            except VxApiMediaError:
+                compatible_streams = False
+        if not compatible_streams:
             transcoded = _temp_path(media_root, ".mp4")
             cleanup.append(transcoded)
             scale_filter = (
                 f"scale='min({VIDEO_MAX_WIDTH},iw)':'min({VIDEO_MAX_HEIGHT},ih)'"
                 ":force_original_aspect_ratio=decrease,"
-                "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"
             )
             encoders = await _resolve_h264_encoders(tool_runner, h264_encoders)
             last_error: VxApiMediaError | None = None
@@ -636,6 +658,8 @@ async def prepare_video(
                     "-y",
                     "-i",
                     str(resolved),
+                    "-map", "0:V:0",
+                    "-map", "0:a:0?",
                     "-vf",
                     scale_filter,
                     "-r",
@@ -668,27 +692,23 @@ async def prepare_video(
                 raise last_error
             final_video = transcoded
 
-        await tool_runner(
-            "ffmpeg",
-            "-y",
-            "-ss",
-            "0",
-            "-i",
-            str(final_video),
-            "-frames:v",
-            "1",
-            "-q:v",
-            "3",
-            str(cover_path),
-        )
-        if not cover_path.is_file() or cover_path.stat().st_size <= 0:
-            raise VxApiMediaError("video cover extraction produced an empty file")
+        # Only the CDN route requires a separately extracted JPEG. The local
+        # video command accepts a validated 720p MP4 without a separate cover.
+        try:
+            await tool_runner(
+                "ffmpeg", "-y", "-i", str(final_video), "-map", "0:V:0",
+                "-frames:v", "1", "-q:v", "3", str(cover_path),
+            )
+            if not cover_path.is_file() or cover_path.stat().st_size <= 0:
+                raise VxApiMediaError("empty video cover")
+        except (MediaError, OSError):
+            cover_path = None
         return PreparedVxVideo(
             video_path=final_video,
             cover_path=cover_path,
             play_length=max(1, math.ceil(duration)),
             video_length=final_video.stat().st_size,
-            cover_length=cover_path.stat().st_size,
+            cover_length=cover_path.stat().st_size if cover_path else 0,
             cleanup_paths=tuple(cleanup),
         )
     except BaseException:

@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 import re
 import time
-from typing import Any
+from typing import Any, NamedTuple
+from urllib.parse import parse_qsl, urlsplit
 import xml.etree.ElementTree as ET
 
 from .event_normalizer import (
@@ -60,6 +61,121 @@ def _split_group_raw_prefix(raw_msg: str) -> tuple[str, str]:
     if match is None:
         return "", raw_msg
     return match.group(1).strip(), raw_msg[match.end() :]
+
+
+class IncomingPayment(NamedTuple):
+    chat: str
+    number: str
+    stamp: int
+    native_url: str = ""
+    invalid_time: str = ""
+
+
+def _transfer_fields(pay, sender, room, account, stamp) -> IncomingPayment | None:
+    """10900 only accepts an original, pending transfer addressed to this login."""
+    def values(*names):
+        return [(node.text or "").strip() if not len(node) else None
+                for node in pay if node.tag in names]
+
+    # Never use a receipt, refund, a 32-digit transcationid or a packet URL.
+    subtype = values("paysubtype")
+    if subtype != ["1"]:
+        return None
+    if values("sendid", "nativeurl"):
+        return None
+    ids, expiries = values("transferid"), values("invalidtime")
+    if (len(ids) != 1 or not re.fullmatch(r"[0-9]{31}", ids[0] or "")
+            or len(expiries) != 1 or not re.fullmatch(r"[1-9][0-9]{9}", expiries[0] or "")
+            or int(expiries[0]) <= max(stamp, time.time())):
+        return None
+    payers = values("payer_username", "payerusername")
+    receivers = values("receiver_username", "receiverusername")
+    if payers and payers != [sender]:
+        return None
+    # A group event's to_wxid identifies the local session, NOT the payee.
+    if (room or receivers) and receivers != [account]:
+        return None
+    return IncomingPayment(room or sender, ids[0], stamp, invalid_time=expiries[0])
+
+
+def payment_fields(payload: Mapping[str, Any], account: str) -> IncomingPayment | None:
+    """Validate the native 2001 envelope before dispatching by app message type."""
+    data = payload.get("data")
+    if type(payload.get("type")) is not int or payload["type"] != 2001 or not isinstance(data, dict):
+        return None
+    sender, room = data.get("from_wxid"), data.get("room_wxid")
+    raw, stamp, source = data.get("raw_msg"), data.get("create_time"), data.get("new_msg_id")
+    if (
+        type(data.get("wx_type")) is not int or data["wx_type"] != 49 or data.get("self_sent") is not False
+        or not account or data.get("to_wxid") != account or sender == account
+        or not isinstance(sender, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", sender)
+        or _is_ignored_private_sender(sender)
+        or not isinstance(room, str) or (room and not re.fullmatch(r"[0-9]{1,32}@chatroom", room))
+        or not isinstance(source, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", source)
+        or int(source) >= 1 << 64 or type(stamp) is not int or not isinstance(raw, str) or len(raw) > 65536
+        or data.get("msg") or "<!" in raw.replace("<![CDATA[", "")
+        or any(scope.get(key) for scope in (payload, data) for key in (
+            "is_history", "history", "is_replay", "replay", "is_forward", "forwarded",
+            "is_forwarded", "forward", "is_quote", "quoted", "is_sync", "is_offline", "is_quoted",
+        ))
+    ):
+        return None
+    prefix, xml = _split_group_raw_prefix(raw)
+    if prefix and (not room or prefix != sender):
+        return None
+    try:
+        root = ET.fromstring(xml.strip())
+    except (ET.ParseError, ValueError, LookupError):
+        return None
+    if root.tag != "msg" or any(node.tag in {
+        "refermsg", "recorditem", "recordinfo", "forwardmsg",
+    } for node in root.iter()):
+        return None
+    if any((node.text or "").strip() not in ("", "0") or len(node) for node in root.iter("forwardflag")):
+        return None
+
+    def single(parent, tag):
+        nodes = parent.findall(tag)
+        return nodes[0] if len(nodes) == 1 else None
+
+    def field(parent, tag):
+        node = single(parent, tag)
+        return (node.text or "").strip() if node is not None and not len(node) else ""
+
+    app = single(root, "appmsg")
+    if app is None or field(app, "type") not in ("2000", "2001"):
+        return None
+    pay = single(app, "wcpayinfo")
+    if (pay is None or len(root.findall(".//appmsg")) != 1
+            or len(root.findall(".//wcpayinfo")) != 1
+            or any((node.text or "").strip() not in ("", sender)
+                   for node in root.iter("fromusername"))):
+        return None
+    if field(app, "type") == "2000":
+        return _transfer_fields(pay, sender, room, account, stamp)
+    if any((node.text or "").strip() or len(node) for node in root.iter("transferid")):
+        return None
+    number, native = field(pay, "sendid"), field(pay, "nativeurl")
+    if (not re.fullmatch(r"[0-9]{8,64}", number) or len(native) > 4096
+            or not native.startswith("wxpay://c2cbizmessagehandler/hongbao/receivehongbao?")
+            or re.search(r"[\x00-\x20#\\]", native)):
+        return None
+    try:
+        query = parse_qsl(urlsplit(native).query, keep_blank_values=True, max_num_fields=64)
+    except ValueError:
+        return None
+    if [(k, v) for k, v in query if k.casefold() == "sendid"] != [("sendid", number)]:
+        return None
+    return IncomingPayment(room or sender, number, stamp, native_url=native)
+
+
+def red_packet_fields(
+    payload: Mapping[str, Any], account: str
+) -> tuple[str, str, str, int] | None:
+    payment = payment_fields(payload, account)
+    if payment is None or not payment.native_url:
+        return None
+    return payment.chat, payment.number, payment.native_url, payment.stamp
 
 
 def _revoke_target(xml: str) -> tuple[str, str]:

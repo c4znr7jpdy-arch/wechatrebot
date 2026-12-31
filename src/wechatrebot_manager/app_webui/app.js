@@ -817,8 +817,7 @@
     if (page !== "history") {
       const ctxMenu = $("#historyContextMenu");
       if (ctxMenu) ctxMenu.hidden = true;
-      const profileCard = $("#senderProfileCard");
-      if (profileCard) profileCard.hidden = true;
+      closeSenderProfileCard();
     }
     if (page === "moments") void moments.enter();
     await subscription.onNavigate(page);
@@ -1666,10 +1665,6 @@
     getCoreSettings: () => coreSettings,
   });
 
-  const moments = createPageController("createMoments", {
-    $, $$, state, api, toast, escapeHtml, icon, avatarMarkup, bindAvatarFallbacks, openModelSettings,
-  });
-
   const contactProfile = createPageController("createContactProfile", {
     api: (...args) => api(...args), avatarMarkup, bindAvatarFallbacks, copyText, escapeHtml, state,
   });
@@ -1708,7 +1703,7 @@
     updatePolicyToggle: (...args) => updatePolicyToggle(...args),
   });
 
-  const { canEditHistory, handleHistoryActionDenied, invalidateHistoryState, loadConversations, loadOlderMessages, pollHistory, refreshHistoryRecords, renderHistoryAccountGate, selectConversation, setHistoryActionsEnabled, suspendHistoryReads, updateHistoryMessageScrollPosition } = createPageController("createMessageHistory", {
+  const { canEditHistory, openSenderProfileCard, closeSenderProfileCard, handleHistoryActionDenied, invalidateHistoryState, loadConversations, loadOlderMessages, pollHistory, refreshHistoryRecords, renderHistoryAccountGate, selectConversation, setHistoryActionsEnabled, suspendHistoryReads, updateHistoryMessageScrollPosition } = createPageController("createMessageHistory", {
     $,
     $$,
     HISTORY_MESSAGE_CACHE_LIMIT,
@@ -1757,6 +1752,11 @@
     state,
     toast: (...args) => toast(...args),
     updatePolicyToggle: (...args) => updatePolicyToggle(...args),
+  });
+
+  const moments = createPageController("createMoments", {
+    $, $$, state, api, toast, escapeHtml, icon, avatarMarkup, bindAvatarFallbacks, openModelSettings,
+    openSenderProfileCard, closeSenderProfileCard,
   });
 
   const { SCHEDULED_ACTIONS, guardScheduledDraft, invalidateScheduledContext, invalidateAgentSchedules, loadSchedules, openScheduledEditor, openScheduledForChat, openScheduledFromFeature, renderScheduledEditor, renderScheduledTasks, scheduledTimeText } = createPageController("createScheduledTasks", {

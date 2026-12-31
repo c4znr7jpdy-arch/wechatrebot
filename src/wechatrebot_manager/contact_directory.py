@@ -235,6 +235,9 @@ class ContactDirectoryService(GroupDirectoryService):
             account,
             f"/api/manager/contacts/{quote(contact_id, safe='')}",
         )
+        if data.get("not_friend") is True and data.get("item") is None:
+            # A group member need not be a friend. Do not cache a placeholder.
+            return data
         item = self._public_contact(data.get("item"))
         if item is None or item.get("user_id") != contact_id:
             raise GroupDirectoryError("联系人详情格式不正确，请稍后重试。")

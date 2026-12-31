@@ -1,7 +1,8 @@
 /* Account-scoped Moments UI. Only business methods are exposed by the shell. */
 window.createMoments = function (helpers) {
   "use strict";
-  const {$, $$, state, api, toast, escapeHtml: esc, icon, avatarMarkup, bindAvatarFallbacks, openModelSettings} = helpers;
+  const {$, $$, state, api, toast, escapeHtml: esc, icon, avatarMarkup, bindAvatarFallbacks,
+    openModelSettings, openSenderProfileCard, closeSenderProfileCard} = helpers;
   const page = $("#page-moments");
   const view = $("#momView");
   const dialog = $("#momDialog");
@@ -24,6 +25,7 @@ window.createMoments = function (helpers) {
   const selected = new Set();
   const addedLikes = new Set();
   const comments = new Map();
+  const batchResults = new Map();
   const uploads = [];
   let draft = "";
 
@@ -74,15 +76,128 @@ window.createMoments = function (helpers) {
     const video = media(p.video, true);
     const cover = media(p.cover);
     if (video) return `<video controls preload="none" ${cover ? `poster="${esc(cover)}"` : ""} src="${esc(video)}"></video>`;
-    if (p.video || Number(p.type) === 15) {
-      return `${cover ? `<img class="mom-cover" src="${esc(cover)}" alt="视频封面">` : ""}<small>视频暂时无法播放</small>`;
+    const movie = p.video || Number(p.type) === 15;
+    const count = Math.min(movie ? 1 : 9, Math.max(Number(p.media_count) || 0,
+      movie ? Number(!!cover) : Array.isArray(p.images) ? p.images.length : 0));
+    const note = movie ? "<small>视频暂时无法播放</small>" : "";
+    if (!count) return note || (p.media_error || Number(p.type) === 1 ? "<small>图片暂时无法查看</small>" : "");
+    return `<div class="mom-gallery" data-count="${count}">${Array.from({length:count}, (_,i) =>
+      `<button type="button" disabled data-index="${i}" aria-label="${movie ? "视频封面" : `放大图片 ${i+1}`}"><small>加载中…</small></button>`
+    ).join("")}</div>${note}`;
+  }
+
+  // Only visible previews enter the queue. A redraw can reuse the same in-flight
+  // read, but neither a detached node nor a previous login can receive its result.
+  const previews = new Map();
+  const reading = new Map();
+  const queue = new Set();
+  let pendingOriginal = null;
+  let active = 0;
+  let cacheSize = 0;
+  const observer = new IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting && view.contains(target)) queue.add(target);
+      else queue.delete(target);
     }
-    const images = (Array.isArray(p.images) ? p.images : []).slice(0, 9);
-    if (!images.length) return p.media_error || Number(p.type) === 1 ? "<small>图片暂时无法查看</small>" : "";
-    return `<div class="mom-gallery" data-count="${images.length}">${images.map((img, i) => {
-      const src = media(img);
-      return src ? `<button type="button" data-mom="zoom" aria-label="放大图片 ${i + 1}"><img src="${esc(src)}" loading="lazy" decoding="async" alt="图片 ${i + 1}"></button>` : "<small>图片加载失败</small>";
-    }).join("")}</div>`;
+    pump();
+  }, {root:view, rootMargin:"160px 0px"});
+
+  function clearQueue() {
+    observer.disconnect();
+    queue.clear();
+    pendingOriginal = null;
+  }
+
+  async function readImage(p, index, original) {
+    const n = session;
+    const key = JSON.stringify([n,id(p),index,original]);
+    if (previews.has(key)) return previews.get(key);
+    if (reading.has(key)) return reading.get(key);
+    const task = (async () => {
+      const existing = media(p.video || Number(p.type) === 15 ? p.cover : p.images?.[index]);
+      let src = original ? "" : existing;
+      if (!src && index < p.media_count) {
+        const result = await request("image", {feed_id:id(p), index, original});
+        src = media(result.image);
+      }
+      if (!src) throw new Error("图片不可用");
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      if (!original && !existing && n === session) {
+        previews.set(key, src);
+        cacheSize += src.length;
+        while (cacheSize > 12 * 1024 * 1024 || previews.size > 120) {
+          const oldest = previews.keys().next().value;
+          cacheSize -= previews.get(oldest).length;
+          previews.delete(oldest);
+        }
+      }
+      return src;
+    })();
+    reading.set(key, task);
+    try { return await task; }
+    finally { reading.delete(key); }
+  }
+
+  async function displayImage(slot, original) {
+    const n = session;
+    const p = posts.get(slot.closest("[data-feed]").dataset.feed);
+    const index = Number(slot.dataset.index);
+    const valid = () => current(n) && slot.isConnected && (!original || dialog.open);
+    try {
+      const src = await readImage(p, index, original);
+      if (!valid()) return;
+      if (original) {
+        slot.src = src;
+        $(".mom-original",dialog).textContent = "";
+      } else {
+        const img = new Image();
+        img.src = src;
+        const label = p.video || Number(p.type) === 15 ? "视频封面" : `放大图片 ${index+1}`;
+        img.alt = label;
+        slot.setAttribute("aria-label", label);
+        slot.replaceChildren(img);
+        slot.dataset.mom = "zoom";
+        slot.disabled = false;
+      }
+    } catch {
+      if (!valid()) return;
+      if (original) {
+        $(".mom-original",dialog).textContent = "原图暂不可用，正在显示预览图。";
+      } else {
+        slot.innerHTML = "<small>加载失败，点击重试</small>";
+        slot.dataset.mom = "retry";
+        slot.setAttribute("aria-label", `重试加载图片 ${index+1}`);
+        slot.disabled = false;
+      }
+    }
+  }
+
+  function pump() {
+    while ((pendingOriginal || queue.size) && active < 3) {
+      const original = !!pendingOriginal;
+      const slot = pendingOriginal || queue.values().next().value;
+      pendingOriginal = null;
+      queue.delete(slot);
+      observer.unobserve(slot);
+      if (!slot.isConnected || (original && !dialog.open)) continue;
+      ++active;
+      void displayImage(slot, original).finally(() => { --active; pump(); });
+    }
+  }
+
+  function zoom(p, button) {
+    const index = Number(button.dataset.index);
+    const original = index < p.media_count && !p.video && Number(p.type) !== 15;
+    showDialog("查看图片", `<img class="mom-large" alt="朋友圈图片" data-feed="${esc(id(p))}" data-index="${index}">
+      <small class="mom-original" role="status">${original ? "正在读取原图…" : ""}</small>`);
+    const img = $(".mom-large",dialog);
+    img.src = $("img",button).src;
+    if (original) {
+      pendingOriginal = img;
+      pump();
+    }
   }
 
   function social(p) {
@@ -99,12 +214,17 @@ window.createMoments = function (helpers) {
       ${text ? `<section>${text}</section>` : ""}</div>` : "";
   }
 
+  function profileButton(p) {
+    return `<button type="button" class="mom-photo" data-mom="profile" ${p.wxid ? "" : "disabled"}
+      aria-haspopup="dialog" aria-label="查看${esc(name(p))}的资料">
+      ${avatarMarkup("mom-avatar", name(p), media(p.avatar))}
+    </button>`;
+  }
+
   function card(p) {
     const canOpen = p.wxid && !author;
     return `<article class="mom-entry" data-feed="${esc(id(p))}">
-      <button type="button" class="mom-photo" data-mom="author" ${canOpen ? "" : "disabled"} aria-label="${esc(name(p))}的朋友圈">
-        ${avatarMarkup("mom-avatar", name(p), media(p.avatar))}
-      </button>
+      ${profileButton(p)}
       <div class="mom-detail">
         ${button("author", name(p), "", `class="mom-name" ${canOpen ? "" : "disabled"}`)}
         ${p.text ? `<p class="mom-copy">${esc(p.text)}</p>` : ""}
@@ -147,28 +267,69 @@ window.createMoments = function (helpers) {
       <div class="mom-end">${more ? button("next", "加载更多", "chevron-down") : "已显示全部动态"}</div></div>`;
     bindAvatarFallbacks(view);
     view.scrollTop = y;
+    $$(".mom-gallery button",view).forEach(slot => observer.observe(slot));
   }
 
   function setting(key, label, value) {
-    return `<label class="mom-row"><span>${label}</span><span class="wechat-switch"><input type="checkbox" name="${key}" ${value ? "checked" : ""}>
-      <span class="wechat-switch-track"></span></span></label>`;
+    return `<label class="mom-row"><span>${label}</span><span class="mom-switch-control"><span class="mom-switch-state">${value ? "已启用" : "已关闭"}</span><span class="wechat-switch"><input type="checkbox" name="${key}" ${value ? "checked" : ""}>
+      <span class="wechat-switch-track"></span></span></span></label>`;
+  }
+
+  function modelOptions() {
+    const settings = status?.settings || {};
+    const main = status?.default_model || {};
+    const mainName = String(main.name || main.id || "尚未设置").trim();
+    const selectedModel = String(settings.model_id || "");
+    const entries = Array.isArray(status?.models) ? status.models : [];
+    const options = [`<option value="" selected>跟随聊天模型（${esc(mainName)}）</option>`];
+    const seen = new Set();
+    for (const item of entries) {
+      const modelId = String(item?.id || "").trim();
+      const modelName = String(item?.name || modelId).trim();
+      if (!modelId || seen.has(modelId) || (modelId === main.id && selectedModel !== modelId)) continue;
+      seen.add(modelId);
+      options.push(`<option value="${esc(modelId)}" ${selectedModel === modelId ? "selected" : ""}>${esc(modelName)}</option>`);
+    }
+    if (selectedModel && !seen.has(selectedModel) && selectedModel !== String(main.id || "").trim()) {
+      options.push(`<option value="${esc(selectedModel)}" selected>原模型已移除，请重新选择</option>`);
+    }
+    if (selectedModel) options[0] = `<option value="">跟随聊天模型（${esc(mainName)}）</option>`;
+    return options.join("");
+  }
+
+  function batchResultMarkup(p) {
+    const result = batchResults.get(id(p));
+    return result ? `<small class="mom-result ${esc(result.kind)}" role="status">${esc(result.text)}</small>` : "";
+  }
+
+  function setBatchResult(p, kind, text) {
+    batchResults.set(id(p), {kind, text});
+    const row = $$(".mom-check", view).find(item => item.dataset.feed === id(p));
+    if (!row) return;
+    const result = $(".mom-result", row);
+    if (result) {
+      result.className = `mom-result ${kind}`;
+      result.textContent = text;
+    } else {
+      $("label span", row)?.insertAdjacentHTML("beforeend", batchResultMarkup(p));
+    }
   }
 
   function renderAutomation(y = 0) {
     const s = status.settings || {};
-    const main = status.default_model || {};
     const targets = Array.from(posts.values()).filter(eligible);
-    const rows = targets.map(p => `<label class="mom-check" data-feed="${esc(id(p))}">
-      <input type="checkbox" ${selected.has(id(p)) ? "checked" : ""} aria-label="选择${esc(name(p))}的动态">
-      ${avatarMarkup("mom-avatar", name(p), media(p.avatar))}
-      <span><b>${esc(name(p))}</b><small>${esc(p.text || (p.video || Number(p.type) === 15 ? "[视频]" : "[图片]"))}</small></span>
-      <small>${p.like_flag ? "已赞" : "未赞"}</small></label>`).join("");
+    const rows = targets.map((p,i) => `<div class="mom-check" data-feed="${esc(id(p))}">
+      <input id="momCheck${i}" type="checkbox" ${selected.has(id(p)) ? "checked" : ""} aria-label="选择${esc(name(p))}的动态">
+      ${profileButton(p)}
+      <label for="momCheck${i}"><span><b>${esc(name(p))}</b><small>${esc(p.text || (p.video || Number(p.type) === 15 ? "[视频]" : "[图片]"))}</small>${batchResultMarkup(p)}</span>
+      <small>${p.like_flag ? "已赞" : "未赞"}</small></label></div>`).join("");
     view.innerHTML = `<div class="mom-auto">
       <form class="mom-box" id="momSettings">
         <h3>有新朋友圈时</h3>
         ${setting("auto_like", "自动点赞", s.auto_like)}
         ${setting("auto_comment", "自动评论", s.auto_comment)}
-        <div class="mom-row"><span>默认主模型</span><b>${esc(main.name || main.id || "尚未设置")}</b></div>
+        <label class="mom-row mom-model-row"><span>默认模型</span>
+          <select name="model_id" aria-label="评论使用模型">${modelOptions()}</select></label>
         <div class="mom-row">${button("models", "管理模型", "", 'class="mom-link"')}
           <button class="button primary small" type="submit">保存设置</button></div>
         <small>仅处理开启后的新动态。自动评论会把动态内容发给模型，并直接发表回复。</small>
@@ -217,8 +378,14 @@ window.createMoments = function (helpers) {
     header();
     if (!current(n)) return empty("请先登录微信，再打开朋友圈。");
     fetching = true;
-    if (!append) empty(tab === "feed" ? "正在读取朋友圈…" : "正在读取自动化设置…");
-    else $("[data-mom=next]", view).disabled = true;
+    if (!append) clearQueue();
+    const preserveAutomation = tab === "automation" && refresh && Boolean($("#momSettings", view));
+    if (!append) {
+      if (!preserveAutomation) empty(tab === "feed" ? "正在读取朋友圈…" : "正在读取自动化设置…");
+    } else {
+      const nextButton = $("[data-mom=next]", view);
+      if (nextButton) nextButton.disabled = true;
+    }
     try {
       if (tab === "automation") {
         const result = await request("status");
@@ -241,11 +408,16 @@ window.createMoments = function (helpers) {
           for (const feed of addedLikes) if (posts.has(feed) && !posts.get(feed).like_flag) addedLikes.delete(feed);
         }
       }
+      if (append) clearQueue();
       if (tab === "automation") renderAutomation(y);
       else renderFeed(y);
     } catch (e) {
       if (ticket !== revision || !current(n)) return;
-      if (tab === "automation" && status && !populated) {
+      if (tab === "automation" && preserveAutomation) {
+        receipt = message(e);
+        const note = $(".mom-note", view);
+        if (note) note.textContent = receipt;
+      } else if (tab === "automation" && status && !populated) {
         receipt = message(e);
         renderAutomation(y);
       } else if (append) {
@@ -326,12 +498,24 @@ window.createMoments = function (helpers) {
       void run(async n => {
         let ok = 0;
         const failures = [];
+        const modelId = $("#momSettings select[name=model_id]", view)?.value || "";
+        if (action === "batchComment") {
+          batchResults.clear();
+          $$(".mom-result",view).forEach(result => result.remove());
+          list.forEach(p => setBatchResult(p, "pending", "等待处理"));
+        }
         for (const p of list) {
           if (!current(n) || tab !== "automation") break;
           const note = $(".mom-note",view);
           if (note) note.textContent = `正在处理 ${ok+failures.length+1} / ${list.length}`;
+          if (action === "batchComment") setBatchResult(p, "running", "正在生成评论…");
           try {
-            if (action === "batchComment") await request("comment_auto",identity(p));
+            if (action === "batchComment") {
+              const result = await request("comment_auto", {...identity(p),model_id:modelId});
+              if (!current(n)) return;
+              if (result.pending || result.sent === false) throw new Error(result.message || "发送结果待确认，请先查看动态。");
+              setBatchResult(p, "success", "已完成");
+            }
             else {
               const liked = action === "batchLike";
               await request("like",{...identity(p),liked});
@@ -341,12 +525,22 @@ window.createMoments = function (helpers) {
             }
             ok++;
           } catch(e) {
-            failures.push(`${name(p)}：${message(e)}`);
+            if (!current(n)) return;
+            const reason = message(e);
+            failures.push(`${name(p)}：${reason}`);
+            if (action === "batchComment") setBatchResult(p, "failure", `失败：${reason}`);
           }
         }
         if (!current(n)) return;
         receipt = `已完成 ${ok} 条${failures.length ? `，未完成 ${failures.length} 条\n${failures.join("\n")}` : ""}`;
-        if (action === "batchComment") selected.clear();
+        if (action === "batchComment") {
+          selected.clear();
+          $$(".mom-check input", view).forEach(input => { input.checked = false; });
+          selection();
+          const note = $(".mom-note", view);
+          if (note) note.textContent = `已完成 ${ok} 条${failures.length ? `，未完成 ${failures.length} 条` : ""}`;
+          return;
+        }
         await load({refresh:true,y:view.scrollTop});
       });
     };
@@ -372,7 +566,10 @@ window.createMoments = function (helpers) {
     } else if (action === "refresh") void load({refresh:true});
     else if (action === "next" && more && !fetching) void load({append:true,y:view.scrollTop});
     else if (action === "models") void openModelSettings();
-    else if (action === "author" && p && !author) {
+    else if (action === "profile" && p?.wxid) {
+      e.stopPropagation();
+      void openSenderProfileCard({user_id:p.wxid, nickname:name(p), avatar:media(p.avatar)}, b);
+    } else if (action === "author" && p && !author) {
       feedScroll = view.scrollTop;
       snapshot = {posts,cursor,token,more,populated};
       author = name(p);
@@ -380,9 +577,13 @@ window.createMoments = function (helpers) {
       populated = false;
       posts = new Map();
       void load({wxid:authorId});
-    } else if (action === "zoom") {
-      showDialog("查看图片", `<img class="mom-large" alt="朋友圈图片" src="${esc($("img",b).src)}">`);
-    } else if (action === "actions") b.setAttribute("aria-expanded",String(expanded !== b));
+    } else if (action === "retry" && p) {
+      b.disabled = true;
+      b.innerHTML = "<small>加载中…</small>";
+      queue.add(b);
+      pump();
+    } else if (action === "zoom" && p) zoom(p,b);
+    else if (action === "actions") b.setAttribute("aria-expanded",String(expanded !== b));
     else if (action === "like" && p) {
       void run(async n => {
         await request("like",{...identity(p),liked:!p.like_flag});
@@ -418,7 +619,11 @@ window.createMoments = function (helpers) {
     const form = e.target;
     if (form.id === "momSettings") {
       const fields = form.elements;
-      const settings = {auto_like:fields.auto_like.checked,auto_comment:fields.auto_comment.checked};
+      const settings = {
+        auto_like: fields.auto_like.checked,
+        auto_comment: fields.auto_comment.checked,
+        model_id: String(fields.model_id?.value || ""),
+      };
       void run(async n => {
         await request("save_settings",settings);
         if (!current(n)) return;
@@ -441,6 +646,10 @@ window.createMoments = function (helpers) {
 
   page.addEventListener("input",e => {
     const el = e.target;
+    if (el.matches('#momSettings input[name="auto_like"],#momSettings input[name="auto_comment"]')) {
+      const stateLabel = $(".mom-switch-state", el.closest(".mom-switch-control"));
+      if (stateLabel) stateLabel.textContent = el.checked ? "已启用" : "已关闭";
+    }
     if (el.id === "momDraft") draft = el.value;
     if (el.closest(".mom-reply")) comments.set(el.closest("[data-feed]").dataset.feed,el.value);
     if (el.matches("[data-all],.mom-check input")) {
@@ -459,12 +668,17 @@ window.createMoments = function (helpers) {
 
   function reset() {
     ++session; ++revision;
+    clearQueue();
+    if (state.activePage === "moments") closeSenderProfileCard();
+    previews.clear();
+    reading.clear();
+    cacheSize = 0;
     pending = fetching = populated = more = false;
     cursor = token = author = authorId = draft = receipt = "";
     feedScroll = 0;
     uploads.length = 0;
     status = snapshot = null;
-    posts.clear(); selected.clear(); addedLikes.clear(); comments.clear();
+    posts.clear(); selected.clear(); addedLikes.clear(); comments.clear(); batchResults.clear();
     page.removeAttribute("aria-busy");
     if (dialog.open) dialog.close();
     dialog.replaceChildren(); view.replaceChildren();
@@ -477,6 +691,8 @@ window.createMoments = function (helpers) {
     enter() { return load({y: tab === "feed" ? feedScroll : 0}); },
     leave() {
       ++revision;
+      clearQueue();
+      closeSenderProfileCard();
       remember();
       authorId = "";
       fetching = false;

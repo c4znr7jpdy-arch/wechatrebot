@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import logging
 from pathlib import Path
@@ -12,7 +13,8 @@ import tempfile
 import threading
 import time
 from contextlib import closing
-from urllib.parse import urlsplit
+from typing import NamedTuple
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import build_opener, ProxyHandler, Request
 from xml.etree import ElementTree as ET
 
@@ -23,8 +25,8 @@ from .licensing.protocol import FREE_MODEL_MARKER
 _LOG = logging.getLogger(__name__)
 _LIMIT = 24 * 1024 * 1024
 _CHAT = frozenset(("room", "add", "notice", "rename", "pin", "fold"))
-_MOMENTS = frozenset(("status", "save_settings", "feed", "like", "comment", "publish", "comment_auto"))
-_DEFAULT = {"auto_like": False, "auto_comment": False}
+_MOMENTS = frozenset(("status", "save_settings", "feed", "image", "like", "comment", "publish", "comment_auto"))
+_DEFAULT = {"auto_like": False, "auto_comment": False, "model_id": ""}
 
 
 class SocialError(ValueError):
@@ -54,21 +56,78 @@ def _people(items):
     )} for row in items[:500] if isinstance(row, dict)]
 
 
+_CDN = frozenset({"mmsns.qpic.cn", "mmsns.qlogo.cn", "szmmsns.qpic.cn", "shmmsns.qpic.cn",
+                  "vweixinsns.tc.qq.com", "wx.qlogo.cn"})
+_PICTURE_LIMIT = 12 * 1024 * 1024
+
+
+class _Source(NamedTuple):
+    url: str
+    key: str = ""
+    size: int = 0
+
+
+def _trusted_url(value, hosts):
+    # Older timelines and contact directories still use http. Never send the
+    # original request or any media credentials over an unencrypted transport.
+    value = value.strip()
+    if len(value) > 8192 or re.search(r"[\x00-\x20\\\x7f]", value):
+        return ""
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        port = {"http": 80, "https": 443}.get(parts.scheme)
+        if not port or host not in hosts or parts.netloc.lower() not in {host, f"{host}:{port}"}:
+            return ""
+    except ValueError:
+        return ""
+    return urlunsplit(("https", host, parts.path, parts.query, ""))
+
+
+def _portrait(value):
+    value = str(value or "").strip()
+    if len(value) <= 256*1024 and re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+", value):
+        return value
+    return _trusted_url(value, {"wx.qlogo.cn"})
+
+
+def _source(node):
+    if node is None:
+        return _Source("")
+    url = (node.text or "").strip().replace("&amp;", "&")
+    token, index = node.get("token"), node.get("enc_idx")
+    if token and index and re.fullmatch(r"[0-9]+", index):
+        if not re.search(r"[?&]token=", url):
+            url += ("&" if "?" in url else "?") + "token=" + quote(token, safe="%")
+        if not re.search(r"[?&]idx=", url):
+            url += "&idx=" + index
+    if len(url) > 8192:
+        return _Source("")
+    return _Source(url, (node.get("key") or "")[:32], _integer(node.get("enclen")))
+
+
 def _normalize(item):
     xml = str(item.get("xml") or "")
     tree = ET.Element("TimelineObject")
-    if xml and len(xml) < 1024*1024 and "<!" not in xml.replace("<![CDATA[", ""):
+    if xml and len(xml) < 1024 * 1024 and not re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I):
         try:
-            tree = ET.fromstring(xml)
-        except ET.ParseError:
+            # Keep valid XML intact; some timelines contain bare & in CDN queries.
+            try:
+                tree = ET.fromstring(xml)
+            except ET.ParseError:
+                tree = ET.fromstring(re.sub(r"&(?!#\d+;|#x[\da-fA-F]+;|[a-zA-Z]+;)", "&amp;", xml))
+            for el in tree.iter():
+                el.tag = el.tag.rsplit("}", 1)[-1]
+        except (ET.ParseError, ValueError, LookupError):
             pass
-    fid = str(item.get("feed_id") or item.get("id") or tree.findtext("id") or "")
+    fid = str(item.get("feed_id") or item.get("id") or tree.findtext("id") or "").strip()
     if not re.fullmatch(r"[0-9]+|0x[0-9A-Fa-f]+", fid):
         return None
-    author = str(item.get("wxid") or item.get("user_name") or tree.findtext(".//username") or "")
+    author = str(item.get("wxid") or item.get("user_name") or tree.findtext(".//username") or "").strip()
     stamp = _integer(item.get("create_time") or tree.findtext(".//createTime"))
-    kind = _integer(item.get("type") or tree.findtext(".//contentStyle"))
-    media = [(x.findtext("url") or "", x.findtext("thumb") or "") for x in tree.findall(".//mediaList/media")]
+    kind = _integer(item.get("type")) or _integer(tree.findtext(".//contentStyle"))
+    media = [(_source(x.find("url")), _source(x.find("thumb")))
+             for x in tree.findall(".//mediaList/media")[:10]]
     return {
         "feed_id": fid, "wxid": author, "nickname": str(item.get("nickname") or author),
         "text": str(item.get("text") or item.get("content_desc") or tree.findtext(".//contentDesc") or "")[:10000],
@@ -76,26 +135,51 @@ def _normalize(item):
         "is_ad": bool(item.get("is_ad") or item.get("ad_id")),
         "like_flag": item.get("like_flag") in (True, 1), "like_count": _integer(item.get("like_count")),
         "likes": _people(item.get("likes")), "comments": _people(item.get("comments")),
+        "avatar": _portrait(item.get("avatar") or item.get("head_img_url")),
         "_media": media, "images": [], "video": "", "cover": "",
     }
 
 
-def _media(url, video=False):
-    parsed = urlsplit(url)
-    host = (parsed.hostname or "").lower()
-    if (parsed.scheme != "https" or parsed.port not in (None, 443) or parsed.username or parsed.password
-            or host not in {"mmsns.qpic.cn", "mmsns.qlogo.cn", "szmmsns.qpic.cn",
-                            "shmmsns.qpic.cn", "vweixinsns.tc.qq.com", "wx.qlogo.cn"}):
+def _is_picture(raw):
+    return (raw.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a"))
+            or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"))
+
+
+def _picture(raw, preview):
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG", "WEBP", "GIF")) as picture:
+            if picture.width * picture.height > 32_000_000:
+                raise ValueError("oversized picture")
+            kind = picture.format.lower()
+            if preview and (max(picture.size) > 640 or len(raw) > 512 * 1024):
+                picture.thumbnail((640, 640))
+                small = io.BytesIO()
+                ImageOps.exif_transpose(picture).convert("RGB").save(small, "JPEG", quality=86)
+                raw, kind = small.getvalue(), "jpeg"
+            else:
+                picture.load()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise SocialError("无法读取这张图片。") from exc
+    return f"data:image/{kind};base64," + base64.b64encode(raw).decode("ascii")
+
+
+def _media(source, video=False, *, decode=None, preview=False):
+    if isinstance(source, str):
+        source = _Source(source)
+    url = _trusted_url(source.url, _CDN)
+    if not url:
         raise SocialError("暂时无法获取这条动态的媒体。")
-    raw = _response(Request(url), timeout=6, limit=(40 if video else 4)*1024*1024)
+    raw = _response(Request(url), timeout=6, limit=40 * 1024 * 1024 if video else _PICTURE_LIMIT)
     if video:
         if raw[4:8] != b"ftyp":
             raise SocialError("无法读取视频，未发表评论。")
         return raw
-    kind = "jpeg" if raw.startswith(b"\xff\xd8\xff") else "png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else ""
-    if not kind:
-        raise SocialError("无法读取图片，未发表评论。")
-    return f"data:image/{kind};base64," + base64.b64encode(raw).decode("ascii")
+    if (not _is_picture(raw) and decode and source.key and raw
+            and not raw.lstrip().startswith((b"<", b"{"))):
+        raw = decode(raw, source)
+    return _picture(raw, preview)
 
 
 def _frames(root, data):
@@ -142,6 +226,7 @@ def _safe_model(s):
 class SocialMixin:
     def _social_init(self):
         self._social_files = {}
+        self._social_media = {}
         self._social_lock = threading.RLock()
         self._social_stop_event = threading.Event()
         self._social_worker = None
@@ -155,6 +240,8 @@ class SocialMixin:
 
     def _social_stop(self):
         self._social_stop_event.set()
+        with self._social_lock:
+            self._social_media.clear()
 
     def _social_remember_file(self, account, path):
         with self._social_lock:
@@ -215,23 +302,40 @@ class SocialMixin:
                 row = db.execute("SELECT settings FROM prefs WHERE account=?", (account,)).fetchone()
                 if row:
                     stored = json.loads(row[0])
-                    # Drop legacy per-account model preferences without resetting cutoffs.
-                    return {**_DEFAULT, **{k: stored[k] for key in _DEFAULT
-                                          for k in (key, key + "_since") if k in stored}}
+                    # Keep only the explicit model choice and automation cutoffs.
+                    settings = dict(_DEFAULT)
+                    for key in _DEFAULT:
+                        if key in stored:
+                            settings[key] = stored[key]
+                    for key in ("auto_like", "auto_comment"):
+                        since = stored.get(key + "_since")
+                        if type(since) is int and since >= 0:
+                            settings[key + "_since"] = since
+                    return settings
         return dict(_DEFAULT)
 
     def _mom_status(self, account):
         models = _models(self._install_root)
         main = next((s for s in models.values() if s.is_default), None)
         settings = self._mom_settings(account)
-        return {"default_model": _safe_model(main), "settings": {k: settings[k] for k in _DEFAULT}}
+        return {"default_model": _safe_model(main),
+                "models": [_safe_model(s) for s in models.values()],
+                "settings": {k: settings[k] for k in _DEFAULT}}
 
     def _mom_save(self, account, p):
-        settings = {k:p[k] for k in _DEFAULT}
-        if any(type(settings[k]) is not bool for k in ("auto_like","auto_comment")):
+        settings = {k: p.get(k) for k in ("auto_like", "auto_comment")}
+        settings["model_id"] = p.get("model_id", "")
+        if any(type(settings[k]) is not bool for k in ("auto_like", "auto_comment")):
             raise SocialError("自动化选项无效。")
-        if settings["auto_comment"] and not any(s.is_default for s in _models(self._install_root).values()):
-            raise SocialError("请先设置默认主模型。")
+        if not isinstance(settings["model_id"], str) or len(settings["model_id"]) > 256:
+            raise SocialError("模型选择无效。")
+        models = _models(self._install_root)
+        if settings["model_id"] and settings["model_id"] not in models:
+            if settings["auto_comment"]:
+                raise SocialError("所选模型已移除，请重新选择。")
+            settings["model_id"] = ""  # Removing a provider must never prevent opt-out.
+        if settings["auto_comment"] and not settings["model_id"] and not any(s.is_default for s in models.values()):
+            raise SocialError("请选择评论模型或先设置聊天默认模型。")
         with self._social_lock:
             self._require_history_account(account)
             old = self._mom_settings(account)
@@ -254,10 +358,15 @@ class SocialMixin:
             elif action == "save_settings":
                 data = self._mom_save(account, p)
             elif action == "comment_auto":
-                data = self._mom_comment(account, str(p["feed_id"]))
+                model_id = p.get("model_id")
+                if "model_id" in p and (not isinstance(model_id, str) or len(model_id) > 256):
+                    raise SocialError("模型选择无效。")
+                data = self._mom_comment(account, str(p["feed_id"]), model_id=model_id)
             elif action in ("like", "comment"):
                 data = self._mom_once(account, str(p["feed_id"]), action, None, lambda run_id: p,
                                       automatic=False, manual=True)
+            elif action == "image":
+                data = self._mom_image(account, p)
             elif action == "feed":
                 data = self._mom_feed(account, p)
             else:
@@ -284,59 +393,166 @@ class SocialMixin:
     def social_action(self, action: str, payload: dict):
         return self._social_request(action, payload, True)
 
+    def _mom_portraits(self, account, posts):
+        needed = list(dict.fromkeys(p["wxid"] for p in posts if p["wxid"] and not p["avatar"]))
+        if not needed:
+            return
+        self._require_history_account(account)
+        resolver = getattr(self, "_history_contacts", None)
+        peers = [user for user in needed if user != account]
+        profiles = resolver(peers) if resolver and peers else {}
+        contacts = getattr(self, "_contacts", None)
+        if account in needed and contacts is not None:
+            profiles[account] = contacts.self_profile(wait=True)
+        cache = getattr(contacts, "_portraits", None)
+        portraits = {}
+        for user in needed:
+            profile = profiles.get(user) or {}
+            image = _portrait(profile.get("avatar"))
+            if not image and cache is not None:
+                try:
+                    stored, data, _ = cache.read(account, user)
+                    image = _portrait(data) or _portrait(stored.get("avatar"))
+                except (ValueError, OSError, sqlite3.Error):
+                    pass
+            portraits[user] = image
+        self._require_history_account(account)
+        for post in posts:
+            user = post["wxid"]
+            if not post["avatar"]:
+                post["avatar"] = portraits.get(user, "")
+            if post["nickname"] == user and user in profiles:
+                info = profiles[user]
+                post["nickname"] = info.get("nickname") or info.get("name") or user
+
+    @staticmethod
+    def _mom_media_key(account, run_id, feed_id):
+        return str(account), getattr(account, "session", ""), run_id, feed_id
+
     def _mom_feed(self, account, params):
-        result = self._social_rpc(account, "feed", **params)
+        run_id = self._mom_guard(account)
+        result = self._social_rpc(account, "feed", _run=run_id, **params)
         posts = []
-        start = time.monotonic()
-        budget = 10*1024*1024
+        grants = {}
         for raw in result["feeds"]:
             p = _normalize(raw) if isinstance(raw, dict) else None
             if not p:
                 continue
-            for link,thumb in p.pop("_media")[:9]:
-                if time.monotonic()-start > 8 or budget <= 0:
-                    p["media_error"] = True
-                    break
-                try:
-                    image = _media(thumb or link)
-                    budget -= len(image)
-                    if p["type"] == 15:
-                        p["cover"] = image
-                    else:
-                        p["images"].append(image)
-                except (ValueError,OSError):
-                    p["media_error"] = True
+            movie = p["type"] == 15
+            slots = p.pop("_media")[:1 if movie else 9]
+            p["media_count"] = len(slots)
+            key = self._mom_media_key(account, run_id, p["feed_id"])
+            grants[key] = (time.monotonic(), movie, slots)
             posts.append(p)
+        self._mom_portraits(account, posts)
+        self._mom_guard(account, run_id)
+        # Publish only slot counts. Neither URLs nor XML/key material cross the WebView.
+        with self._social_lock:
+            for key, entry in grants.items():
+                self._social_media.pop(key, None)
+                if entry[2]:
+                    self._social_media[key] = entry
+            while len(self._social_media) > 192:
+                self._social_media.pop(next(iter(self._social_media)))
         result["feeds"] = posts
         return result
 
-    def _mom_generate(self, account, post, settings, run_id):
+    def _mom_decode(self, account, run_id, raw, source):
+        # 10770 works only with local files. Send the bridge a random directory
+        # name, never an arbitrary path, and remove both files in all outcomes.
+        with tempfile.TemporaryDirectory(prefix="wrb-sns-") as root:
+            work = Path(root)
+            (work / "cdn.bin").write_bytes(raw)
+            self._social_rpc(account, "sns_picture", _run=run_id, handle=work.name,
+                             key=source.key, enclen=source.size)
+            target = work / "image.jpg"
+            if target.is_symlink() or target.resolve(strict=True) != work.resolve() / "image.jpg":
+                raise SocialError("图片位置无效。")
+            with target.open("rb") as stream:
+                data = stream.read(_PICTURE_LIMIT+1)
+            if not 0 < len(data) <= _PICTURE_LIMIT:
+                raise SocialError("图片大小无效。")
+            return data
+
+    def _mom_image(self, account, params):
+        fid, index, original = params.get("feed_id"), params.get("index"), params.get("original", False)
+        if (set(params) - {"feed_id", "index", "original"} or not isinstance(fid, str)
+                or type(index) is not int or index < 0 or type(original) is not bool):
+            raise SocialError("图片编号无效。")
+        run_id = self._mom_guard(account)
+        key = self._mom_media_key(account, run_id, fid)
+        with self._social_lock:
+            entry = self._social_media.get(key)
+        if not entry or time.monotonic() - entry[0] > 1800 or index >= len(entry[2]):
+            raise SocialError("请刷新朋友圈后重试。")
+        _, movie, slots = entry
+        link, thumb = slots[index]
+        variants = (thumb,) if movie else ((link, thumb) if original else (thumb, link))
+        for source in dict.fromkeys(variants):
+            if not source.url:
+                continue
+            self._mom_guard(account, run_id)
+            try:
+                image = _media(source, preview=not original,
+                               decode=lambda raw, src: self._mom_decode(account, run_id, raw, src))
+            except (ValueError, OSError):
+                continue
+            self._mom_guard(account, run_id)
+            return {"image": image}
+        raise SocialError("图片未加载，请重试。")
+
+    def _mom_generate(self, account, post, settings, run_id, model_id=None):
+        """Generate with the selected configured model; fallback remains internal."""
         media = post["_media"]
         kind = post["type"]
-        if kind not in (1,2,15) or (kind in (1,15) and not media) or len(media)>9:
-            raise SocialError("暂时无法分析这条动态。")
+        if len(media) > 9:
+            raise SocialError("这条动态的图片数量超过 9 张，暂时无法自动评论。")
+        if kind == 15 and not media:
+            raise SocialError("这条视频没有可读取的内容，暂时无法自动评论。")
+        if kind in (1, 54) and not media:
+            raise SocialError("未获取到动态的图片信息，未发表评论。")
+        if kind not in (0, 1, 2, 15, 54) and media:
+            raise SocialError(f"暂不支持分析这种媒体动态（类型 {kind}），未发表评论。")
         images = []
-        for link, _ in media:
+        for index, (link, thumb) in enumerate(media, 1):
             self._mom_guard(account, run_id, settings)
             if kind == 15:
-                images = _frames(self._install_root, _media(link, True))
+                try:
+                    images = _frames(self._install_root, _media(link, True))
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    raise SocialError("无法读取视频或提取画面，未发表评论。") from exc
                 break
-            images.append(_media(link))
+            for source in dict.fromkeys((link, thumb)):
+                if not source.url:
+                    continue
+                try:
+                    images.append(_media(source, decode=lambda raw, src: self._mom_decode(account, run_id, raw, src)))
+                    break
+                except (ValueError, OSError):
+                    continue
+            else:
+                raise SocialError(f"第 {index} 张图片读取失败，未发表评论。")
             if sum(map(len, images)) > _LIMIT:
                 raise SocialError("图片总大小超出限制，未发表评论。")
         if not images and not post["text"]:
-            raise SocialError("没有可分析的内容。")
+            raise SocialError("这条动态没有可分析的文字或媒体。")
         models = _models(self._install_root)
         main = next((s for s in models.values() if s.is_default), None)
-        if not main:
-            raise SocialError("请设置默认主模型。")
-        choices = [main]
-        # Preserve the manager's provider order. Retry generation only, never the send.
-        other = next((s for s in models.values()
-                      if s.provider_id != main.provider_id and not s.is_default
-                      and (not images or "image" in s.modalities)), None)
+        selected_id = settings.get("model_id", "") if model_id is None else model_id
+        selected = models.get(selected_id) if selected_id else main
+        if selected_id and selected is None:
+            raise SocialError("所选模型不可用。")
+        if selected is None:
+            raise SocialError("请选择评论模型或先设置聊天默认模型。")
+        choices = [selected]
+        # At most one other configured provider. Never retry the actual send.
+        other = next((m for m in ([main] if main else []) + list(models.values())
+                      if m.provider_id != selected.provider_id
+                      and (not images or "image" in m.modalities)), None)
         if other is not None:
             choices.append(other)
+        if images and not any("image" in m.modalities for m in choices):
+            raise SocialError("已配置的聊天模型不支持图片，未发表评论。")
         content = [{"type":"text","text":post["text"] or "请看画面。"}]
         content.extend({"type":"image_url","image_url":{"url":i}} for i in images)
         for model in choices:
@@ -399,7 +615,7 @@ class SocialMixin:
             db.execute(update, ("manual" if manual else "done", *key))
             return result if manual or op == "like" else {"content": fields["content"]}
 
-    def _mom_comment(self, account, fid, *, automatic=False, settings=None, run_id=None):
+    def _mom_comment(self, account, fid, *, automatic=False, settings=None, run_id=None, model_id=None):
         if settings is None:
             settings = self._mom_settings(account)
 
@@ -416,7 +632,7 @@ class SocialMixin:
 
         def prepare(session):
             post = visible(session)
-            content = self._mom_generate(account, post, settings, session)
+            content = self._mom_generate(account, post, settings, session, model_id)
             self._mom_guard(account, session, settings)
             latest = visible(session)
             if any(post[k] != latest[k] for k in ("wxid", "text", "type", "create_time")):
@@ -447,7 +663,7 @@ class SocialMixin:
             rows = [_normalize(raw) for raw in page["feeds"] if isinstance(raw, dict)]
             recent = [p for p in rows if p and cutoff < p["create_time"] <= time.time()+60]
             for p in recent:
-                if p["wxid"] not in ("", account) and not p["is_ad"] and p["type"] in (1, 2, 15):
+                if p["wxid"] not in ("", account) and not p["is_ad"] and p["type"] in (1, 2, 15, 54):
                     posts.setdefault(p["feed_id"], p)
             cursor, token = page.get("cursor"), page.get("token") or ""
             if not cursor or cursor in seen or not recent or any(p and 0 < p["create_time"] <= cutoff for p in rows):

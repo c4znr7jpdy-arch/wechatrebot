@@ -9,10 +9,14 @@
 #page-moments .mom-tools>button{background:var(--surface-muted);color:var(--blue-700)}
 #page-moments .mom-actions button{color:white}
 #page-moments .mom-actions button:hover{background:#ffffff26}
-#page-moments .mom-gallery button,#page-moments .mom-photo,#page-moments .mom-name{padding:0}
+#page-moments button.mom-photo{padding:0;flex:none}
+#page-moments .mom-detail>small{display:block;color:var(--muted);margin-top:10px}
+#page-moments .mom-gallery button:has(small){min-height:100px;background:var(--surface-inset);color:var(--muted)}
+#page-moments .mom-gallery button[data-mom=retry]{color:var(--blue-700)}
+#momDialog .mom-original:not(:empty){display:block;text-align:center;color:var(--muted);margin-top:10px}
 #page-moments .mom-name{color:var(--blue-700);font-weight:600;font-size:15px}
 #page-moments .mom-gallery[data-count="1"]{display:block;max-width:360px}
-#page-moments .mom-gallery[data-count="1"] button{aspect-ratio:auto;max-width:100%}
+#page-moments .mom-gallery[data-count="1"] button{aspect-ratio:auto;width:100%}
 #page-moments .mom-gallery[data-count="1"] img{height:auto;max-height:480px;object-fit:contain}
 #page-moments .mom-gallery[data-count="2"],#page-moments .mom-gallery[data-count="4"]{grid-template-columns:repeat(2,minmax(0,1fr));max-width:330px}
 #page-moments .mom-feedback b,#page-moments .mom-link{color:var(--blue-700)}
@@ -81,14 +85,24 @@ html .mom-box h3{margin:0 0 8px;font-size:16px}
 html .mom-row{display:flex;align-items:center;gap:12px;min-height:42px;justify-content:space-between;border-bottom:1px solid var(--line)}
 html .mom-row:last-child{border-bottom:0}
 html .mom-row>span:first-child{min-width:0}
+html .mom-switch-control{display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;min-width:0;color:var(--muted);font-size:12px}
+html .mom-switch-state{white-space:nowrap}
+html .mom-model-row select{min-width:0;max-width:min(62%,360px);padding:7px 10px;border:1px solid var(--line-strong);border-radius:8px;background:var(--control-surface);color:var(--ink);font:inherit}
+html .mom-model-row select:focus-visible{outline:2px solid var(--focus-outline);outline-offset:1px}
 html .mom-box small{display:block;margin-top:11px;color:var(--muted);line-height:1.6}
 html .mom-checks{border-top:1px solid var(--line);margin-top:7px}
-html .mom-check{display:flex;align-items:center;gap:10px;min-height:58px;border-bottom:1px solid var(--line);cursor:pointer}
+html .mom-check{display:flex;align-items:center;gap:10px;min-height:58px;border-bottom:1px solid var(--line)}
+html .mom-check .mom-photo{width:34px;height:34px}
+html .mom-check label{display:flex;align-items:center;gap:10px;min-height:56px;flex:1;min-width:0;cursor:pointer}
 html .mom-check .mom-avatar{width:34px;height:34px;flex:none}
 html .mom-check .avatar-frame{width:34px;height:34px}
-html .mom-check>span:not(.mom-avatar){flex:1;min-width:0}
+html .mom-check label>span{flex:1;min-width:0}
 html .mom-check span small{margin-top:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-html .mom-check>small{margin:0}
+html .mom-check .mom-result{white-space:normal;text-overflow:clip;overflow:visible}
+html .mom-result.pending,html .mom-result.running{color:var(--muted)}
+html .mom-result.success{color:var(--green-700)}
+html .mom-result.failure{color:var(--red-700)}
+html .mom-check label>small{margin:0}
 html .mom-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 html .mom-note{white-space:pre-wrap;margin-top:12px;color:var(--muted);line-height:1.6}
 html .mom-dialog-head{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:16px 20px 8px;background:var(--surface)}
@@ -143,6 +157,11 @@ html[data-skin=codex-black] .mom-actions{background:#272732}
   transition: transform .16s ease;
 }
 #page-moments .wechat-switch input:checked + .wechat-switch-track { background: var(--blue-600); }
+html[data-skin="codex-black"] #momSettings .wechat-switch input:checked + .wechat-switch-track {
+  background: var(--green-600);
+}
+html[data-skin="codex-black"] #momSettings .mom-switch-control { flex-direction: row-reverse; color: var(--ink); }
+html[data-skin="codex-black"] #momSettings .mom-model-row select { color-scheme: dark; }
 #page-moments .wechat-switch input:checked + .wechat-switch-track::after { transform: translateX(16px); }
 #page-moments .wechat-switch input:focus-visible + .wechat-switch-track { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
 

@@ -17,6 +17,7 @@ from .schedules import ScheduleService
 
 
 _ACCOUNT_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,128}$")
+_TRANSFER_GROUP_ID = re.compile(r"[0-9]{1,32}@chatroom")
 _GROUP_ID = re.compile(r"^[A-Za-z0-9_.-]+@chatroom$")
 _MODULE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 _CLOCK = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -44,12 +45,37 @@ _POLICY_FIELDS = frozenset(
         "reply_mode",
         "allowed_features",
         "scheduled_enabled",
+        "auto_red_packet",
+        "auto_transfer",
         "quiet_hours",
         "daily_limit",
     }
 )
 _STORE_LOCK = threading.RLock()
 
+
+def payment_since(raw: dict[str, Any], field: str) -> int:
+    """A flag without a valid server-created cutoff does not grant permission."""
+    since = raw.get(field + "_since")
+    if raw.get(field) is True and type(since) is int and since > 0:
+        return since
+    return 0
+
+
+def red_packet_since(raw: dict[str, Any]) -> int:
+    return payment_since(raw, "auto_red_packet")
+
+
+def payment_cutoff(enabled: bool, bot_enabled: bool, was_running: bool, since: int) -> int:
+    if not enabled:
+        return 0
+    if not since or (bot_enabled and not was_running):
+        return int(datetime.now(timezone.utc).timestamp())
+    return since
+
+
+# Backward-compatible name for callers that only manage red packets.
+red_packet_cutoff = payment_cutoff
 
 class GroupPolicyError(ValueError):
     """A safe, user-facing group policy validation or persistence error."""
@@ -83,6 +109,10 @@ class GroupPolicy:
     daily_limit: int = 3
     updated_at: str = ""
     updated_by: str = ""
+    auto_red_packet: bool = False
+    auto_red_packet_since: int = 0
+    auto_transfer: bool = False
+    auto_transfer_since: int = 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -91,6 +121,10 @@ class GroupPolicy:
             "effective_reply_mode": self.reply_mode if self.bot_enabled else "off",
             "allowed_features": list(self.allowed_features),
             "scheduled_enabled": self.scheduled_enabled,
+            "auto_red_packet": self.auto_red_packet,
+            "auto_red_packet_since": self.auto_red_packet_since,
+            "auto_transfer": self.auto_transfer,
+            "auto_transfer_since": self.auto_transfer_since,
             "quiet_hours": self.quiet_hours.to_dict(),
             "daily_limit": self.daily_limit,
             "updated_at": self.updated_at,
@@ -206,6 +240,8 @@ class GroupPolicyService:
 
     @staticmethod
     def _policy(raw: dict[str, Any]) -> GroupPolicy:
+        since = red_packet_since(raw)
+        transfer_start = payment_since(raw, "auto_transfer")
         quiet_raw = raw.get("quiet_hours")
         quiet = quiet_raw if isinstance(quiet_raw, dict) else {}
         allowed = raw.get("allowed_features")
@@ -224,6 +260,10 @@ class GroupPolicyService:
                 if isinstance(raw.get("scheduled_enabled"), bool)
                 else True
             ),
+            auto_red_packet=since > 0,
+            auto_red_packet_since=since,
+            auto_transfer=transfer_start > 0,
+            auto_transfer_since=transfer_start,
             quiet_hours=QuietHours(
                 enabled=quiet.get("enabled") if isinstance(quiet.get("enabled"), bool) else False,
                 start=quiet.get("start") if isinstance(quiet.get("start"), str) else "22:00",
@@ -262,6 +302,7 @@ class GroupPolicyService:
             "group_id": group_id,
             "configured": configured,
             **policy.to_dict(),
+            "auto_transfer_supported": bool(_TRANSFER_GROUP_ID.fullmatch(group_id)),
             "revision": self._revision(policy),
             "permissions": self.permissions(account_id, group_id),
         }
@@ -299,6 +340,7 @@ class GroupPolicyService:
         current: GroupPolicy,
         *,
         actor_id: str,
+        group_id: str,
         preserve_existing_features: bool = False,
     ) -> GroupPolicy:
         if not isinstance(values, dict):
@@ -309,10 +351,14 @@ class GroupPolicyService:
 
         bot_enabled = values.get("bot_enabled", current.bot_enabled)
         scheduled_enabled = values.get("scheduled_enabled", current.scheduled_enabled)
+        auto_red_packet = values.get("auto_red_packet", current.auto_red_packet)
+        auto_transfer = values.get("auto_transfer", current.auto_transfer)
         if any(not isinstance(value, bool) for value in (
-            bot_enabled, scheduled_enabled
+            bot_enabled, scheduled_enabled, auto_red_packet, auto_transfer
         )):
             raise GroupPolicyError("群聊开关格式不正确。")
+        if auto_transfer and not _TRANSFER_GROUP_ID.fullmatch(group_id):
+            raise GroupPolicyError("此群不支持自动收取转账。")
         reply_mode = values.get("reply_mode", current.reply_mode)
         if reply_mode not in _REPLY_MODES:
             raise GroupPolicyError("回复方式不正确，请重新选择。")
@@ -374,6 +420,14 @@ class GroupPolicyService:
             reply_mode=reply_mode,
             allowed_features=tuple(allowed),
             scheduled_enabled=scheduled_enabled,
+            auto_red_packet=auto_red_packet,
+            auto_transfer=auto_transfer,
+            auto_red_packet_since=payment_cutoff(
+                auto_red_packet, bot_enabled, current.bot_enabled, current.auto_red_packet_since
+            ),
+            auto_transfer_since=payment_cutoff(
+                auto_transfer, bot_enabled, current.bot_enabled, current.auto_transfer_since
+            ),
             quiet_hours=QuietHours(
                 enabled=quiet_base["enabled"],
                 start=str(quiet_base["start"]),
@@ -403,7 +457,7 @@ class GroupPolicyService:
             if expected_revision and expected_revision != self._revision(current):
                 raise GroupPolicyError("群聊策略已在其他窗口修改，请刷新后重试。")
             normalized = self._normalize(
-                values, current, actor_id=actor_id,
+                values, current, actor_id=actor_id, group_id=group,
                 preserve_existing_features=_preserve_existing_features,
             )
             accounts = payload.setdefault("accounts", {})
@@ -497,7 +551,7 @@ class GroupPolicyService:
             current = self._policy(raw)
             if expected_revision and expected_revision != self._revision(current):
                 raise GroupPolicyError("群聊策略已在其他窗口修改，请刷新后重试。")
-            proposed = self._normalize(values, current, actor_id="preview")
+            proposed = self._normalize(values, current, actor_id="preview", group_id=group)
         changed = sorted(
             key for key in _POLICY_FIELDS
             if current.to_dict().get(key) != proposed.to_dict().get(key)
@@ -507,6 +561,10 @@ class GroupPolicyService:
             impact.append("关闭后本群不再回复消息；开启后恢复当前回复方式。" if not proposed.bot_enabled else "本群重新允许机器人回复。")
         if "reply_mode" in changed:
             impact.append({"mention": "仅在被点名或引用时回复。", "natural": "按群聊上下文自然接话。", "off": "不在本群回复。"}[proposed.reply_mode])
+        if "auto_red_packet" in changed:
+            impact.append("允许机器人自动领取本群新收到的红包。" if proposed.auto_red_packet else "停止自动领取本群红包。")
+        if "auto_transfer" in changed:
+            impact.append("仅自动收取本群新转给当前账号的转账。" if proposed.auto_transfer else "停止自动收取本群转账。")
         if "allowed_features" in changed:
             impact.append("允许功能清单会改变本群可调用的功能。")
         if "scheduled_enabled" in changed or "quiet_hours" in changed or "daily_limit" in changed:

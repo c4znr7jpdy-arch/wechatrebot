@@ -1,0 +1,26 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+@@ -558,7 +558,22 @@
+             identity_key = "group_id" if is_group else "user_id"
+             if item is None or item[identity_key] != user_id:
+                 raise ValueError("contact detail could not be normalized")
+-        except Exception:
++        except Exception as exc:
++            # VXAPI 10211 uses this exact business result for a non-friend.
++            # Return the normal user-facing miss without logging it as a bridge fault;
++            # all other transport, account, normalization and protocol errors keep
++            # the existing ERROR path.
++            if (
++                getattr(exc, "path", None) == "vxapi:10211"
++                and str(getattr(exc, "detail", "")).strip() in {
++                    "好友不存在", "好友不存在：contact 表未命中", "好友不存在: contact 表未命中",
++                }
++            ):
++                if not await account_still_current(account_id):
++                    return _manager_error("当前微信账号已变化，请刷新后重试", 409)
++                return _manager_response({"ok": True, "data": {
++                    "account_id": account_id, "items": [], "item": None, "not_friend": True,
++                }})
+             logger.exception("manager contact detail read failed")
+             return _manager_error("读取联系人详情失败，请稍后重试", 502)
+         if not await account_still_current(account_id):
