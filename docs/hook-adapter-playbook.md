@@ -110,6 +110,10 @@ hook_bridge (app.py + callback_server.py + onebot_client.py)
 - **原生异步化与 `1001`/`1003` 竞态**：同步 C 导出调用（如 `VX_AttachByPid`）必须经 `asyncio.to_thread` 移出事件循环避免阻塞 `/api/health`；收到 `1001` 就绪包时必须先绑定 `_client_id` 再分发事件，防止紧随其后的 `1003` 登录事件调用 `10400` 竞态报错。
 - **进程外 DLL 卸载与升级隔离**：`vxapi.dll` 加载在 `python.exe` 进程内而非 `Weixin.exe` 内，卸载（`uninstaller.py`）和更新停服（`launcher.py`）都必须**在停止 `python.exe` 之前**读取并校对 `var/attached-wechat.json` 的 `(pid, creation_time)`，精准停止机器人微信且绝不误杀个人微信。
 - **视频发送模式与 LGPL FFmpeg 编码器**：4.2.2.13 支持原生 `10410(video)` + `10532`（且 DLL 内部严格校验 `width <= 1280 && height <= 720`，竖屏 `720x1280` 需等比缩放到 `404x720`）。商业版随包 `ffmpeg.exe` 为 **LGPL 编译版（不含 GPL `libx264`）**，转码必须按 `h264_mf`（Windows 原生加速）→ `libopenh264`（纯 CPU LGPL）→ `libx264` 动态探测并逐级回退，且 `prepare_video` / `10410` 任一阶段失败均优雅降级 `send_file` 发送原视频。`runtime_config.py` 对 `vxapi_42213` 默认输出 `video_send_mode="native"` 并由 `wechat_config_matches_environment()` 驱动老配置自动同步；`10400` 必须校验 `data.status == 1` 才缓存为已初始化。
+- **CDN `10410` 传输容错、`10571` 卡片封面上传与 `10420` 明文大小校验**：
+  - `10410` 上传大图（带 `original_path`）可能偶发 `send failed (WSA 10054)` 瞬断，须自动退避重试并在 `original_path` 失败后降级为 `thumb_path + mid_path` 发送。
+  - 微信 4.2.2.13 `10571`（`sendappmsg`）不会替调用方转存外链 `<thumburl>`（超过 ~32 KB 或非微信白名单域名的封面在卡片中不显示）；`send_link_card` 须先安全下载外链封面、压缩为 `<=24 KiB` / `<=180px` JPEG 并经 `10410(image)` 上传到 C2C CDN，再将 `<cdnthumburl>`/`<cdnthumbaeskey>`/`<cdnthumblength>`/`<cdnthumbwidth>`/`<cdnthumbheight>`/`<cdnthumbmd5>`/`<encryver>0</encryver>` 写入 `<appattach>`（`wx.qlogo.cn` 头像可走直连快路径）。
+  - `10420` 下载解密校验明文大小；入站图片（`wx_type=3`）必须从 `<img length/hdlength/cdnthumblength>` 提取 `file_size` 传入 `10420`，否则 `vxapi.dll` 会以 AES 块填充后的密文长度（16 字节对齐）做校验并拒绝 15/16 的入站图片。
 - **防御性 `getattr`**：老单测大量使用 `BridgeApplication.__new__` 绕过 `__init__`，所有新增实例属性访问（如 `_vxapi_runtime`/`_vxapi_attach_task`/`_vxapi_attached`）必须用 `getattr(self, ..., default)`。
 - **签名兼容**：`launcher._hook_integrity_files(root, backend=...)` 等内部 helper 新增参数必须带默认值，避免破坏已有 monkeypatch 单测。
 - **不要改动 `OneBotClient._receive_loop` 与断连日志契约**：`test_bridge_connection_close.py` 对 `cancelling() == 1/2` 有严格契约；`test_bridge_paused_reconnect.py` 要求未登录/未知状态下断连保持 `WARNING`（仅已验证暂停态降级 `DEBUG`）。

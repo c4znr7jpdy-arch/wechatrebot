@@ -420,6 +420,26 @@ def _migrate_angel_timing(payload: dict[str, object]) -> bool:
     return True
 
 
+def _migrate_group_notice_leave_body(payload: dict[str, object]) -> bool:
+    """Upgrade the legacy default leave card body to show the leave timestamp."""
+    if str(payload.get("leave_body") or "").strip() != "离开了 {group_name}":
+        return False
+    payload["leave_body"] = "时间：{leave_time}"
+    return True
+
+
+def _sync_group_notice_config(astrbot_data_root: Path) -> None:
+    path = astrbot_data_root / "config" / "jiang_group_notice_config.json"
+    if not path.is_file():
+        return
+    try:
+        payload = _load_object(path)
+    except ValueError:
+        return
+    if _migrate_group_notice_leave_body(payload):
+        write_json_atomic(path, payload)
+
+
 def sync_startup_plugins(install_root: str | Path) -> None:
     """Reconcile delivery and legacy defaults even if no settings were edited."""
     root = Path(install_root).resolve()
@@ -439,9 +459,10 @@ def sync_startup_plugins(install_root: str | Path) -> None:
                 angel = _load_object(angel_path)
             except ValueError:
                 # Leave unreadable plugin settings to the plugin's own loader.
-                return
-            if _migrate_angel_timing(angel):
+                angel = None
+            if angel is not None and _migrate_angel_timing(angel):
                 write_json_atomic(angel_path, angel)
+        _sync_group_notice_config(path.parent)
 
 
 def bind_missing_analysis_model(
@@ -786,6 +807,7 @@ def _write_runtime_configs_locked(
     )
     _sync_living_memory_config(root)
     _sync_emotion_config(astrbot_data_root)
+    _sync_group_notice_config(astrbot_data_root)
     manager_payload.update(
         {
             "schema_version": 1,

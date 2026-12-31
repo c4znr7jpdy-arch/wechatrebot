@@ -1,5 +1,5 @@
 diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/app.py b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
-index b47218e..891fe93 100644
+index b47218e..f4d60a1 100644
 --- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
 +++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
 @@ -11,6 +11,7 @@ from html import unescape
@@ -498,7 +498,10 @@ index b47218e..891fe93 100644
 -                            "eventDesc",
 -                            "messageDesc",
 -                            "even_desc",
--                        )
++                        names_changed = previous is not None and (
++                            previous.wechat_name != wechat_name
++                            or previous.group_nickname != event.group_nickname
+                         )
 -                        if payload.get(key) not in (None, "")
 -                    )
 -                    if {"memberlist", "member_list"} & callback_keys:
@@ -506,10 +509,7 @@ index b47218e..891fe93 100644
 -                            "ignored unrecognized HOOK group member callback labels=%r keys=%s",
 -                            callback_labels,
 -                            sorted(callback_keys),
-+                        names_changed = previous is not None and (
-+                            previous.wechat_name != wechat_name
-+                            or previous.group_nickname != event.group_nickname
-                         )
+-                        )
 -                    else:
 -                        logger.debug(
 -                            "ignored unknown HOOK callback event_type=%r keys=%s",
@@ -698,13 +698,34 @@ index b47218e..891fe93 100644
  
      def _observe_outgoing_image_receipt(self, payload: Mapping[str, Any], event) -> None:
          observer = getattr(self.router, "observe_outgoing_image", None)
-@@ -1705,9 +1980,18 @@ class BridgeApplication:
-                     candidate.image_type,
-                     attempt,
-                 )
+@@ -1699,15 +1974,33 @@ class BridgeApplication:
+                 destination, f"cdn-{candidate.image_type}"
+             )
+             try:
+-                response = await self.hook.download_cdn(
+-                    candidate.file_id,
+-                    candidate.aes_key,
+-                    candidate.image_type,
+-                    attempt,
+-                )
 -                complete, actual_size = await self._wait_for_media_download(
 -                    attempt, 0
 -                )
++                if getattr(self.hook, "supports_direct_cdn_download", False):
++                    response = await self.hook.download_cdn(
++                        candidate.file_id,
++                        candidate.aes_key,
++                        candidate.image_type,
++                        attempt,
++                        file_size=candidate.file_size,
++                    )
++                else:
++                    response = await self.hook.download_cdn(
++                        candidate.file_id,
++                        candidate.aes_key,
++                        candidate.image_type,
++                        attempt,
++                    )
 +                if getattr(self.hook, "supports_direct_cdn_download", False):
 +                    complete = (
 +                        isinstance(response, Mapping)
@@ -720,7 +741,7 @@ index b47218e..891fe93 100644
                  logger.info(
                      "inbound image CDN download message=%s imgType=%s response=%s "
                      "actual_size=%s complete=%s",
-@@ -1794,6 +2078,10 @@ class BridgeApplication:
+@@ -1794,6 +2087,10 @@ class BridgeApplication:
                  self._discard_media(destination, event.message_id)
                  logger.warning("quoted image download failed for message %s", event.message_id)
                  return event
@@ -731,7 +752,7 @@ index b47218e..891fe93 100644
              video_metadata = (
                  self._video_xml_metadata(data) if event.message_type == 43 else {}
              )
-@@ -2103,6 +2391,139 @@ class BridgeApplication:
+@@ -2103,6 +2400,139 @@ class BridgeApplication:
              logger.exception("HOOK media download failed for message %s", event.message_id)
          return event
  
@@ -871,7 +892,7 @@ index b47218e..891fe93 100644
      async def _periodic_media_cleanup(self) -> None:
          next_media_cleanup = 0.0
          while True:
-@@ -2186,7 +2607,9 @@ class BridgeApplication:
+@@ -2186,7 +2616,9 @@ class BridgeApplication:
          watchers = critical_tasks | {
              task
              for task in (
@@ -882,7 +903,7 @@ index b47218e..891fe93 100644
                  getattr(getattr(self, "_injector_output", None), "task", None),
              )
              if task is not None
-@@ -2220,12 +2643,29 @@ class BridgeApplication:
+@@ -2220,12 +2652,29 @@ class BridgeApplication:
                  stop_wait.cancel()
                  await asyncio.gather(stop_wait, return_exceptions=True)
  
@@ -913,7 +934,7 @@ index b47218e..891fe93 100644
                  await self._select_dedicated_hook_api_port()
              await self._ensure_components()
              await self._start_callback_server()
-@@ -2240,7 +2680,40 @@ class BridgeApplication:
+@@ -2240,7 +2689,40 @@ class BridgeApplication:
              )
              await asyncio.sleep(0)
              if self.launch_injector:
@@ -955,7 +976,7 @@ index b47218e..891fe93 100644
                      if self.settings.allow_existing_hook_reuse:
                          self._hook_ready = True
                          logger.info(
-@@ -2263,9 +2736,10 @@ class BridgeApplication:
+@@ -2263,9 +2745,10 @@ class BridgeApplication:
                      self._injector_watch_task = asyncio.create_task(
                          self._watch_injector(), name="injector-monitor"
                      )
@@ -969,7 +990,7 @@ index b47218e..891fe93 100644
              if (
                  self.group_member_poll_interval_seconds > 0
                  and callable(getattr(self.hook, "get_groups", None))
-@@ -2305,6 +2779,7 @@ class BridgeApplication:
+@@ -2305,6 +2788,7 @@ class BridgeApplication:
              self._cleanup_task,
              self._injector_watch_task,
              self._hook_watch_task,
@@ -977,7 +998,7 @@ index b47218e..891fe93 100644
              getattr(self, "_hook_probe_task", None),
              self._group_member_watch_task,
          ):
-@@ -2321,6 +2796,7 @@ class BridgeApplication:
+@@ -2321,6 +2805,7 @@ class BridgeApplication:
                  self._cleanup_task,
                  self._injector_watch_task,
                  self._hook_watch_task,
@@ -985,7 +1006,7 @@ index b47218e..891fe93 100644
                  getattr(self, "_hook_probe_task", None),
                  self._group_member_watch_task,
              )
-@@ -2331,6 +2807,17 @@ class BridgeApplication:
+@@ -2331,6 +2816,17 @@ class BridgeApplication:
          if self.router is not None:
              await self.router.close()
          await self._stop_callback_server()
@@ -1078,6 +1099,119 @@ index f49cdda..fa6ebbd 100644
              if not candidate.is_file():
                  errors.append(f"{label} does not exist: {candidate}")
          return errors
+diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/inbound_image.py b/hook_41827_astrbot_bridge/src/hook_bridge/inbound_image.py
+index 4207ea0..f44d18f 100644
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/inbound_image.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/inbound_image.py
+@@ -13,6 +13,7 @@ class ImageCdnCandidate:
+     file_id: str
+     aes_key: str
+     image_type: int
++    file_size: int = 0
+ 
+ 
+ @dataclass(frozen=True, slots=True)
+@@ -62,10 +63,23 @@ def _int_lookup(data: Mapping[str, Any], *names: str, default: int = 0) -> int:
+         return default
+ 
+ 
++def _int_lookup_ordered(data: Mapping[str, Any], *names: str, default: int = 0) -> int:
++    for name in names:
++        raw = _lookup(data, name)
++        if not raw:
++            continue
++        try:
++            return int(raw)
++        except (TypeError, ValueError):
++            continue
++    return default
++
++
+ def _candidate(
+     data: Mapping[str, Any],
+     file_names: tuple[str, ...],
+     key_names: tuple[str, ...],
++    size_names: tuple[str, ...],
+     fallback_key: str,
+     image_type: int,
+ ) -> ImageCdnCandidate | None:
+@@ -73,7 +87,8 @@ def _candidate(
+     aes_key = _lookup(data, *key_names) or fallback_key
+     if not file_id or not aes_key:
+         return None
+-    return ImageCdnCandidate(file_id, aes_key, image_type)
++    file_size = max(0, _int_lookup_ordered(data, *size_names, default=0))
++    return ImageCdnCandidate(file_id, aes_key, image_type, file_size)
+ 
+ 
+ def callback_image_candidates(
+@@ -93,31 +108,41 @@ def callback_image_candidates(
+         "cdnthumbaeskey",
+     )
+     candidates: list[ImageCdnCandidate] = []
+-    for file_names, key_names, image_type in (
++    seen_keys: set[tuple[str, str, int]] = set()
++    for file_names, key_names, size_names, image_type in (
+         (
+             ("cdndataurl",),
+             ("cdndatakey",),
++            ("totallen", "length", "filesize", "datasize"),
+             _int_lookup(source, "filetype", default=1),
+         ),
+         (
+             ("cdnmidimgurl", "cdnmidurl"),
+             ("cdnmidimgkey", "cdnmidkey"),
++            ("length", "midlength", "cdnmidimglength", "cdnmidimgsize"),
+             2,
+         ),
+         (
+             ("cdnbigimgurl", "cdnbigurl"),
+             ("cdnbigimgkey", "cdnbigkey"),
++            ("hdlength", "cdnbigimglength", "cdnbigimgsize", "length"),
+             1,
+         ),
+         (
+             ("cdnthumbimgurl", "cdnthumburl"),
+             ("cdnthumbimgkey", "cdnthumbkey", "cdnthumbaeskey"),
++            ("cdnthumblength", "cdnthumbimgsize", "thumblength", "thumbsize"),
+             _int_lookup(source, "thumbfiletype", default=3),
+         ),
+     ):
+-        item = _candidate(source, file_names, key_names, fallback_key, image_type)
+-        if item is not None and item not in candidates:
+-            candidates.append(item)
++        item = _candidate(
++            source, file_names, key_names, size_names, fallback_key, image_type
++        )
++        if item is not None:
++            identity = (item.file_id, item.aes_key, item.image_type)
++            if identity not in seen_keys:
++                seen_keys.add(identity)
++                candidates.append(item)
+     return tuple(candidates)
+ 
+ 
+@@ -154,8 +179,19 @@ def callback_image_candidates_from_payload(
+ 
+     def add_sources(source: Mapping[str, Any]) -> None:
+         for candidate in callback_image_candidates(source):
+-            if candidate not in candidates:
++            identity = (candidate.file_id, candidate.aes_key, candidate.image_type)
++            existing_idx = next(
++                (
++                    idx
++                    for idx, item in enumerate(candidates)
++                    if (item.file_id, item.aes_key, item.image_type) == identity
++                ),
++                None,
++            )
++            if existing_idx is None:
+                 candidates.append(candidate)
++            elif candidates[existing_idx].file_size == 0 and candidate.file_size > 0:
++                candidates[existing_idx] = candidate
+ 
+     add_sources(data)
+     for text in _iter_strings(data):
 diff --git a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py b/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py
 index 5c63051..5d06e29 100644
 --- a/hook_41827_astrbot_bridge/src/hook_bridge/message_codec.py

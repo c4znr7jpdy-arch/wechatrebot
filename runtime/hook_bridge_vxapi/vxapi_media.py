@@ -4,7 +4,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
 from html import unescape
+import io
 import json
 import logging
 import math
@@ -22,6 +24,7 @@ from .media import MediaError
 logger = logging.getLogger(__name__)
 
 IMAGE_THUMB_MAX_EDGE = 180
+LINK_CARD_THUMB_MAX_BYTES = 24 * 1024
 IMAGE_MID_MAX_EDGE = 1280
 IMAGE_ORIG_MAX_WIDTH = 5000
 IMAGE_ORIG_MAX_HEIGHT = 3750
@@ -74,6 +77,24 @@ class PreparedVxImage:
     thumb_path: Path
     mid_path: Path
     original_path: Path | None
+    cleanup_paths: tuple[Path, ...]
+
+    def cleanup(self) -> None:
+        for path in self.cleanup_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedVxCardThumb:
+    thumb_path: Path
+    mid_path: Path
+    thumb_md5: str
+    thumb_size: int
+    thumb_width: int
+    thumb_height: int
     cleanup_paths: tuple[Path, ...]
 
     def cleanup(self) -> None:
@@ -220,6 +241,84 @@ def prepare_image_sync(source: Path, media_root: Path) -> PreparedVxImage:
 
 async def prepare_image(source: Path, media_root: Path) -> PreparedVxImage:
     return await asyncio.to_thread(prepare_image_sync, source, media_root)
+
+
+def prepare_link_card_thumb_sync(
+    image_bytes: bytes,
+    media_root: Path,
+    *,
+    max_thumb_bytes: int = LINK_CARD_THUMB_MAX_BYTES,
+) -> PreparedVxCardThumb:
+    """Prepare a compact JPEG cover thumbnail (<=24 KiB) for WeChat type=5 link cards."""
+    if not image_bytes:
+        raise VxApiMediaError("empty link card cover image")
+    created: list[Path] = []
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            rgb = _to_rgb(img)
+        thumb_path = _temp_path(media_root, ".jpg")
+        created.append(thumb_path)
+        thumb_width = 0
+        thumb_height = 0
+        thumb_data = b""
+        for edge, quality in (
+            (IMAGE_THUMB_MAX_EDGE, 78),
+            (IMAGE_THUMB_MAX_EDGE, 62),
+            (IMAGE_THUMB_MAX_EDGE, 46),
+            (140, 52),
+            (120, 42),
+            (96, 36),
+        ):
+            copy = rgb.copy()
+            if copy.width > edge or copy.height > edge:
+                copy.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            copy.save(thumb_path, format="JPEG", quality=quality, optimize=True)
+            thumb_data = thumb_path.read_bytes()
+            thumb_width, thumb_height = copy.size
+            if len(thumb_data) <= max_thumb_bytes:
+                break
+        if not thumb_data:
+            raise VxApiMediaError("failed to encode link card thumbnail JPEG")
+        mid_path = _temp_path(media_root, ".jpg")
+        created.append(mid_path)
+        _save_resized_jpeg(
+            rgb,
+            mid_path,
+            max_width=360,
+            max_height=360,
+            quality=72,
+        )
+        return PreparedVxCardThumb(
+            thumb_path=thumb_path,
+            mid_path=mid_path,
+            thumb_md5=hashlib.md5(thumb_data).hexdigest(),  # noqa: S324 - WeChat protocol field
+            thumb_size=len(thumb_data),
+            thumb_width=thumb_width,
+            thumb_height=thumb_height,
+            cleanup_paths=tuple(created),
+        )
+    except BaseException as exc:
+        for path in created:
+            path.unlink(missing_ok=True)
+        if isinstance(exc, (OSError, ValueError, UnidentifiedImageError)):
+            raise VxApiMediaError(
+                f"failed to prepare link card thumbnail JPEG: {exc}"
+            ) from exc
+        raise
+
+
+async def prepare_link_card_thumb(
+    image_bytes: bytes,
+    media_root: Path,
+    *,
+    max_thumb_bytes: int = LINK_CARD_THUMB_MAX_BYTES,
+) -> PreparedVxCardThumb:
+    return await asyncio.to_thread(
+        prepare_link_card_thumb_sync,
+        image_bytes,
+        media_root,
+        max_thumb_bytes=max_thumb_bytes,
+    )
 
 
 def _silk_duration_ms(data: bytes) -> int:

@@ -359,7 +359,7 @@ def normalize_vxapi_event(
                     sender_id=member_wxid,
                     sender_name=nickname,
                     wechat_name=nickname,
-                    group_nickname=nickname,
+                    group_nickname="",
                     operator_id=inviter,
                     notice_sub_type="invite" if inviter else "approve",
                     message_id=":".join(

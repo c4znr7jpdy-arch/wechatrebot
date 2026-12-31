@@ -7,11 +7,15 @@ import binascii
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 import hashlib
+import ipaddress
 import logging
 from pathlib import Path
 import re
+import socket
 import time
 from typing import Any
+from urllib.parse import urljoin, urlsplit
+import urllib.request
 from xml.sax.saxutils import escape as xml_escape
 
 from wechatrebot_manager.licensing.runtime_guard import runtime_guard
@@ -23,6 +27,7 @@ from .state import ensure_current_account
 from .vxapi_media import (
     VxApiMediaError,
     prepare_image,
+    prepare_link_card_thumb,
     prepare_video,
     prepare_voice,
 )
@@ -148,6 +153,136 @@ def _is_cdn_session_error(detail: str) -> bool:
     )
 
 
+def _is_transient_cdn_transport_error(detail: str) -> bool:
+    folded = str(detail or "").casefold()
+    return any(
+        token in folded
+        for token in (
+            "wsa ",
+            "wsa10",
+            "send failed",
+            "recv failed",
+            "timed out",
+            "timeout",
+            "connection reset",
+            "broken pipe",
+            "eof",
+            "initializesecuritycontext",
+            "缺少 retcode",
+            "empty response",
+            "response total budget",
+        )
+    )
+
+
+_TRUSTED_WECHAT_THUMB_HOSTS = frozenset({"wx.qlogo.cn", "thirdwx.qlogo.cn"})
+_LINK_CARD_THUMB_FETCH_TIMEOUT = 6.0
+_LINK_CARD_THUMB_MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
+_LINK_CARD_THUMB_MAX_REDIRECTS = 3
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_trusted_wechat_thumb_url(url: str) -> bool:
+    parsed = urlsplit(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme in {"http", "https"} and host in _TRUSTED_WECHAT_THUMB_HOSTS
+
+
+def _is_public_address(raw_ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return False
+    return not (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def _is_public_thumb_target(url: str) -> bool:
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host or "." not in host or host in {"localhost", "localhost.localdomain"}:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(
+                host,
+                parsed.port or (443 if parsed.scheme == "https" else 80),
+                type=socket.SOCK_STREAM,
+            )
+        except OSError:
+            return False
+        if not infos:
+            return False
+        return all(_is_public_address(info[4][0]) for info in infos)
+    return _is_public_address(host)
+
+
+def _fetch_link_card_thumb_bytes(
+    thumb_url: str,
+    *,
+    timeout: float = _LINK_CARD_THUMB_FETCH_TIMEOUT,
+    max_bytes: int = _LINK_CARD_THUMB_MAX_DOWNLOAD_BYTES,
+) -> bytes | None:
+    cleaned = str(thumb_url or "").strip()
+    if not cleaned:
+        return None
+    parsed = urlsplit(cleaned)
+    if parsed.scheme == "":
+        local = Path(cleaned)
+        if local.is_file() and local.stat().st_size <= max_bytes:
+            return local.read_bytes()
+        return None
+    if parsed.scheme not in {"http", "https"}:
+        return None
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    current = cleaned
+    for _ in range(_LINK_CARD_THUMB_MAX_REDIRECTS + 1):
+        if not _is_public_thumb_target(current):
+            return None
+        req = urllib.request.Request(
+            current,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            },
+        )
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                data = resp.read(max_bytes + 1)
+                if not data or len(data) > max_bytes:
+                    return None
+                return data
+        except urllib.error.HTTPError as exc:
+            if exc.code in {301, 302, 303, 307, 308}:
+                location = exc.headers.get("Location")
+                if not location:
+                    return None
+                current = urljoin(current, location)
+                continue
+            return None
+        except OSError:
+            return None
+    return None
+
+
 def _sanitize_upload_filename(name: str) -> str:
     cleaned = Path(str(name or "").replace("\\", "/")).name.strip(" .")
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", cleaned).strip(" .")
@@ -242,22 +377,50 @@ class VxApiHookClient:
         timeout: float | None = None,
     ) -> dict[str, Any]:
         effective_timeout = timeout or max(self.timeout, 60.0)
-        raw = await self._call(10410, payload, timeout=effective_timeout)
-        if raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0:
-            return _as_dict(raw.get("data"))
-        detail = str(raw.get("msg") or f"ret={raw.get('ret')}")
-        if _is_cdn_session_error(detail):
-            logger.warning(
-                "vxapi 10410 upload reported CDN session error (%s); "
-                "re-initializing 10400 and retrying once",
-                detail,
-            )
-            try:
-                await self.init_cdn()
-            except Exception:
-                logger.warning("vxapi 10400 recovery call failed", exc_info=True)
-            else:
-                raw = await self._call(10410, payload, timeout=effective_timeout)
+        raw: dict[str, Any] = {}
+        max_attempts = 3
+        for attempt in range(1, max_attempts + 1):
+            raw = await self._call(10410, payload, timeout=effective_timeout)
+            if raw.get("ok") is True and _as_int(raw.get("ret"), default=-1) == 0:
+                return _as_dict(raw.get("data"))
+            detail = str(raw.get("msg") or f"ret={raw.get('ret')}")
+            if attempt >= max_attempts:
+                break
+            if _is_cdn_session_error(detail):
+                logger.warning(
+                    "vxapi 10410 upload reported CDN session error (%s); "
+                    "re-initializing 10400 and retrying (attempt %s/%s)",
+                    detail,
+                    attempt + 1,
+                    max_attempts,
+                )
+                try:
+                    await self.init_cdn()
+                except Exception:
+                    logger.warning("vxapi 10400 recovery call failed", exc_info=True)
+                    break
+                continue
+            if _is_transient_cdn_transport_error(detail):
+                delay = 0.35 if attempt == 1 else 0.8
+                logger.warning(
+                    "vxapi 10410 upload hit transient CDN transport error (%s); "
+                    "retrying in %.2fs (attempt %s/%s)",
+                    detail,
+                    delay,
+                    attempt + 1,
+                    max_attempts,
+                )
+                await asyncio.sleep(delay)
+                if attempt >= 2:
+                    try:
+                        await self.init_cdn()
+                    except Exception:
+                        logger.warning(
+                            "vxapi 10400 refresh before final retry failed",
+                            exc_info=True,
+                        )
+                continue
+            break
         return self._require_ok_data(10410, raw)
 
     async def send_text(self, wxid: str, text: str) -> SendResult:
@@ -353,7 +516,23 @@ class VxApiHookClient:
             }
             if prepared.original_path is not None:
                 upload_req["original_path"] = str(prepared.original_path)
-            uploaded = await self._upload_media(upload_req)
+            try:
+                uploaded = await self._upload_media(upload_req)
+            except HookApiError as exc:
+                if "original_path" not in upload_req:
+                    raise
+                logger.warning(
+                    "vxapi 10410 image upload with original_path failed (%s); "
+                    "retrying with mid+thumb only target=%s",
+                    exc,
+                    wxid,
+                )
+                fallback_req = {
+                    key: value
+                    for key, value in upload_req.items()
+                    if key != "original_path"
+                }
+                uploaded = await self._upload_media(fallback_req)
             file_size = _as_int(uploaded.get("file_size"))
             mid_size = _as_int(uploaded.get("mid_size")) or file_size
             send_req: dict[str, Any] = {
@@ -526,6 +705,64 @@ class VxApiHookClient:
         finally:
             prepared.cleanup()
 
+    async def _upload_link_card_thumb(
+        self,
+        wxid: str,
+        thumb_url: str,
+    ) -> dict[str, Any] | None:
+        cleaned = str(thumb_url or "").strip()
+        if not cleaned or _is_trusted_wechat_thumb_url(cleaned):
+            return None
+        try:
+            image_bytes = await asyncio.to_thread(
+                _fetch_link_card_thumb_bytes, cleaned
+            )
+            if not image_bytes:
+                return None
+            prepared = await prepare_link_card_thumb(image_bytes, self.media_root)
+        except Exception as exc:
+            logger.debug(
+                "vxapi link card cover preparation skipped url=%s err=%s",
+                cleaned[:120],
+                exc,
+            )
+            return None
+        try:
+            uploaded = await self._upload_media(
+                {
+                    "file_type": "image",
+                    "target_wxid": wxid,
+                    "thumb_path": str(prepared.thumb_path),
+                    "mid_path": str(prepared.mid_path),
+                    "progress": False,
+                },
+                timeout=min(self.timeout, 20.0),
+            )
+            file_id = str(uploaded.get("file_id") or "").strip()
+            aes_key = str(uploaded.get("aes_key") or "").strip()
+            if not file_id or not aes_key:
+                return None
+            return {
+                "cdnthumburl": file_id,
+                "cdnthumbaeskey": aes_key,
+                "cdnthumbmd5": str(uploaded.get("thumb_md5") or "").strip()
+                or prepared.thumb_md5,
+                "cdnthumblength": _as_int(uploaded.get("thumb_size"))
+                or prepared.thumb_size,
+                "cdnthumbwidth": _as_int(uploaded.get("thumb_width"))
+                or prepared.thumb_width,
+                "cdnthumbheight": _as_int(uploaded.get("thumb_height"))
+                or prepared.thumb_height,
+            }
+        except Exception as exc:
+            logger.warning(
+                "vxapi link card cover CDN upload failed (%s); sending thumburl fallback",
+                exc,
+            )
+            return None
+        finally:
+            prepared.cleanup()
+
     async def send_link_card(
         self,
         wxid: str,
@@ -534,6 +771,28 @@ class VxApiHookClient:
         thumb_url: str,
         url: str,
     ) -> SendResult:
+        cdn_thumb = await self._upload_link_card_thumb(wxid, thumb_url)
+        if cdn_thumb is not None:
+            appattach_xml = (
+                "<appattach>"
+                "<totallen>0</totallen>"
+                "<attachid></attachid>"
+                "<fileext></fileext>"
+                f"<cdnthumburl>{_xml_field(cdn_thumb['cdnthumburl'])}</cdnthumburl>"
+                f"<cdnthumbmd5>{_xml_field(cdn_thumb['cdnthumbmd5'])}</cdnthumbmd5>"
+                f"<cdnthumblength>{cdn_thumb['cdnthumblength']}</cdnthumblength>"
+                f"<cdnthumbwidth>{cdn_thumb['cdnthumbwidth']}</cdnthumbwidth>"
+                f"<cdnthumbheight>{cdn_thumb['cdnthumbheight']}</cdnthumbheight>"
+                f"<cdnthumbaeskey>{_xml_field(cdn_thumb['cdnthumbaeskey'])}</cdnthumbaeskey>"
+                f"<aeskey>{_xml_field(cdn_thumb['cdnthumbaeskey'])}</aeskey>"
+                "<encryver>0</encryver>"
+                "</appattach>"
+            )
+        else:
+            appattach_xml = (
+                "<appattach><totallen>0</totallen><attachid></attachid>"
+                "<fileext></fileext></appattach>"
+            )
         xml = (
             '<appmsg appid="" sdkver="0">'
             f"<title>{_xml_field(title)}</title>"
@@ -545,8 +804,7 @@ class VxApiHookClient:
             f"<url>{_xml_field(url)}</url>"
             f"<lowurl>{_xml_field(url)}</lowurl>"
             f"<thumburl>{_xml_field(thumb_url)}</thumburl>"
-            "<appattach><totallen>0</totallen><attachid></attachid>"
-            "<fileext></fileext></appattach>"
+            f"{appattach_xml}"
             "</appmsg>"
         )
         return await self.send_app_xml(wxid, xml, 5)
@@ -769,4 +1027,12 @@ class VxApiHookClient:
                 logger.warning("vxapi 10400 recovery call failed", exc_info=True)
             else:
                 raw = await self._call(10420, payload, timeout=effective_timeout)
+        elif _is_transient_cdn_transport_error(detail):
+            logger.warning(
+                "vxapi 10420 download hit transient CDN transport error (%s); "
+                "retrying once",
+                detail,
+            )
+            await asyncio.sleep(0.35)
+            raw = await self._call(10420, payload, timeout=effective_timeout)
         return raw

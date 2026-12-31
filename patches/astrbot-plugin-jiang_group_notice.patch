@@ -1,8 +1,8 @@
 diff --git a/_conf_schema.json b/_conf_schema.json
-index b357250..a181b5a 100644
+index b357250..b696ca1 100644
 --- a/_conf_schema.json
 +++ b/_conf_schema.json
-@@ -1,2 +1,44 @@
+@@ -1,4 +1,46 @@
  {
 +  "notify_join": {
 +    "description": "成员加入时发送提示",
@@ -25,14 +25,14 @@ index b357250..a181b5a 100644
 +  "leave_title": {
 +    "description": "退群卡片大标题",
 +    "type": "string",
-+    "hint": "支持占位符：{group_name} 群名，{display_name} 群昵称，{nickname} 名称，{user_id} WxID。",
++    "hint": "支持占位符：{group_name} 群名，{nickname} 名称，{user_id} WxID，{leave_time} 退群时间。",
 +    "default": "👋 有成员离开了群聊"
 +  },
 +  "leave_body": {
-+    "description": "退群提示内容",
++    "description": "退群卡片第二行",
 +    "type": "text",
-+    "hint": "支持群名、群昵称、名称和 WxID 占位符；无法区分主动退出或被移除时使用本提示。",
-+    "default": "离开了 {group_name}"
++    "hint": "默认显示退群时间；支持占位符：{leave_time} 退群时间（YYYY-MM-DD HH:MM:SS），{group_name} 群名，{nickname} 名称，{user_id} WxID。",
++    "default": "时间：{leave_time}"
 +  },
 +  "profile_change_title": {
 +    "description": "改群昵称卡片大标题",
@@ -47,11 +47,61 @@ index b357250..a181b5a 100644
 +    "default": "原群昵称：{old_label}\n新群昵称：{new_label}"
 +  },
    "welcome_title": {
+     "description": "入群卡片大标题",
+     "type": "string",
 diff --git a/main.py b/main.py
-index 53c265f..1ddc8be 100644
+index 53c265f..df53188 100644
 --- a/main.py
 +++ b/main.py
-@@ -78,6 +78,12 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
+@@ -2,7 +2,13 @@
+ 群成员变动通知插件 — 入群欢迎卡片 + 退群告别卡片
+ 通过 CustomFilter 监听 OneBot notice 事件
+ """
++from datetime import datetime, timedelta, timezone
+ import logging
++try:
++    from zoneinfo import ZoneInfo
++    _CN_TZ = ZoneInfo("Asia/Shanghai")
++except Exception:
++    _CN_TZ = timezone(timedelta(hours=8))
+ 
+ from astrbot.api import star
+ from astrbot.api.event import AstrMessageEvent, filter
+@@ -21,17 +27,26 @@ def _action_data(result) -> dict:
+     return data if isinstance(data, dict) else result
+ 
+ 
++def _format_event_time(raw) -> str:
++    ts = None
++    if isinstance(raw, dict):
++        raw_ts = raw.get("time")
++        try:
++            parsed = float(raw_ts)
++            if parsed > 0:
++                ts = parsed
++        except (TypeError, ValueError):
++            ts = None
++    dt = datetime.fromtimestamp(ts, _CN_TZ) if ts is not None else datetime.now(_CN_TZ)
++    return dt.strftime("%Y-%m-%d %H:%M:%S")
++
++
+ def _member_desc(display_name: str, nickname: str, tail_line: str) -> str:
+     display_name = str(display_name or "").strip()
+     nickname = str(nickname or "").strip()
+     tail_line = str(tail_line or "").strip()
+-    lines = []
+-    if display_name:
+-        lines.append(f"群昵称: {display_name}")
+-    if nickname:
+-        lines.append(f"名称: {nickname}")
+-    if not lines:
+-        lines.append("名称: 未知成员")
++    member_name = nickname or display_name or "未知成员"
++    lines = [f"名称: {member_name}"]
+     if tail_line:
+         lines.append(tail_line)
+     return "\n".join(lines)
+@@ -78,6 +93,12 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
      # 尝试转 int（QQ 场景），微信保持字符串
      group_id_typed = int(group_id) if isinstance(group_id, str) and group_id.isdigit() else group_id
  
@@ -64,7 +114,7 @@ index 53c265f..1ddc8be 100644
      card_seg = {
          "type": "wechat_link_card",
          "data": {
-@@ -92,6 +98,7 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
+@@ -92,6 +113,7 @@ async def _send_link_card(event: AstrMessageEvent, title: str, desc: str, url: s
              action="send_group_msg",
              group_id=group_id_typed,
              message=[card_seg],
@@ -72,9 +122,10 @@ index 53c265f..1ddc8be 100644
          )
          logger.info("群成员通知卡片已发送: group=%s title=%s", group_id, title)
      except Exception as e:
-@@ -132,4 +132,10 @@ class Main(star.Star):
--
-+
+@@ -130,13 +152,20 @@ class Main(star.Star):
+             value = default
+         return str(value if value is not None else default)
+ 
 +    def _is_enabled(self, key: str, default: bool = True) -> bool:
 +        try:
 +            return bool(self.config.get(key, default))
@@ -85,23 +136,66 @@ index 53c265f..1ddc8be 100644
 -    def _format_card_text(template: str, *, group_name: str, display_name: str, nickname: str, user_id: str) -> str:
 +    def _format_card_text(template: str, *, group_name: str, display_name: str, nickname: str, user_id: str, **extra_values: str) -> str:
          values = {
-@@ -139,2 +145,3 @@ class Main(star.Star):
+             "group_name": group_name,
+             "display_name": display_name,
+             "nickname": nickname,
              "user_id": user_id,
 +            **extra_values,
          }
-@@ -149,2 +156,5 @@ class Main(star.Star):
+         try:
+             return str(template or "").format(**values)
+@@ -147,6 +176,9 @@ class Main(star.Star):
+     @filter.custom_filter(GroupIncreaseFilter, priority=1000)
+     async def on_member_joined(self, event: AstrMessageEvent):
          """入群欢迎卡片"""
 +        if not self._is_enabled("notify_join"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -206,2 +216,5 @@ class Main(star.Star):
+         user_id = str(raw.get("user_id", ""))
+         group_id = str(raw.get("group_id", ""))
+@@ -154,6 +186,7 @@ class Main(star.Star):
+         wx_display_name = raw.get("wx_display_name", "")
+         wx_group_name = raw.get("wx_group_name", "本群")
+         wx_avatar = raw.get("wx_avatar", "")
++        join_time = _format_event_time(raw)
+         logger.info("收到入群通知: group=%s user=%s", group_id, user_id)
+ 
+         title_template = self._get_config_value("welcome_title", "🎉 欢迎新成员加入！")
+@@ -164,6 +197,8 @@ class Main(star.Star):
+             display_name=wx_display_name,
+             nickname=wx_nickname,
+             user_id=user_id,
++            join_time=join_time,
++            time=join_time,
+         )
+         tail_line = self._format_card_text(
+             tail_template,
+@@ -171,8 +206,10 @@ class Main(star.Star):
+             display_name=wx_display_name,
+             nickname=wx_nickname,
+             user_id=user_id,
++            join_time=join_time,
++            time=join_time,
+         )
+-        desc = _member_desc(wx_display_name, wx_nickname, tail_line)
++        desc = _member_desc(wx_display_name, wx_nickname or user_id, tail_line)
+         url = "https://weixin.qq.com"
+ 
+         image_url = wx_avatar
+@@ -204,6 +241,9 @@ class Main(star.Star):
+     @filter.custom_filter(GroupMemberUpdateFilter, priority=1000)
+     async def on_member_updated(self, event: AstrMessageEvent):
          """群成员昵称/资料修改卡片"""
 +        if not self._is_enabled("notify_profile_change"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -217,4 +230,22 @@ class Main(star.Star):
+         old_display_name = str(raw.get("wx_old_display_name", "") or "")
+         old_nickname = str(raw.get("wx_old_nickname", "") or "")
+@@ -215,8 +255,26 @@ class Main(star.Star):
+ 
+         old_label = old_display_name or old_nickname or "未设置"
          new_label = wx_display_name or wx_nickname or "未设置"
 -        title = "✏️ 有成员修改了群昵称"
 -        desc = f"原群昵称: {old_label}\n新群昵称: {new_label}"
@@ -126,25 +220,38 @@ index 53c265f..1ddc8be 100644
 +            new_label=new_label,
 +        )
          url = "https://weixin.qq.com"
-@@ -228,2 +259,5 @@ class Main(star.Star):
+         image_url = wx_avatar or await _query_user_avatar(event, user_id) or DEFAULT_IMAGE
+ 
+@@ -226,16 +284,41 @@ class Main(star.Star):
+     @filter.custom_filter(GroupDecreaseFilter, priority=1000)
+     async def on_member_left(self, event: AstrMessageEvent):
          """退群告别卡片"""
 +        if not self._is_enabled("notify_leave"):
 +            event.stop_event()
 +            return
          raw = event.message_obj.raw_message
-@@ -236,4 +270,19 @@ class Main(star.Star):
--
-+
+         user_id = str(raw.get("user_id", ""))
+         wx_nickname = raw.get("wx_nickname", "某成员")
+         wx_display_name = raw.get("wx_display_name", "")
+         wx_group_name = raw.get("wx_group_name", "本群")
+         wx_avatar = raw.get("wx_avatar", "")
++        leave_time = _format_event_time(raw)
+         logger.info("收到退群通知: group=%s user=%s", raw.get("group_id", ""), user_id)
+ 
 -        title = "👋 有成员离开了群聊"
 -        desc = _member_desc(wx_display_name, wx_nickname or user_id, f"离开了 {wx_group_name}")
 +        title_template = self._get_config_value("leave_title", "👋 有成员离开了群聊")
-+        body_template = self._get_config_value("leave_body", "离开了 {group_name}")
++        body_template = self._get_config_value("leave_body", "时间：{leave_time}")
++        if body_template.strip() == "离开了 {group_name}":
++            body_template = "时间：{leave_time}"
 +        title = self._format_card_text(
 +            title_template,
 +            group_name=wx_group_name,
 +            display_name=wx_display_name,
 +            nickname=wx_nickname,
 +            user_id=user_id,
++            leave_time=leave_time,
++            time=leave_time,
 +        )
 +        body_line = self._format_card_text(
 +            body_template,
@@ -152,6 +259,10 @@ index 53c265f..1ddc8be 100644
 +            display_name=wx_display_name,
 +            nickname=wx_nickname,
 +            user_id=user_id,
++            leave_time=leave_time,
++            time=leave_time,
 +        )
 +        desc = _member_desc(wx_display_name, wx_nickname or user_id, body_line)
          url = "https://weixin.qq.com"
+ 
+         image_url = wx_avatar
