@@ -21,8 +21,9 @@ def test_moments_model_fallback_is_automatic_and_not_in_public_settings(monkeypa
     monkeypatch.setattr(social_api, "load_provider_services", lambda root: services)
     status = app._mom_status("sample")
     assert status["default_model"]["id"] == "main"
-    assert "models" not in status
-    assert set(status["settings"]) == {"auto_like", "auto_comment"}
+    assert status["models"] == [{"id": name, "name": name} for name in ("second", "main", "third")]
+    assert status["settings"] == {"auto_like": False, "auto_comment": False, "model_id": ""}
+    assert "fallback_model_id" not in status
 
     calls = []
     fail = set()
@@ -41,6 +42,9 @@ def test_moments_model_fallback_is_automatic_and_not_in_public_settings(monkeypa
 
     assert generate() == "回复"
     assert calls == ["main"]
+    calls.clear()
+    assert app._mom_generate("sample", post, status["settings"], "run", model_id="third") == "回复"
+    assert calls == ["third"]
     calls.clear()
     fail.add("main")
     assert generate() == "回复"

@@ -1642,10 +1642,10 @@ async def test_vxapi_v1067_bugfixes_regression(
 
 
 @pytest.mark.asyncio
-async def test_vxapi_video_transcode_lgpl_encoder_fallback_and_file_degrade(
+async def test_vxapi_video_transcode_lgpl_encoder_fallback_never_sends_file(
     staged_bridge_modules, tmp_path: Path, monkeypatch
 ) -> None:
-    """Portrait 720x1280 MP4 transcodes via LGPL h264_mf/libopenh264 and degrades cleanly on error."""
+    """Portrait 720x1280 MP4 transcodes via LGPL h264_mf/libopenh264 and stops on encoder failure."""
     media_mod = staged_bridge_modules.vxapi_media
     base_media = importlib.import_module("hook_bridge.media")
     assert issubclass(media_mod.VxApiMediaError, base_media.MediaError)
@@ -1694,7 +1694,7 @@ async def test_vxapi_video_transcode_lgpl_encoder_fallback_and_file_degrade(
     finally:
         prepared.cleanup()
 
-    # 2. send_native_video falls back to send_file(original_path) if prepare_video fails.
+    # 2. An unusable video must not be silently sent as an attachment.
     fake_dll = _FakeVxDll()
     fake_dll.command_responder = lambda req: {
         "type": req["type"],
@@ -1724,10 +1724,10 @@ async def test_vxapi_video_transcode_lgpl_encoder_fallback_and_file_degrade(
 
     monkeypatch.setattr(staged_bridge_modules.vxapi_client, "prepare_video", boom_prepare)
     res = await client.send_native_video("88@chatroom", src_mp4)
-    assert res.ok is True
-    assert [cmd["type"] for _, cmd in fake_dll.sent_commands] == [10410, 10542]
-    assert fake_dll.sent_commands[0][1]["data"]["file_type"] == "file"
-    assert fake_dll.sent_commands[0][1]["data"]["file_path"] == str(src_mp4.resolve())
+    assert res.ok is False
+    assert res.message_id is None
+    assert "转码失败" in res.error
+    assert fake_dll.sent_commands == []
     rt.close()
 
 
