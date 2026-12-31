@@ -1,0 +1,24 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/history_store.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/history_store.py
+@@ -203,3 +203,21 @@
+     def record_inbound(self, event: NormalizedEvent) -> bool:
++        original_id = getattr(event, "raw", {}).get("_vxapi_revoke_source")
++        if original_id and event.kind == "history" and event.conversation_id == event.account_id:
++            # Ambiguous self envelope: use only an exact outbound server receipt
++            # from this account. Never infer a room from the last active chat.
++            from dataclasses import replace
++            from contextlib import closing
++
++            with closing(self._connect()) as connection:
++                matches = connection.execute(
++                    "SELECT DISTINCT group_id FROM messages "
++                    "WHERE timestamp >= ? AND account_id = ? AND sender_id = ? "
++                    "AND role = 'assistant' AND group_id LIKE '%@chatroom' "
++                    "AND dedup_key = 'out:' || sender_id || ':' || group_id || ':' || ? LIMIT 2",
++                    (_event_timestamp(event.create_time) - 600, event.account_id, event.account_id, original_id),
++                ).fetchall()
++            if len(matches) != 1:
++                return False
++            event = replace(event, conversation_id=matches[0][0])
+         is_group = event.conversation_id.endswith("@chatroom")
+         message_id = event.message_id.strip()

@@ -134,6 +134,7 @@ window.createMessageHistory = function (helpers) {
       return `<button type="button" class="wechat-context-item${entry.danger ? " danger" : ""}" role="menuitem" data-menu-idx="${idx}">${entry.icon ? icon(entry.icon) : ""}<span>${escapeHtml(entry.label)}</span></button>`;
     }).join("");
     historyContextMenu.hidden = false;
+    $$(".wechat-context-item", historyContextMenu).forEach(btn => items[Number(btn.dataset.menuIdx)]?.bind?.(btn));
     historyContextMenu.style.left = "0px";
     historyContextMenu.style.top = "0px";
     const rect = historyContextMenu.getBoundingClientRect();
@@ -215,6 +216,7 @@ window.createMessageHistory = function (helpers) {
         ${copyValue ? `<button type="button" class="sender-card-action" data-card-action="copy">${icon("i-copy")}<span>复制${escapeHtml(copyTitle)}</span></button>` : ""}
       </div>`;
     bindAvatarFallbacks(card);
+    if (isGroup && canChat) social?.attachProfile(card, userId, displayName);
     $("[data-card-close]", card)?.addEventListener("click", closeSenderProfileCard);
     $('[data-card-action="mention"]', card)?.addEventListener("click", () => {
       insertMentionIntoComposer(userId, mentionLabel);
@@ -511,6 +513,7 @@ window.createMessageHistory = function (helpers) {
   }
 
   function invalidateHistoryState() {
+    social?.reset();
     suspendHistoryReads();
     state.historyMessageCache.clear();
     state.historyMessageDom = null;
@@ -703,15 +706,19 @@ window.createMessageHistory = function (helpers) {
     const list = $("#conversationList");
     const container = $("#conversationListItems") || list;
     const previousScroll = list.scrollTop;
-    let markup = state.conversations.length ? state.conversations.map((item) => `
+    const {normal, folded, expanded} = social?.order(state.conversations) || {normal:state.conversations,folded:[],expanded:false};
+    const rows = items => items.map((item) => `
       <button class="conversation-item ${state.selectedConversation?.conversation_id === item.conversation_id ? "active" : ""}" data-conversation="${escapeHtml(item.conversation_id)}" data-type="${escapeHtml(item.type)}" title="${escapeHtml(item.display_name)}${item.conversation_id ? ` (${escapeHtml(item.conversation_id)})` : ""}">
         ${avatarMarkup("conversation-avatar", item.display_name, item.avatar)}
         <span class="conversation-main"><span class="conversation-line"><strong>${escapeHtml(item.display_name)}</strong><time>${escapeHtml(formatConversationTime(item.last_timestamp))}</time></span><small class="conversation-id">${escapeHtml(item.conversation_id)}</small><small class="conversation-preview"><span class="conversation-preview-text">${escapeHtml(item.last_content ? displayMessageContent(item.last_content) : (item.message_count ? `${item.message_count} 条本机消息` : "暂无本机消息"))}</span>${item.type === "group" && item.group_membership === "left" ? '<span class="conversation-left-group" role="img" aria-label="已退群，当前机器人已不在此群，历史消息仍可查看" title="已退群，当前机器人已不在此群，历史消息仍可查看"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H5v16h5M10 12h11m-4-4 4 4-4 4"/></svg></span>' : ""}</small></span>
-      </button>`).join("") : '<div class="empty-state compact"><div class="empty-symbol">空</div><h2>没有找到聊天记录</h2><p>调整筛选条件或启动机器人接收新消息。</p></div>';
+      </button>`).join("");
+    const foldedGroup = folded.length ? `<button type="button" class="social-folded" aria-expanded="${expanded}" data-folded-chats>${icon('i-archive')}折叠的聊天（${folded.length}）${icon(expanded?'i-chevron-down':'i-chevron-right')}</button>${expanded?rows(folded):""}` : "";
+    let markup = state.conversations.length ? rows(normal) + foldedGroup : '<div class="empty-state compact"><div class="empty-symbol">空</div><h2>没有找到聊天记录</h2><p>调整筛选条件或启动机器人接收新消息。</p></div>';
     if (state.historyConversationSnapshot?.data.has_more) {
       markup += '<button type="button" class="row-action" data-more-conversations>加载更多聊天</button>';
     }
     if (!renderHistoryPanel(container, markup)) return;
+    container.querySelector("[data-folded-chats]")?.addEventListener("click", () => social?.toggleFolded());
     container.querySelector("[data-more-conversations]")?.addEventListener("click", async event => {
       const button = event.currentTarget;
       button.disabled = true;
@@ -729,6 +736,7 @@ window.createMessageHistory = function (helpers) {
         const isGroup = item.type === "group";
         const account = state.historyAccount;
         const menuItems = [
+          ...(social?.sessionActions(item) || []),
           {
             label: isGroup ? "前往群聊配置" : "前往私聊配置",
             icon: "i-sliders",
@@ -996,6 +1004,8 @@ window.createMessageHistory = function (helpers) {
         },
       });
     }
+    const friendAction = isGroup && social?.memberAction(userId, name);
+    if (friendAction) items.push(friendAction);
     items.push({
       label: "查看资料卡片",
       icon: "i-user-card",
@@ -1449,6 +1459,7 @@ window.createMessageHistory = function (helpers) {
     }
     syncInspectorToggleAria();
     if (open && state.selectedConversation) {
+      void social?.showRoom(true);
       const item = state.selectedConversation;
       void loadDrawerPolicy(item);
       if (item.type === "group") void loadDrawerMembers(item.conversation_id);
@@ -1655,6 +1666,13 @@ window.createMessageHistory = function (helpers) {
       setHistoryInspectorOpen(!isHistoryInspectorOpen());
     });
     window.addEventListener("resize", syncInspectorToggleAria);
+    // Scope dismissal to the chat canvas. The drawer, its controls and detached
+    // popovers keep their normal clicks; unsaved policy drafts are retained.
+    $("#page-history")?.addEventListener("click", (event) => {
+      if (!isHistoryInspectorOpen() || !event.target?.closest) return;
+      if (event.target.closest("#conversationInspector, #toggleHistoryInspector, #historyContextMenu, #senderProfileCard, [role=dialog], button, input, select, textarea, a")) return;
+      setHistoryInspectorOpen(false);
+    });
     const emojiPop = $("#composerEmojiPopover");
     if (emojiPop) {
       emojiPop.innerHTML = `<div class="emoji-grid">${COMPOSER_EMOJIS.map((ch) => `<button type="button" class="emoji-cell" data-emoji="${ch}" aria-label="插入表情 ${ch}">${ch}</button>`).join("")}</div>`;
@@ -1813,7 +1831,7 @@ window.createMessageHistory = function (helpers) {
     container.innerHTML = `${filterMeta}<div class="drawer-member-grid">${visible.map((member) => {
       const name = member.group_nickname || member.name || member.wechat_id || member.user_id || "成员";
       const subId = member.wechat_id || member.user_id || "";
-      return `<button type="button" class="drawer-member-tile" data-member-id="${escapeHtml(member.user_id || "")}" data-member-name="${escapeHtml(name)}" title="${escapeHtml(name)}${subId ? ` (${escapeHtml(subId)})` : ""} · 左键查看资料，右键 @ 他">${avatarMarkup("drawer-member-avatar", name, member.avatar)}<span>${escapeHtml(name)}</span></button>`;
+      return `<button type="button" class="drawer-member-tile" data-member-id="${escapeHtml(member.user_id || "")}" data-member-name="${escapeHtml(name)}" title="${escapeHtml(name)}${subId ? ` (${escapeHtml(subId)})` : ""} · 左键查看资料，右键更多操作">${avatarMarkup("drawer-member-avatar", name, member.avatar)}<span>${escapeHtml(name)}</span></button>`;
     }).join("")}${!keyword ? moreTile : ""}</div>${keyword ? moreTile : ""}`;
     bindAvatarFallbacks(container);
     $("#toggleDrawerMembersMore", container)?.addEventListener("click", () => {
@@ -1833,6 +1851,7 @@ window.createMessageHistory = function (helpers) {
         event.preventDefault();
         openHistoryContextMenu(event.clientX, event.clientY, [
           {label: `@ ${memberName}`, icon: "i-at", onSelect: () => insertMentionIntoComposer(memberId, memberName)},
+          ...[social?.memberAction(memberId,memberName)].filter(Boolean),
           {label: "查看资料卡片", icon: "i-user-card", onSelect: () => { void openSenderProfileCard(memberObj, btn); }},
           ...(memberObj.wechat_id || memberId ? [
             {divider: true},
@@ -2133,6 +2152,7 @@ window.createMessageHistory = function (helpers) {
           ${isGroup ? '<button class="group-qrcode" type="button" aria-label="群二维码" disabled>加载中</button>' : ""}
         </div>
         ${isGroup ? '<section class="drawer-section drawer-members-section" id="drawerMembersSection"></section>' : ""}
+        ${isGroup ? '<section class="drawer-section" id="socialRoom"></section>' : ""}
         <section class="drawer-section drawer-profile-section" id="drawerProfileSection">
           <div class="drawer-section-head"><span>配置方案与人格</span>${typeof openCoreTemplates === "function" ? '<button type="button" class="drawer-inline-link" id="drawerManageTemplates">管理模板</button>' : ""}</div>
           <div id="drawerChatProfile" class="chat-profile"></div>
@@ -2153,6 +2173,7 @@ window.createMessageHistory = function (helpers) {
         loadGroupQrCode(item, qrBtn, {restoreFocus: focusedQr === key});
       }
     }
+    if (isGroup && isHistoryInspectorOpen()) void social?.showRoom();
     renderDrawerSenderSlot(item);
     const deleteBtn = $("#deleteConversation", inspector);
     if (deleteBtn) {
@@ -2206,6 +2227,12 @@ window.createMessageHistory = function (helpers) {
       if (isHistoryInspectorOpen()) void loadDrawerMembers(convId);
     }
   }
+
+  const social = typeof window !== "undefined" && window.createSocialChat?.({
+    ...helpers, api, openHistoryContextMenu, insertMentionIntoComposer, openSenderProfileCard,
+    selectConversation, closeHistoryContextMenu, closeSenderProfileCard, setHistoryInspectorOpen, loadConversations,
+    renderConversations,
+  });
 
   return {
     canEditHistory,

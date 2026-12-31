@@ -1,0 +1,49 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/callback_server.py
+@@ -605,3 +605,41 @@
++    async def manager_social(request: web.Request) -> web.Response:
++        """Named, account-scoped operations only; never expose a raw command proxy."""
++        from .vxapi_social import dispatch_social
++        account_id, denied = await authorize_manager(request)
++        if denied is not None:
++            return denied
++        if not hasattr(manager_hook, "_require_ok_data"):
++            return _manager_error("当前连接版本不支持此功能", 503)
++        try:
++            payload = await request.json()
++            if not isinstance(payload, dict):
++                return _manager_error("请求格式错误", 400)
++            login = request.headers.get("X-WeChatReBot-Session", "")
++            run_id = request.headers.get("X-WeChatReBot-Run", "")
++            if not login:
++                return _manager_error("缺少登录会话", 409)
++
++            async def current(account):
++                status = status_provider()
++                if inspect.isawaitable(status):
++                    status = await status
++                if (not isinstance(status, Mapping) or status.get("wechat_identity") != account
++                        or status.get("account_session") != login):
++                    return False
++                state = runtime_guard().require(account, session=run_id)
++                return (state.get("enabled") is False and not run_id) or bool(run_id and state.get("can_run"))
++
++            if not await current(account_id):
++                return _manager_error("微信登录已变化", 409)
++            data = await dispatch_social(manager_hook, account_id, payload, current)
++            if not await current(account_id):
++                return _manager_error("微信账号已变化", 409)
++            return _manager_response({"ok": True, "data": {**data, "account_id": account_id}})
++        except LicenseError:
++            return _manager_error("请先启动机器人并确认授权状态", 403)
++        except Exception:
++            return _manager_error("微信操作未确认，请刷新后核对", 502)
++
+     async def manager_send(request: web.Request) -> web.Response:
+         account_id, denied = await authorize_manager(request)
+         if denied is not None:
+@@ -849,3 +887,4 @@
+     app.router.add_post("/api/manager/send", manager_send)
++    app.router.add_post("/api/manager/social", manager_social)
+     app.router.add_post("/send_raw_xml", send_raw_xml)
+     return app

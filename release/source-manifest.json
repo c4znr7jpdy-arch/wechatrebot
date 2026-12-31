@@ -362,6 +362,11 @@
     },
     {
       "origin": "commercial",
+      "source": "src/wechatrebot_manager/group_feature_runtime.py",
+      "target": "app/bridge/src/hook_bridge/group_feature_runtime.py"
+    },
+    {
+      "origin": "commercial",
       "source": "src/wechatrebot_manager/customer_logs.py",
       "target": "app/bridge/src/hook_bridge/customer_logs.py"
     },
@@ -454,6 +459,11 @@
       "origin": "commercial",
       "source": "runtime/hook_bridge_vxapi/vxapi_events.py",
       "target": "app/bridge/src/hook_bridge/vxapi_events.py"
+    },
+    {
+      "origin": "commercial",
+      "source": "runtime/hook_bridge_vxapi/vxapi_social.py",
+      "target": "app/bridge/src/hook_bridge/vxapi_social.py"
     },
     {
       "origin": "commercial",

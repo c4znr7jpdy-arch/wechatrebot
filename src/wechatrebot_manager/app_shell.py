@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 from . import __version__
 from .admin_plugin_control import CONTROL_DESCRIPTOR, CONTROL_PATH
 from .chat_api import ChatApiMixin
+from .social_api import SocialMixin
 from .activity_api import ActivityApiMixin
 from .schedule_api import ScheduleApiMixin
 from .model_api import AnalysisModelBindingError, ModelApiMixin
@@ -124,6 +125,8 @@ PUBLIC_API_METHODS = (
     "request_feature_page",
     "open_feature_center",
     "get_conversations",
+    "social_action",
+    "moments_action",
     "get_groups",
     "get_group_members",
     "get_group_qrcode",
@@ -217,7 +220,7 @@ def _asset_root() -> Path:
     raise FileNotFoundError("主界面资源缺失，请重新安装软件。")
 
 
-class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, ScheduleApiMixin, ModelApiMixin, UpdateApiMixin, RuntimeApiMixin):
+class ApplicationApi(SocialMixin, ActivityApiMixin, LicensingApiMixin, ChatApiMixin, ScheduleApiMixin, ModelApiMixin, UpdateApiMixin, RuntimeApiMixin):
     def __init__(self, install_root: str | Path, *, development: bool = False) -> None:
         self._development = development
         self._install_root = Path(install_root).expanduser().resolve()
@@ -234,6 +237,7 @@ class ApplicationApi(ActivityApiMixin, LicensingApiMixin, ChatApiMixin, Schedule
         )
         self._contacts = ContactDirectoryService(self._install_root)
         self._groups = GroupDirectoryService(self._install_root)
+        self._social_init()
         self._schedules = ScheduleService(self._install_root, account_hint=self._history_account_id)
         self._response_traces = ResponseTraceService(self._install_root)
         self._group_policies = GroupPolicyService(
@@ -1257,6 +1261,9 @@ def run_application(install_root: str | Path, *, development: bool = False) -> i
             if before_show is not None:
                 before_show += lambda: _fit_window_to_work_area(window)
             window.events.shown += api.confirm_update_startup
+            if hasattr(api, "_social_stop_event"):
+                window.events.shown += api._social_start
+                window.events.closed += api._social_stop
             if not development:
                 tray = WindowsTrayController(window, "WxRebot")
                 window.events.shown += tray.start

@@ -5,10 +5,11 @@ import asyncio
 import base64
 import binascii
 from collections import OrderedDict
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 import hashlib
 import ipaddress
 import logging
+import os
 from pathlib import Path
 import re
 import socket
@@ -315,6 +316,9 @@ class VxApiHookClient:
         )
         self._known_emojis: OrderedDict[str, int] = OrderedDict()
         self._self_wxid: str = ""
+        self._album_lock = asyncio.Lock()
+        self._album_receipts: set[str] | None = None
+        self._album_changed = asyncio.Event()
 
     def set_self_wxid(self, wxid: str) -> None:
         self._self_wxid = str(wxid or "").strip()
@@ -503,6 +507,91 @@ class VxApiHookClient:
             }
         raw = await self._call(10512, payload)
         return _parse_vx_send_result(raw, target=room_id)
+
+    @staticmethod
+    def is_douyin_album_target(target: str) -> bool:
+        """Explicit single-group pilot. No group is enabled on a normal install."""
+        return bool(
+            re.fullmatch(r"[0-9]+@chatroom", target)
+            and target == os.environ.get("WECHATREBOT_DOUYIN_ALBUM_TEST_GROUP", "").strip()
+        )
+
+    def observe_album_receipt(self, client_id: int, payload: Mapping[str, Any]) -> None:
+        # Called on the runtime loop before ignored filehelper/self events are dropped.
+        seen = self._album_receipts
+        if seen is None or client_id != self.runtime.client_id or payload.get("type") != 2001:
+            return
+        item = _as_dict(payload.get("data"))
+        if (
+            item.get("self_sent") is not True or item.get("wx_type") != 3
+            or item.get("to_wxid") != "filehelper" or item.get("room_wxid")
+            or item.get("from_wxid") != self._self_wxid
+        ):
+            return
+        source = str(item.get("new_msg_id") or "").strip()
+        if re.fullmatch(r"[1-9][0-9]{0,19}", source) and len(seen) < 256:
+            seen.add(source)
+            self._album_changed.set()
+
+    async def send_douyin_album(
+        self, target: str, paths: Sequence[Path], *,
+        account: str, authorize: Callable[[], Awaitable[bool]],
+        receipt_timeout: float = 5.0,
+    ) -> SendResult:
+        """One ordered 10574 after all matching 2001s. Never resend an uncertain batch."""
+        client = self.runtime.client_id
+
+        def failed(reason: str) -> SendResult:
+            return SendResult(ok=False, to_user_name=target, error=reason)
+
+        async def permitted() -> bool:
+            if not await authorize():
+                return False
+            ensure_current_account()
+            return bool(
+                account and self._self_wxid == account and self.is_douyin_album_target(target)
+                and client and self.runtime.client_id == client
+            )
+
+        if not self.is_douyin_album_target(target) or not 2 <= len(paths) <= 35:
+            return failed("本群未参与图集试点或图片数量不适用。")
+        async with self._album_lock:
+            ids: list[str] = []
+            seen: set[str] = set()
+            self._album_receipts = seen
+            try:
+                for path in paths:
+                    if not await permitted():
+                        return failed("账号或群权限已变化，图集已取消。")
+                    sent = await self.send_image("filehelper", path)
+                    source = str(sent.message_id or "").strip()
+                    if (
+                        not sent.ok or not re.fullmatch(r"[1-9][0-9]{0,19}", source)
+                        or int(source) > 2**64 - 1 or source in ids
+                    ):
+                        return failed("文件传输助手未返回有效的图片消息标识。")
+                    ids.append(source)
+
+                # 10522 may complete either before or after its corresponding 2001.
+                async def wait_for_images() -> None:
+                    while not seen.issuperset(ids):
+                        self._album_changed.clear()
+                        await self._album_changed.wait()
+
+                try:
+                    await asyncio.wait_for(wait_for_images(), timeout=receipt_timeout)
+                except asyncio.TimeoutError:
+                    return failed("未收到完整的文件传输助手图片回执，未向群里发送。")
+                if not await permitted():
+                    return failed("账号或群权限已变化，图集已取消。")
+                raw = await self._call(10574, {"to_wxid": target, "newmsgid": ids})
+                final = _parse_vx_send_result(raw, target=target)
+                if not final.ok or not final.message_id:
+                    return failed("合并转发未确认，请检查原群，勿重复发送。")
+                return final
+            finally:
+                self._album_receipts = None
+                self._album_changed.clear()
 
     async def send_image(self, wxid: str, path: Path) -> SendResult:
         prepared = await prepare_image(path, self.media_root)

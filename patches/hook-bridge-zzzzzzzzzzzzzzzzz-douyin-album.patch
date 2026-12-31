@@ -1,0 +1,110 @@
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/app.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/app.py
+@@ -261,6 +261,9 @@
+ 
+     def _enqueue_vxapi_event(self, client_id: int, payload: dict[str, Any]) -> None:
+         item = dict(payload)
++        observer = getattr(getattr(self, "hook", None), "observe_album_receipt", None)
++        if callable(observer):
++            observer(client_id, payload)
+         item["_vxapi_event"] = True
+         item["_vxapi_client_id"] = int(client_id)
+         try:
+@@ -753,6 +756,10 @@
+             onebot_message_id,
+             quoted_reply_id,
+         )
++        pilot = getattr(getattr(self, "hook", None), "is_douyin_album_target", None)
++        if callable(pilot) and pilot(event.conversation_id):
++            # Scope the capability to this exact inbound message and login epoch.
++            onebot_event["_douyin_album_ticket"] = uuid.uuid4().hex
+         self.state.remember_message(onebot_message_id, onebot_event)
+         self.state.remember_group_message(onebot_event)
+         if (
+--- a/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
++++ b/hook_41827_astrbot_bridge/src/hook_bridge/onebot_client.py
+@@ -839,6 +839,74 @@
+         except Exception:
+             logger.exception("scheduled recall failed for %s", record.to_user_name)
+ 
++    async def _send_douyin_album(self, params: Mapping[str, Any], echo: Any) -> dict[str, Any]:
++        from types import SimpleNamespace
++        from .group_feature_runtime import group_plugins
++
++        account = self.state.bot_wxid
++        target = str(params.get("group_id") or "")
++        pilot = getattr(getattr(self, "hook", None), "is_douyin_album_target", None)
++        source_id = str(params.get("source_message_id") or "")
++        if (
++            not account or not callable(pilot) or not pilot(target)
++            or not re.fullmatch(r"[1-9][0-9]{0,18}", source_id)
++        ):
++            return self._failed("图集试点不可用。", echo, 1403)
++        source = self.state.get_message(int(source_id))
++        if (
++            not source or source.get("message_type") != "group"
++            or source.get("self_id") != account or source.get("group_id") != target
++            or not params.get("ticket") or params["ticket"] != source.get("_douyin_album_ticket")
++        ):
++            return self._failed("无法核实图集原消息。", echo, 1403)
++
++        async def authorized() -> bool:
++            ensure_current_account()
++            decision = await self.outbound_policy.authorize(account, target, delivery="reply", wake=True)
++            module = "astrbot_plugin_parser"
++            allowed = group_plugins(
++                self.outbound_policy.policy_path, account, target, None,
++                [SimpleNamespace(root_dir_name=module, name=module)],
++            )
++            return bool(decision.allowed and allowed and module in allowed)
++
++        sources = params.get("files")
++        if not isinstance(sources, list) or not 2 <= len(sources) <= 35 or not await authorized():
++            return self._failed("图片数量不适用或本群不允许链接解析。", echo, 1403)
++        if not self.state.accept_message("douyin-album:" + source_id):
++            return self._failed("这条图集已处理。", echo)
++        cache = (self.outbound_policy.policy_path.parents[2] /
++                 "app/astrbot/data/plugin_data/astrbot_plugin_parser/cache").resolve()
++        paths = []
++        try:
++            for uri in sources:
++                if not isinstance(uri, str) or not uri.startswith("file:///"):
++                    return self._failed("不是本地解析图片。", echo, 10003)
++                path = await self.media.materialize(uri)
++                if not path.resolve().is_relative_to(cache):
++                    return self._failed("不是链接解析缓存中的图片。", echo, 10003)
++                paths.append(path)
++            receipt = await self.hook.send_douyin_album(
++                target, paths, account=account, authorize=authorized
++            )
++        except (HookApiError, MediaError, OSError, asyncio.TimeoutError):
++            logger.warning("抖音图集发送中断，未重发。")
++            return self._failed("图集发送未确认，不重复发送。", echo)
++        if not receipt.ok:
++            logger.warning("抖音图集：%s", receipt.error)
++            return self._failed(receipt.error or "合并发送未完成。", echo)
++        ensure_current_account()
++        message_id = self.state.next_message_id()
++        self.state.remember_recall(
++            message_id, RecallRecord(receipt.message_id, receipt.create_time, target)
++        )
++        await self._record_outbound_history(
++            target, True, [OutboundCommand(kind="text", target=target,
++                                           text=f"[聊天记录] 抖音图集 · {len(paths)} 张图片")],
++            receipt, [],
++        )
++        return self._ok({"message_id": message_id}, echo)
++
+     @guard_bridge_action
+     async def handle(self, request: Mapping[str, Any]) -> dict[str, Any]:
+         try:
+@@ -857,6 +925,9 @@
+             raise AccountChangedError("登录会话已变化，原请求已取消。")
+         if expected_account and expected_account != self.state.bot_wxid:
+             raise AccountChangedError("微信账号已变化，原账号请求已取消。")
++
++        if action == "send_douyin_album":
++            return await self._send_douyin_album(params, echo)
+ 
+         if action in {"send_group_forward_msg", "send_private_forward_msg"}:
+             target, is_group = self._target(action, params)

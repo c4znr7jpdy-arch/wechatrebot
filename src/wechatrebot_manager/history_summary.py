@@ -10,6 +10,16 @@ _AGGREGATE = """
 _KEY = "account_id, conversation_id, conversation_type"
 
 
+# Legacy VXAPI journals kept the display text, not the original group/session.
+# Suppress only orphaned self-revoke notices in the UI; never rewrite history.
+VISIBLE_IN_CHAT = """NOT (
+    account_id <> '' AND conversation_type = 'private'
+    AND conversation_id = account_id AND sender_id = account_id
+    AND role = 'user' AND message_kind = 'revoke'
+    AND session_id = 'hook_bridge:FriendMessage:' || account_id
+)"""
+
+
 def initialize(connection):
     connection.executescript("""
         CREATE TABLE IF NOT EXISTS history_conversation_summary (
@@ -68,14 +78,31 @@ def read(connection, account, kind, limit):
     if kind in {"private", "group"}:
         where += " AND conversation_type = ?"
         params.append(kind)
+    source = "history_conversation_summary"
+    if account and kind != "group" and connection.execute(
+        "SELECT 1 FROM messages WHERE account_id = ? AND conversation_id = ? "
+        f"AND NOT ({VISIBLE_IN_CHAT}) LIMIT 1", (account, account),
+    ).fetchone():
+        # Only the self conversation needs a recomputed summary. This stays
+        # account-indexed even when a large archive contains one bad notice.
+        visible_self = _AGGREGATE.format(source=(
+            "messages m WHERE account_id = ? AND conversation_id = ? "
+            f"AND conversation_type = 'private' AND {VISIBLE_IN_CHAT}"
+        ))
+        source = (
+            "(SELECT * FROM history_conversation_summary "
+            "WHERE account_id = ? AND NOT (conversation_type = 'private' AND conversation_id = ?) "
+            f"UNION ALL {visible_self})"
+        )
+        params = [account, account, account, account, *params]
     rows = connection.execute(
-        f"SELECT * FROM history_conversation_summary WHERE {where} "
+        f"SELECT * FROM {source} WHERE {where} "
         "ORDER BY last_timestamp DESC, conversation_type, conversation_id LIMIT ?", (*params, limit),
     ).fetchall()
     totals = connection.execute(f"""
         SELECT COALESCE(SUM(message_count),0) AS messages, COUNT(DISTINCT conversation_id) AS conversations,
                SUM(CASE WHEN conversation_type='private' THEN message_count ELSE 0 END) AS private_messages,
                SUM(CASE WHEN conversation_type='group' THEN message_count ELSE 0 END) AS group_messages
-        FROM history_conversation_summary WHERE {where}
+        FROM {source} WHERE {where}
     """, params).fetchone()
     return rows, totals

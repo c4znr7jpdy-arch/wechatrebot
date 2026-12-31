@@ -608,6 +608,8 @@ class ChatApiMixin:
             path = Path(str(selected)).expanduser().resolve()
             if not path.is_file():
                 raise ValueError("所选文件不存在或无法读取。")
+            if hasattr(self, "_social_files"):
+                self._social_remember_file(account_id, path)
             return self._ok({
                 "cancelled": False,
                 "kind": normalized_kind,

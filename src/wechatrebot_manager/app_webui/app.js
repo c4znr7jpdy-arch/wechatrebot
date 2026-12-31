@@ -501,6 +501,7 @@
       }
       state.historySession = accountSession;
       state.historyAccount = historyAccount;
+      if (typeof moments !== "undefined") moments.reset();
       invalidateHistoryState();
       renderHistoryAccountGate(historyAccount);
       invalidateScheduledContext();
@@ -771,7 +772,7 @@
   }
 
   const PAGE_TITLES = {
-    home: "运行中心", features: "功能中心", groups: "群聊&私聊配置", history: "消息中心",
+    home: "运行中心", features: "功能中心", groups: "群聊&私聊配置", history: "消息中心", moments: "朋友圈",
     schedules: "定时任务", activity: "运行记录", settings: "机器人总设置", help: "帮助", subscription: "订阅与授权",
   };
 
@@ -793,6 +794,7 @@
       clearProviderTest();
       clearProviderModels();
     }
+    if (state.activePage === "moments" && page !== "moments") moments.leave();
     state.activePage = page;
     if (leavingGroupManagement) {
       window.clearTimeout(state.groupRefreshRetryTimer);
@@ -809,7 +811,7 @@
     document.title = `${PAGE_TITLES[page]} · WxRebot`;
     if (content) {
       content.classList.toggle("history-active", page === "history");
-      content.classList.toggle("split-active", new Set(["home", "features", "groups", "history"]).has(page));
+      content.classList.toggle("split-active", new Set(["home", "features", "groups", "history", "moments"]).has(page));
       content.scrollTop = retainedPageScroll.get(page) || 0;
     }
     if (page !== "history") {
@@ -818,6 +820,7 @@
       const profileCard = $("#senderProfileCard");
       if (profileCard) profileCard.hidden = true;
     }
+    if (page === "moments") void moments.enter();
     await subscription.onNavigate(page);
     if (page === "home") void loadRuntimeAlerts();
     if (page === "features" && !state.featuresLoaded) await loadFeatures();
@@ -928,9 +931,9 @@
   function managerCloseState({ignoreModalBusy = false} = {}) {
     return {
       dirty: Boolean(state.featureDirty || state.featurePageDirty || state.providerDirty || state.webSearchDirty
-        || state.scheduledDirty || coreSettings.dirty || hasChatDrafts()),
+        || state.scheduledDirty || coreSettings.dirty || moments.dirty || hasChatDrafts()),
       busy: Boolean(state.featureSaving || state.featurePageBusy || state.webSearchSaving || state.scheduledBusy
-        || coreSettings.busy || isProviderSaving() || isPrivatePolicySaving() || state.historyExporting
+        || coreSettings.busy || moments.busy || isProviderSaving() || isPrivatePolicySaving() || state.historyExporting
         || state.startPreparing || state.startPending || state.stopPending
         || state.stopRequestPending || state.status?.busy || state.restoreRefreshing
         || (!ignoreModalBusy && $("#modalBackdrop")?.dataset.busy === "true")),
@@ -1240,7 +1243,35 @@
       if (!input || input.disabled || typeof input.showPicker !== "function") return;
       try { input.showPicker(); } catch (_error) { /* browser may already have opened it */ }
     });
-    $$(".nav-item").forEach((item) => item.addEventListener("click", () => navigate(item.dataset.page)));
+    // Keep the route, toolbar and focus in sync with the click. A cancelled press
+    // fades back by itself; animation never defers a navigation or bypasses a guard.
+    const reduceNavMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    let pageFade;
+    $$(".nav-item").forEach((item) => {
+      const page = item.dataset.page;
+      const dim = () => {
+        if (page === state.activePage || reduceNavMotion?.matches) return;
+        pageFade?.cancel();
+        pageFade = $(".content-scroll")?.animate?.(
+          [{opacity: 1}, {opacity: 0.35, offset: 0.4}, {opacity: 1}],
+          {duration: 200, easing: "ease-out"}
+        );
+      };
+      item.addEventListener("pointerdown", event => { if (event.button === 0) dim(); });
+      item.addEventListener("keydown", event => {
+        if (!event.repeat && (event.key === "Enter" || event.key === " ")) dim();
+      });
+      item.addEventListener("click", () => {
+        const previous = state.activePage;
+        pageFade?.cancel();
+        void navigate(page);
+        if (page !== previous && state.activePage === page && !reduceNavMotion?.matches) {
+          pageFade = $(".content-scroll")?.animate?.(
+            [{opacity: 0.25}, {opacity: 1}], {duration: 160, easing: "ease-out"}
+          );
+        }
+      });
+    });
     $$('[data-home-page], [data-home-shortcut]').forEach((item) => item.addEventListener("click", () => {
       const target = item.dataset.homePage || item.dataset.homeShortcut;
       if (target === "settings") openModelSettings();
@@ -1644,6 +1675,10 @@
     syncEmbeddedTheme: (...args) => syncEmbeddedTheme(...args),
     toast: (...args) => toast(...args),
     getCoreSettings: () => coreSettings,
+  });
+
+  const moments = createPageController("createMoments", {
+    $, $$, state, api, toast, escapeHtml, icon, avatarMarkup, bindAvatarFallbacks, openModelSettings,
   });
 
   const contactProfile = createPageController("createContactProfile", {

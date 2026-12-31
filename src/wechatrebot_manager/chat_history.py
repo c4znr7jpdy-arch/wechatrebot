@@ -681,7 +681,7 @@ class ChatHistoryService:
         include_unassigned: bool = False,
         limit: int | None = 200,
     ) -> dict[str, Any]:
-        clauses: list[str] = []
+        clauses: list[str] = [history_summary.VISIBLE_IN_CHAT]
         params: list[object] = []
         normalized_account = str(account_id or "").strip()
         if normalized_account:
@@ -792,7 +792,7 @@ class ChatHistoryService:
         include_unassigned: bool = False,
         limit: int = 200,
     ) -> tuple[dict[str, Any], ...]:
-        clauses = ["conversation_id = ?"]
+        clauses = ["conversation_id = ?", history_summary.VISIBLE_IN_CHAT]
         params: list[object] = [conversation_id]
         normalized_account = str(account_id or "").strip()
         if normalized_account:

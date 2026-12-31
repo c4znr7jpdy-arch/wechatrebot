@@ -15,12 +15,16 @@
   <link rel="stylesheet" href="updates.css">
   <script src="activity-errors.js"></script>
   <link rel="stylesheet" href="settings-layout.css">
+  <link rel="stylesheet" href="moments.css">
   <!-- manager-skins -->
   <script src="soft-theme.js"></script>
 </head>
 <body>
   <svg class="svg-sprite" aria-hidden="true">
-    <symbol id="i-home" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.3 8.1 18.8 15.8M9.7 8.1h8.8M7.5 12l4.4-7.6M9.7 15.9 5.2 8.2M14.3 15.9H5.5M16.5 12l-4.4 7.6"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="m2.8 10.8 9.2-8 9.2 8M5 9.5v10.3a1.1 1.1 0 0 0 1.1 1.1h3.6v-7.1h4.6v7.1h3.6a1.1 1.1 0 0 0 1.1-1.1V9.5"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2Z"/><circle cx="12" cy="13" r="4"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21C-5 10 5-2 12 6c7-8 17 4 0 15Z"/></symbol>
+    <symbol id="i-moments" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.3 8.1 18.8 15.8M9.7 8.1h8.8M7.5 12l4.4-7.6M9.7 15.9 5.2 8.2M14.3 15.9H5.5M16.5 12l-4.4 7.6"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><path d="M12 3.2 19.6 7.6v8.8L12 20.8 4.4 16.4V7.6Z"/><path d="M4.4 7.6 12 12l7.6-4.4M12 12v8.8"/></symbol>
     <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9.2" cy="8.2" r="3.2"/><path d="M3.6 19.2c.4-3.1 2.7-4.9 5.6-4.9s5.2 1.8 5.6 4.9M15.6 8.2h4.8M15.6 12h4.8M15.6 15.8h3.8"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
@@ -75,13 +79,14 @@
       </div>
       <div class="nav-label">机器人管理</div>
       <nav class="main-nav" aria-label="主导航">
+            <button class="nav-item" data-page="history" data-action-bound disabled aria-label="消息中心" title="消息中心"><svg><use href="#i-chat"/></svg><span>消息中心</span></button>
+            <button class="nav-item" data-page="groups" data-action-bound disabled aria-label="群聊与私聊配置" title="群聊&私聊配置"><svg><use href="#i-users"/></svg><span>群聊&amp;私聊配置</span></button>
+            <button class="nav-item" data-page="moments" data-action-bound disabled aria-label="朋友圈" title="朋友圈"><svg><use href="#i-moments"/></svg><span>朋友圈</span></button>
             <button class="nav-item active" data-page="home" data-action-bound disabled aria-label="运行中心" title="运行中心"><svg><use href="#i-home"/></svg><span>运行中心</span></button>
             <button class="nav-item" data-page="features" data-action-bound disabled aria-label="功能中心" title="功能中心"><svg><use href="#i-grid"/></svg><span>功能中心</span></button>
-            <button class="nav-item" data-page="history" data-action-bound disabled aria-label="消息中心" title="消息中心"><svg><use href="#i-chat"/></svg><span>消息中心</span></button>
             <button class="nav-item" data-page="schedules" data-action-bound disabled aria-label="定时任务" title="定时任务"><svg><use href="#i-clock"/></svg><span>定时任务</span></button>
             <button class="nav-item" data-page="activity" data-action-bound disabled aria-label="运行记录" title="运行记录"><svg><use href="#i-list"/></svg><span>运行记录</span></button>
             <button class="nav-item" data-page="subscription" data-action-bound disabled aria-label="订阅与授权" title="订阅与授权"><svg><use href="#i-key"/></svg><span>订阅与授权</span></button>
-            <button class="nav-item" data-page="groups" data-action-bound disabled aria-label="群聊与私聊配置" title="群聊&私聊配置"><svg><use href="#i-users"/></svg><span>群聊&amp;私聊配置</span></button>
             <button class="nav-item" data-page="settings" data-action-bound disabled aria-label="机器人总设置" title="机器人总设置"><svg><use href="#i-menu"/></svg><span>机器人总设置</span></button>
       </nav>
       <div class="sidebar-foot">
@@ -571,6 +576,25 @@
           </div>
         </section>
 
+        <section class="page" id="page-moments" aria-label="朋友圈">
+          <aside class="mom-directory" aria-label="发现">
+            <h2>发现</h2>
+            <button type="button" data-mom="feed" aria-pressed="true"><svg aria-hidden="true"><use href="#i-moments"/></svg>朋友圈</button>
+            <button type="button" data-mom="automation" aria-pressed="false"><svg aria-hidden="true"><use href="#i-zap"/></svg>自动化</button>
+            <small id="momAccount"></small>
+          </aside>
+          <section class="mom-content">
+            <header class="mom-head">
+              <button data-mom="feed" type="button" id="momBack" title="返回朋友圈" aria-label="返回朋友圈" hidden><svg aria-hidden="true"><use href="#i-arrow-left"/></svg></button>
+              <h2 id="momTitle">朋友圈</h2>
+              <button type="button" data-mom="refresh" title="刷新" aria-label="刷新"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
+              <button type="button" id="momCamera" data-mom="compose" title="发表朋友圈" aria-label="发表朋友圈" disabled><svg aria-hidden="true"><use href="#i-camera"/></svg></button>
+            </header>
+            <div class="mom-view" id="momView"></div>
+          </section>
+          <dialog id="momDialog" aria-labelledby="momDialogTitle"></dialog>
+        </section>
+
         <section class="page" id="page-schedules" aria-label="定时任务">
           <div class="page-heading compact schedule-page-heading">
             <div><h1 id="scheduleHeading">定时任务</h1><p id="scheduledAccountLabel" class="subtle">正在确认微信账号</p></div>
@@ -788,6 +812,8 @@
   <script src="contact-profile.js"></script>
   <script src="chat-management.js?v=20261119-retention"></script>
   <script src="message-history.js?v=20261119-connection-retention"></script>
+  <script src="social-chat.js"></script>
+  <script src="moments.js"></script>
   <script src="scheduled-tasks.js"></script>
   <script src="model-service-tests.js"></script>
   <script src="model-services.js"></script>

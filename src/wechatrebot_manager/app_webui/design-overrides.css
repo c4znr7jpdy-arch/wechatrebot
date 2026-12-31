@@ -30,14 +30,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .brand-copy span { margin-top: 0; color: var(--muted); font-size: 12px; }
 .nav-label { display: none; }
 .main-nav { width: 100%; flex: 1 1 auto; align-items: center; gap: 6px; padding: 6px 0; }
-.main-nav .nav-item[data-page="history"] { order: 1; }
-.main-nav .nav-item[data-page="home"] { order: 2; }
-.main-nav .nav-item[data-page="groups"] { order: 3; }
-.main-nav .nav-item[data-page="features"] { order: 4; }
-.main-nav .nav-item[data-page="schedules"] { order: 5; }
-.main-nav .nav-item[data-page="activity"] { order: 6; }
-.main-nav .nav-item[data-page="subscription"] { order: 7; }
-.main-nav .nav-item[data-page="settings"] { order: 8; margin-top: auto; }
+/* DOM and keyboard navigation follow the same order as the icon rail. */
+.main-nav .nav-item[data-page="settings"] { margin-top: auto; }
 .nav-item { width: 40px; min-height: 36px; height: 36px; padding: 0; justify-content: center; gap: 0; color: var(--nav-icon, var(--muted)); border-radius: 7px; font-size: 14px; font-weight: 600; transition: color .14s ease, background-color .14s ease; }
 .nav-item svg { width: 20px; height: 20px; stroke-width: 1.75; }
 .nav-item span { display: none; }

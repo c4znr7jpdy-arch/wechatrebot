@@ -5,6 +5,7 @@ from collections.abc import Mapping
 import re
 import time
 from typing import Any
+import xml.etree.ElementTree as ET
 
 from .event_normalizer import (
     IGNORED_PRIVATE_CONTACTS,
@@ -61,6 +62,29 @@ def _split_group_raw_prefix(raw_msg: str) -> tuple[str, str]:
     return match.group(1).strip(), raw_msg[match.end() :]
 
 
+def _revoke_target(xml: str) -> tuple[str, str]:
+    """Only a real 2001 system notice can supply a replacement conversation."""
+    if "<revokemsg" not in xml or "<!DOCTYPE" in xml:
+        return "", ""
+    try:
+        root = ET.fromstring(xml.strip())
+    except (ET.ParseError, ValueError, LookupError):
+        return "", ""
+    if root.tag != "sysmsg" or root.get("type") != "revokemsg":
+        return "", ""
+    nodes = root.findall("revokemsg")
+    if len(nodes) != 1:
+        return "", ""
+    node = nodes[0]
+    session = (node.findtext("session") or "").strip()
+    original_id = (node.findtext("newmsgid") or "").strip()
+    if len(node.findall("session")) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}(?:@chatroom)?", session):
+        session = ""
+    if len(node.findall("newmsgid")) != 1 or not re.fullmatch(r"[1-9][0-9]{0,19}", original_id):
+        original_id = ""
+    return session, original_id
+
+
 def _normalize_2001(
     payload: Mapping[str, Any],
     data: Mapping[str, Any],
@@ -102,6 +126,21 @@ def _normalize_2001(
         from_wxid if (self_sent and not from_wxid.endswith("@chatroom")) else to_wxid
     )
 
+    # A self-revoke can arrive with both envelope endpoints equal to the bot.
+    # Resolve it before populating the legacy aliases or recording history.
+    revoke_source = ""
+    if wx_type in {10000, 10002} and not room_wxid:
+        _, xml = _split_group_raw_prefix(raw_msg or msg_text)
+        session, revoke_source = _revoke_target(xml)
+        explicit_room = next(
+            (v for v in (from_wxid, to_wxid) if v.endswith("@chatroom")), ""
+        )
+        if explicit_room or session.endswith("@chatroom"):
+            room_wxid = conversation_id = explicit_room or session
+            is_group = True
+        elif conversation_id in {"", account_id}:
+            conversation_id = session or account_id
+
     prefix_sender = ""
     clean_raw_msg = raw_msg
     if is_group and raw_msg:
@@ -136,6 +175,8 @@ def _normalize_2001(
     compat_data.setdefault("createTime", create_time)
     compat_data["fromUserName"] = conversation_id
     compat_data["toUserName"] = account_id
+    if room_wxid:
+        compat_data["room_wxid"] = room_wxid
     compat_raw: dict[str, Any] = {
         **payload,
         "account_wxid": account_id,
@@ -174,6 +215,12 @@ def _normalize_2001(
             kind = "message"
         elif "<revokemsg" in xml_body.casefold():
             kind = "history"
+            if conversation_id == account_id:
+                if revoke_source and account_id:
+                    # HistoryStore looks up the exact outbound receipt off-loop.
+                    compat_raw["_vxapi_revoke_source"] = revoke_source
+                else:
+                    kind = "ignored"
         else:
             kind = "ignored"
 

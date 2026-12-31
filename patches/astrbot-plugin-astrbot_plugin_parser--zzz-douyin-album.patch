@@ -1,0 +1,30 @@
+--- a/core/sender.py
++++ b/core/sender.py
+@@ -335,6 +335,27 @@
+         4. 必要时合并转发
+         5. 最终发送
+         """
++        if isinstance(event, AiocqhttpMessageEvent) and result.platform.name == "douyin":
++            raw = getattr(event.message_obj, "raw_message", None)
++            ticket = raw.get("_douyin_album_ticket") if hasattr(raw, "get") else None
++            items = tuple(result.contents)
++            if ticket and len(items) >= 2 and all(isinstance(x, ImageContent) for x in items):
++                # A pilot request is terminal even when only part of the album downloads,
++                # or the bridge replies late. No ordinary segment or text fallback.
++                try:
++                    paths = [(await item.get_path()).resolve().as_uri() for item in items]
++                    response = await event.bot.call_action(
++                        "send_douyin_album", group_id=str(event.get_group_id()),
++                        self_id=str(event.get_self_id()), ticket=ticket, files=paths,
++                        source_message_id=str(event.message_obj.message_id),
++                    )
++                    if not isinstance(response, dict) or not (
++                        response.get("message_id") or response.get("status") == "ok"
++                    ):
++                        logger.warning("抖音图集合并发送结果未确认，不重复发送。")
++                except Exception as exc:
++                    logger.warning("抖音图集合并未完成（%s），不逐张补发。", type(exc).__name__)
++                return
+         groups = self._resolve_groups(result)
+ 
+         sent = False
