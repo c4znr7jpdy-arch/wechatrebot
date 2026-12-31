@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import ast
-import asyncio
-from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -10,7 +8,6 @@ import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -136,51 +133,166 @@ def test_group_member_notice_cards_are_routed_as_reactive_group_events(
     assert calls[1]["group_id"] == 123456
 
 
-def test_group_leave_card_shows_nickname_wxid_and_event_time(tmp_path: Path, monkeypatch) -> None:
+def test_group_member_notice_cards_omit_group_nickname_and_default_leave_time(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from wechatrebot_manager.runtime_config import sync_startup_plugins
+
     source = _patched(tmp_path, "jiang_group_notice", "main.py")
     schema = json.loads((tmp_path / "_conf_schema.json").read_text(encoding="utf-8"))
-    monkeypatch.setitem(sys.modules, "astrbot.api", SimpleNamespace(star=SimpleNamespace(Star=object)))
-    monkeypatch.setitem(sys.modules, "astrbot.api.event", SimpleNamespace(
-        AstrMessageEvent=object, filter=SimpleNamespace(custom_filter=lambda *a, **kw: lambda fn: fn),
-    ))
-    monkeypatch.setitem(sys.modules, "astrbot.core.star.filter.custom_filter", SimpleNamespace(CustomFilter=object))
-    monkeypatch.setitem(sys.modules, "astrbot.core.config", SimpleNamespace(AstrBotConfig=dict))
-    namespace = {}
-    exec(compile(source, "jiang_group_notice/main.py", "exec"), namespace)
+    assert schema["leave_body"]["default"] == "时间：{leave_time}"
 
-    def card(timestamp, subtype="leave", nickname="小林", **config):
-        raw = {
-            "time": timestamp, "notice_type": "group_decrease", "sub_type": subtype,
-            "user_id": "wxid_member", "wx_display_name": "林同学",
-            "wx_nickname": nickname, "wx_group_name": "读书会", "wx_avatar": "avatar",
-        }
-        event = SimpleNamespace(
-            message_obj=SimpleNamespace(group_id="test@chatroom", raw_message=raw),
-            bot=SimpleNamespace(call_action=AsyncMock()), stop_event=Mock(),
+    sent_cards: list[dict] = []
+
+    class FakeStar:
+        pass
+
+    class FakeCustomFilter:
+        def __init__(self, raise_error=False):
+            self.raise_error = raise_error
+
+    class FakeFilter:
+        @staticmethod
+        def custom_filter(_cls, priority=0):
+            return lambda fn: fn
+
+    namespace: dict = {}
+    fake_astrbot = SimpleNamespace(
+        api=SimpleNamespace(
+            star=SimpleNamespace(Star=FakeStar, Context=object),
+            event=SimpleNamespace(AstrMessageEvent=object, filter=FakeFilter),
+        ),
+        core=SimpleNamespace(
+            star=SimpleNamespace(filter=SimpleNamespace(custom_filter=SimpleNamespace(CustomFilter=FakeCustomFilter))),
+            config=SimpleNamespace(AstrBotConfig=dict),
+        ),
+    )
+    saved = {
+        k: sys.modules.get(k)
+        for k in (
+            "astrbot",
+            "astrbot.api",
+            "astrbot.api.event",
+            "astrbot.core",
+            "astrbot.core.star",
+            "astrbot.core.star.filter",
+            "astrbot.core.star.filter.custom_filter",
+            "astrbot.core.config",
         )
-        asyncio.run(namespace["Main"](None, config).on_member_left(event))
-        event.stop_event.assert_called_once()
-        event.bot.call_action.assert_awaited_once()
-        return event.bot.call_action.await_args.kwargs["message"][0]["data"]
+    }
+    sys.modules["astrbot"] = fake_astrbot
+    sys.modules["astrbot.api"] = fake_astrbot.api
+    sys.modules["astrbot.api.event"] = fake_astrbot.api.event
+    sys.modules["astrbot.core"] = fake_astrbot.core
+    sys.modules["astrbot.core.star"] = fake_astrbot.core.star
+    sys.modules["astrbot.core.star.filter"] = fake_astrbot.core.star.filter
+    sys.modules["astrbot.core.star.filter.custom_filter"] = fake_astrbot.core.star.filter.custom_filter
+    sys.modules["astrbot.core.config"] = fake_astrbot.core.config
+    try:
+        exec(compile(source, "jiang_group_notice.py", "exec"), namespace)
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
 
-    fields = "昵称：小林\nwxid：wxid_member\n退群时间：2026-12-18 14:04:07"
-    default = card(1797573847)
-    assert default["title"] == "👋 有成员离开了群聊"
-    assert default["desc"] == fields
-    assert default["image_url"] == "avatar"
-    assert card(1797573847, leave_body=schema["leave_body"]["default"])["desc"] == fields
-    assert card("1797573847987", "kick", leave_body="离开了 {group_name}")["desc"] == fields
-    assert card(1797573847, nickname="")["desc"] == fields.replace("小林", "林同学")
-    custom = card(1797573847, leave_title="{nickname} 退出", leave_body="{group_name} {leave_time}")
-    assert custom["title"] == "小林 退出"
-    assert custom["desc"] == "读书会 2026-12-18 14:04:07"
+    class Bot:
+        async def call_action(self, **kwargs):
+            sent_cards.append(kwargs)
+            return {"status": "ok"}
 
-    beijing = timezone(timedelta(hours=8))
-    for invalid in (None, 0, "invalid", 10**30):
-        before = datetime.now(beijing).replace(microsecond=0)
-        time_line = card(invalid)["desc"].splitlines()[2]
-        shown = datetime.strptime(time_line, "退群时间：%Y-%m-%d %H:%M:%S")
-        assert before <= shown.replace(tzinfo=beijing) <= datetime.now(beijing)
+    def make_event(raw: dict):
+        return SimpleNamespace(
+            message_obj=SimpleNamespace(group_id=raw["group_id"], raw_message=raw),
+            bot=Bot(),
+            stop_event=lambda: None,
+        )
+
+    plugin = namespace["Main"](
+        context=object(),
+        config={
+            "notify_join": True,
+            "notify_leave": True,
+            "welcome_title": "🎉 欢迎新成员加入！",
+            "welcome_tail": "欢迎来到 {group_name}~",
+            "leave_title": "👋 有成员离开了群聊",
+            "leave_body": "离开了 {group_name}",  # legacy persisted default
+        },
+    )
+    # 1. Join card: NO 群昵称 line, line 1 = 名称, line 2 = welcome_tail
+    asyncio.run(
+        plugin.on_member_joined(
+            make_event(
+                {
+                    "group_id": "88@chatroom",
+                    "user_id": "wxid_u1",
+                    "wx_nickname": "祈",
+                    "wx_display_name": "祈的群名片",
+                    "wx_group_name": "WXRebot",
+                    "wx_avatar": "https://wx.qlogo.cn/mmhead/ver_1/demo/0",
+                    "time": 1798680737,
+                }
+            )
+        )
+    )
+    join_card = sent_cards[-1]["message"][0]["data"]
+    assert join_card["desc"] == "名称: 祈\n欢迎来到 WXRebot~"
+    assert "群昵称" not in join_card["desc"]
+
+    # 2. Leave card: NO 群昵称 line, legacy default auto-upgraded to 时间：YYYY-MM-DD HH:MM:SS
+    leave_ts = int(datetime(2026, 12, 31, 9, 26, 15, tzinfo=timezone(timedelta(hours=8))).timestamp())
+    asyncio.run(
+        plugin.on_member_left(
+            make_event(
+                {
+                    "group_id": "88@chatroom",
+                    "user_id": "wxid_u1",
+                    "wx_nickname": "祈",
+                    "wx_display_name": "祈的群名片",
+                    "wx_group_name": "WXRebot",
+                    "wx_avatar": "https://wx.qlogo.cn/mmhead/ver_1/demo/0",
+                    "time": leave_ts,
+                }
+            )
+        )
+    )
+    leave_card = sent_cards[-1]["message"][0]["data"]
+    assert leave_card["desc"] == "名称: 祈\n时间：2026-12-31 09:26:15"
+    assert "群昵称" not in leave_card["desc"]
+    assert "离开了" not in leave_card["desc"]
+
+    # 3. Custom Feature Center leave_body is respected verbatim on line 2
+    plugin.config["leave_body"] = "慢走，时间 {leave_time}"
+    asyncio.run(
+        plugin.on_member_left(
+            make_event(
+                {
+                    "group_id": "88@chatroom",
+                    "user_id": "wxid_u1",
+                    "wx_nickname": "祈",
+                    "wx_display_name": "",
+                    "wx_group_name": "WXRebot",
+                    "wx_avatar": "https://wx.qlogo.cn/mmhead/ver_1/demo/0",
+                    "time": leave_ts,
+                }
+            )
+        )
+    )
+    custom_card = sent_cards[-1]["message"][0]["data"]
+    assert custom_card["desc"] == "名称: 祈\n慢走，时间 2026-12-31 09:26:15"
+
+    # 4. sync_startup_plugins migrates existing persisted jiang_group_notice_config.json
+    install_root = tmp_path / "install"
+    cfg_dir = install_root / "app/astrbot/data/config"
+    cfg_dir.mkdir(parents=True)
+    (install_root / "app/astrbot/data/cmd_config.json").write_text(json.dumps({}), encoding="utf-8")
+    gn_cfg = cfg_dir / "jiang_group_notice_config.json"
+    gn_cfg.write_text(json.dumps({"leave_body": "离开了 {group_name}"}, ensure_ascii=False), encoding="utf-8")
+    sync_startup_plugins(install_root)
+    assert json.loads(gn_cfg.read_text(encoding="utf-8"))["leave_body"] == "时间：{leave_time}"
 
 
 def test_image_generation_common_config_applies_stored_api_keys(tmp_path: Path) -> None:

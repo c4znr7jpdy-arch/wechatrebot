@@ -57,6 +57,7 @@ def test_plan_validates_locally_and_prints_steps_without_network(tmp_path, monke
     assert "微信群" not in replace[-1]
     assert cleanup[-1] == f"rm -f {plan.remote_path}"
 
+    monkeypatch.setattr(tool.time, "time", lambda: NOW)
     code = tool.main(["--image", str(tmp_path / "group.png"), "--group-name", "微信群 测试",
                       "--expires-at", "2026-12-31", "--service-url", SERVICE, "--plan"])
     output = capsys.readouterr().out

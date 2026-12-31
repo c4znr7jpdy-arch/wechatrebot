@@ -1731,5 +1731,214 @@ async def test_vxapi_video_transcode_lgpl_encoder_fallback_and_file_degrade(
     rt.close()
 
 
+@pytest.mark.asyncio
+async def test_vxapi_10410_transient_retry_original_fallback_card_cover_and_10420_filesize(
+    staged_bridge_modules, tmp_path: Path, monkeypatch
+) -> None:
+    """Verify 10410 WSA retry + mid-only fallback, link-card CDN thumb upload, 10420 file_size, and 3006."""
+    from PIL import Image
+
+    media_root = tmp_path / "media"
+    media_root.mkdir(parents=True, exist_ok=True)
+
+    # 1. 3006 join event must NOT copy nickname into group_nickname.
+    joined = staged_bridge_modules.vxapi_events.normalize_vxapi_event(
+        {
+            "type": 3006,
+            "data": {
+                "room_wxid": "88@chatroom",
+                "added": [{"wxid": "wxid_new", "nickname": "祈"}],
+                "create_time": 1798680737,
+                "msg_id": "1360122521",
+            },
+        },
+        current_bot_wxid="wxid_bot",
+    )
+    assert len(joined) == 1
+    assert joined[0].wechat_name == "祈"
+    assert joined[0].group_nickname == ""
+
+    # 2. High-res image triggers original_path upload; when all original_path retries hit
+    #    WSA 10054, send_image falls back cleanly to thumb_path + mid_path only.
+    big_png = tmp_path / "big.png"
+    img = Image.new("RGB", (1800, 1400), (42, 128, 210))
+    img.save(big_png, format="PNG")
+    big_bytes = big_png.read_bytes()
+
+    state_counters = {"orig_attempts": 0, "mid_attempts": 0, "dl_attempts": 0, "dl_file_sizes": []}
+    fake_dll = _FakeVxDll()
+
+    def responder(req: dict) -> dict:
+        t = req["type"]
+        d = req["data"]
+        if t == 10400:
+            return {"type": 10400, "trace": req["trace"], "ok": True, "ret": 0, "msg": "ok", "data": {"status": 1}}
+        if t == 10410:
+            if d.get("original_path"):
+                state_counters["orig_attempts"] += 1
+                return {
+                    "type": 10410,
+                    "trace": req["trace"],
+                    "ok": False,
+                    "ret": -2,
+                    "msg": "send failed (WSA 10054)",
+                    "data": {},
+                }
+            state_counters["mid_attempts"] += 1
+            if state_counters["mid_attempts"] == 1:
+                return {
+                    "type": 10410,
+                    "trace": req["trace"],
+                    "ok": False,
+                    "ret": -2,
+                    "msg": "send failed (WSA 10054)",
+                    "data": {},
+                }
+            return {
+                "type": 10410,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {
+                    "file_id": "3057020100_cdn_thumb_handle",
+                    "aes_key": "0123456789abcdef0123456789abcdef",
+                    "file_md5": "a" * 32,
+                    "file_size": 12345,
+                    "mid_size": 12345,
+                    "thumb_md5": "b" * 32,
+                    "thumb_size": 4321,
+                    "thumb_width": 180,
+                    "thumb_height": 140,
+                },
+            }
+        if t == 10420:
+            state_counters["dl_attempts"] += 1
+            state_counters["dl_file_sizes"].append(d.get("file_size"))
+            if state_counters["dl_attempts"] == 1:
+                return {
+                    "type": 10420,
+                    "trace": req["trace"],
+                    "ok": False,
+                    "ret": -2,
+                    "msg": "InitializeSecurityContextW failed: 0x80090326",
+                    "data": {},
+                }
+            Path(d["save_path"]).write_bytes(_sample_png_bytes())
+            return {
+                "type": 10420,
+                "trace": req["trace"],
+                "ok": True,
+                "ret": 0,
+                "msg": "ok",
+                "data": {"file_path": d["save_path"], "size": len(_sample_png_bytes())},
+            }
+        return {
+            "type": t,
+            "trace": req["trace"],
+            "ok": True,
+            "ret": 0,
+            "msg": "ok",
+            "data": {"newmsgid": f"m_{t}"},
+        }
+
+    fake_dll.command_responder = responder
+    dummy_guard = SimpleNamespace(require_hook=lambda _p: None)
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client, "runtime_guard", lambda: dummy_guard)
+
+    async def _fast_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(staged_bridge_modules.vxapi_client.asyncio, "sleep", _fast_sleep)
+
+    rt = staged_bridge_modules.vxapi_runtime.VxApiRuntime(
+        tmp_path / "vxapi.dll", dll_loader=lambda _p: fake_dll
+    )
+    await rt.attach_pid(27980)
+    client = staged_bridge_modules.vxapi_client.VxApiHookClient(rt, media_root)
+
+    r_img = await client.send_image("88@chatroom", big_png)
+    assert r_img.ok is True and r_img.message_id == "m_10522"
+    assert state_counters["orig_attempts"] == 3
+    assert state_counters["mid_attempts"] == 2
+
+    # 3. send_link_card uploads external cover via 10410 and injects <appattach> CDN thumb metadata.
+    fetched_urls: list[str] = []
+
+    def fake_fetch(url: str) -> bytes | None:
+        fetched_urls.append(url)
+        if url.startswith("https://hongniuzyimage.com/"):
+            return big_bytes
+        return staged_bridge_modules.vxapi_client._is_public_thumb_target(url) and b"" or None
+
+    monkeypatch.setattr(
+        staged_bridge_modules.vxapi_client, "_fetch_link_card_thumb_bytes", fake_fetch
+    )
+    r_drama = await client.send_link_card(
+        "88@chatroom",
+        "最新短剧推荐｜12部",
+        "点击查看封面并选择播放",
+        "https://hongniuzyimage.com/cover/demo.jpg",
+        "https://player.yyslss.online/short-drama/demo",
+    )
+    assert r_drama.ok is True
+    assert fetched_urls == ["https://hongniuzyimage.com/cover/demo.jpg"]
+    drama_xml = fake_dll.sent_commands[-1][1]["data"]["xml"]
+    assert "<cdnthumburl>3057020100_cdn_thumb_handle</cdnthumburl>" in drama_xml
+    assert "<cdnthumbaeskey>0123456789abcdef0123456789abcdef</cdnthumbaeskey>" in drama_xml
+    assert "<cdnthumblength>4321</cdnthumblength>" in drama_xml
+    assert "<cdnthumbwidth>180</cdnthumbwidth>" in drama_xml
+    assert "<cdnthumbheight>140</cdnthumbheight>" in drama_xml
+    assert "<encryver>0</encryver>" in drama_xml
+    assert "<thumburl>https://hongniuzyimage.com/cover/demo.jpg</thumburl>" in drama_xml
+
+    # 4. Trusted wx.qlogo.cn avatar skips download & 10410 fast-path; loopback IP blocked by SSRF guard.
+    assert staged_bridge_modules.vxapi_client._is_public_thumb_target("http://127.0.0.1/a.jpg") is False
+    assert staged_bridge_modules.vxapi_client._is_public_thumb_target("http://192.168.1.2/a.jpg") is False
+    r_avatar = await client.send_link_card(
+        "88@chatroom",
+        "👋 有成员离开了群聊",
+        "名称: 祈\n时间：2026-12-31 09:26:15",
+        "https://wx.qlogo.cn/mmhead/ver_1/demo/0",
+        "https://weixin.qq.com",
+    )
+    assert r_avatar.ok is True
+    assert len(fetched_urls) == 1  # wx.qlogo.cn did NOT trigger HTTP download
+
+    # 5. Inbound image XML length/hdlength/cdnthumblength -> file_size passed into 10420 (+ transient retry).
+    inbound_image = importlib.import_module("hook_bridge.inbound_image")
+    xml_payload = (
+        '<msg><img aeskey="6e67677462796b7a706f746f70776d63" encryver="0" '
+        'cdnthumbaeskey="6e67677462796b7a706f746f70776d63" '
+        'cdnthumburl="thumb_fid" cdnthumblength="3387" '
+        'cdnmidimgurl="mid_fid" length="222987" '
+        'cdnbigimgurl="big_fid" hdlength="2552184" /></msg>'
+    )
+    candidates = inbound_image.callback_image_candidates_from_payload({"content_xml": xml_payload})
+    by_type = {c.image_type: c for c in candidates}
+    assert by_type[2].file_size == 222987
+    assert by_type[1].file_size == 2552184
+    assert by_type[3].file_size == 3387
+
+    (tmp_path / "vendor/hook").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "vendor/hook/vxapi.dll").write_bytes(b"dll")
+    cfg_path = tmp_path / "config_dl.json"
+    cfg_path.write_text(json.dumps({"hook_dll_path": "vendor/hook/vxapi.dll"}))
+    settings = staged_bridge_modules.config.Settings.load(cfg_path)
+    state = staged_bridge_modules.state.BridgeState(600, 100)
+    state.set_identity("wxid_bot", "小妹")
+    app = staged_bridge_modules.app.BridgeApplication(
+        settings, launch_injector=False, hook=client, state=state
+    )
+    dest = media_root / "inbound.jpg"
+    ok = await app._download_cdn_candidates(dest, (by_type[2],), "msg-img-1")
+    assert ok is True and dest.is_file()
+    assert state_counters["dl_attempts"] == 2
+    assert state_counters["dl_file_sizes"] == [222987, 222987]
+
+    rt.close()
+
+
+
 
 

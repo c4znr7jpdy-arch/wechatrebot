@@ -52,6 +52,97 @@ def test_setu_runtime_and_schema_patches_apply(tmp_path: Path) -> None:
     assert "auto_recall_delay" in source
     assert "_wechatrebot_delivery" in source
     assert "self.config.get(\"setu_recall_enabled\", True)" in source
+    assert "event.is_at_or_wake_command = True" in source
+    assert r'r"图来(?:\s*(\d{1,3})\s*秒?)?"' in source
+
+    # Execute random_image + _send_random_image_with_recall directly to verify
+    # default configured recall, explicit "图来 15秒" override, recall disabled,
+    # and failed action dict handling.
+    import ast
+    import asyncio
+    import tempfile as _tempfile
+    from types import SimpleNamespace
+
+    tree = ast.parse(source)
+    main_cls = next(
+        node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "Main"
+    )
+    methods = {
+        node.name: node
+        for node in main_cls.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in {"random_image", "_send_random_image_with_recall"}
+    }
+    for fn in methods.values():
+        fn.decorator_list = []
+    stub_cls = ast.ClassDef(
+        name="StubMain", bases=[], keywords=[], body=list(methods.values()), decorator_list=[]
+    )
+    ast.fix_missing_locations(stub_cls)
+    calls: list[dict] = []
+    ns = {
+        "AstrMessageEvent": object,
+        "re": re,
+        "tempfile": _tempfile,
+        "logger": SimpleNamespace(info=lambda *a: None, warning=lambda *a: None, debug=lambda *a: None, exception=lambda *a: None),
+        "_strip_system_identity_prefix": lambda s: s,
+        "_random_image_proxy_override": lambda: None,
+        "_fetch_random_image": lambda *_a, **_k: SimpleNamespace(
+            status_code=200, headers={"Content-Type": "image/jpeg"}, content=b"\xff\xd8" + b"0" * 2048
+        ),
+        "_is_valid_random_image_response": lambda _r: True,
+    }
+    exec(compile(ast.Module(body=[stub_cls], type_ignores=[]), "setu-test", "exec"), ns)
+    plugin = ns["StubMain"]()
+    plugin.config = {"setu_recall_enabled": True, "setu_recall_seconds": 25}
+
+    class FakeBot:
+        def __init__(self, response):
+            self._response = response
+
+        async def call_action(self, action, **kwargs):
+            calls.append({"action": action, **kwargs})
+            return self._response
+
+    async def run_cmd(text: str, response=None):
+        ev = SimpleNamespace(
+            message_str=text,
+            is_at_or_wake_command=False,
+            stop_event=lambda: None,
+            get_group_id=lambda: "88@chatroom",
+            get_sender_id=lambda: "wxid_u1",
+            bot=FakeBot({"status": "ok", "retcode": 0} if response is None else response),
+            image_result=lambda p: ("fallback_image", p),
+            plain_result=lambda t: ("plain", t),
+        )
+        out = []
+        async for item in plugin.random_image(ev):
+            out.append(item)
+        return ev, out
+
+    ev1, out1 = asyncio.run(run_cmd("图来"))
+    assert ev1.is_at_or_wake_command is True and out1 == []
+    assert calls[-1]["auto_recall_delay"] == 25
+    assert calls[-1]["_wechatrebot_delivery"] == "reply"
+    assert calls[-1]["_wechatrebot_wake"] is True
+
+    ev2, out2 = asyncio.run(run_cmd("图来 15秒"))
+    assert ev2.is_at_or_wake_command is True and out2 == []
+    assert calls[-1]["auto_recall_delay"] == 15
+
+    plugin.config["setu_recall_enabled"] = False
+    ev3, out3 = asyncio.run(run_cmd("图来"))
+    assert ev3.is_at_or_wake_command is True and out3 == []
+    assert "auto_recall_delay" not in calls[-1]
+    assert calls[-1]["_wechatrebot_wake"] is True
+
+    # Failed OneBot dict falls back cleanly (and event is marked wake-allowed).
+    ev4, out4 = asyncio.run(run_cmd("图来 10", response={"status": "failed", "retcode": 10002}))
+    assert ev4.is_at_or_wake_command is True and len(out4) == 1 and out4[0][0] == "fallback_image"
+    Path(out4[0][1]).unlink(missing_ok=True)
+    for c in calls:
+        img_p = Path(c["message"][0]["data"]["file"])
+        img_p.unlink(missing_ok=True)
 
 
 def test_proactive_labels_patch_removes_internal_umo_term(tmp_path: Path) -> None:
