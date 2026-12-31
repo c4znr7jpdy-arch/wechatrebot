@@ -535,7 +535,7 @@ def test_settings_navigation_capsules_spacing_and_history_images(browser, manage
         if page.locator("#onboardingRecommended").is_visible():
             page.locator("#onboardingRecommended").click()
         assert page.locator('.main-nav [data-page]').evaluate_all("els => els.map(e => e.dataset.page)") == [
-            "home", "features", "history", "schedules", "activity", "subscription", "groups", "settings",
+            "history", "groups", "moments", "home", "features", "schedules", "activity", "subscription", "settings",
         ]
         page.locator('.sidebar-meta [data-page="help"]').click()
         expect(page.locator("#page-help")).to_be_visible()
