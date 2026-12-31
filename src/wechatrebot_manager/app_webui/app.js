@@ -1243,33 +1243,22 @@
       if (!input || input.disabled || typeof input.showPicker !== "function") return;
       try { input.showPicker(); } catch (_error) { /* browser may already have opened it */ }
     });
-    // Keep the route, toolbar and focus in sync with the click. A cancelled press
-    // fades back by itself; animation never defers a navigation or bypasses a guard.
-    const reduceNavMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    let pageFade;
+    // Keep the route, toolbar and focus synchronous. Only sidebar changes
+    // fade the page; filters and internal tabs retain their own motion.
+    const contentPanel = $(".content-scroll");
     $$(".nav-item").forEach((item) => {
       const page = item.dataset.page;
-      const dim = () => {
-        if (page === state.activePage || reduceNavMotion?.matches) return;
-        pageFade?.cancel();
-        pageFade = $(".content-scroll")?.animate?.(
-          [{opacity: 1}, {opacity: 0.35, offset: 0.4}, {opacity: 1}],
-          {duration: 200, easing: "ease-out"}
-        );
-      };
-      item.addEventListener("pointerdown", event => { if (event.button === 0) dim(); });
-      item.addEventListener("keydown", event => {
-        if (!event.repeat && (event.key === "Enter" || event.key === " ")) dim();
+      item.addEventListener("pointerdown", event => {
+        if (event.button === 0 && page !== state.activePage) {
+          contentPanel?.classList.remove("nav-enter");
+          contentPanel?.classList.add("nav-press");
+        }
       });
       item.addEventListener("click", () => {
         const previous = state.activePage;
-        pageFade?.cancel();
+        contentPanel?.classList.remove("nav-press", "nav-enter");
         void navigate(page);
-        if (page !== previous && state.activePage === page && !reduceNavMotion?.matches) {
-          pageFade = $(".content-scroll")?.animate?.(
-            [{opacity: 0.25}, {opacity: 1}], {duration: 160, easing: "ease-out"}
-          );
-        }
+        if (page !== previous && state.activePage === page) contentPanel?.classList.add("nav-enter");
       });
     });
     $$('[data-home-page], [data-home-shortcut]').forEach((item) => item.addEventListener("click", () => {
