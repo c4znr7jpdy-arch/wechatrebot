@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html import unescape
 import json
@@ -16,6 +16,8 @@ import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .media import MediaError
+
 
 logger = logging.getLogger(__name__)
 
@@ -27,11 +29,43 @@ VOICE_MAX_DURATION_MS = 60_000
 VIDEO_MAX_WIDTH = 1280
 VIDEO_MAX_HEIGHT = 720
 VIDEO_MAX_FPS = 30.0
+_TOOL_TIMEOUT_SECONDS = 120.0
+_TOOL_CLEANUP_TIMEOUT_SECONDS = 5.0
 _SUPPORTED_VIDEO_CODECS = frozenset({"h264", "hevc", "h265"})
 _SUPPORTED_AUDIO_CODECS = frozenset({"aac", "mp3", ""})
+# Bundled commercial FFmpeg is LGPL-only (no GPL libx264). Prefer Windows
+# MediaFoundation H.264 for speed, then LGPL OpenH264 for universal CPU
+# portability, and retain libx264 for developer/GPL FFmpeg environments.
+_H264_ENCODER_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "h264_mf",
+        ("-c:v", "h264_mf", "-pix_fmt", "yuv420p", "-b:v", "1700k", "-maxrate", "2800k"),
+    ),
+    (
+        "libopenh264",
+        ("-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v", "1700k", "-maxrate", "2800k"),
+    ),
+    (
+        "libx264",
+        (
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-b:v",
+            "1700k",
+            "-maxrate",
+            "2800k",
+            "-bufsize",
+            "3400k",
+        ),
+    ),
+)
+_H264_ENCODER_FLAGS: dict[str, tuple[str, ...]] = dict(_H264_ENCODER_SPECS)
+_ENCODER_CACHE: dict[str, tuple[str, ...]] = {}
 
 
-class VxApiMediaError(RuntimeError):
+class VxApiMediaError(MediaError):
     """Raised when outbound media cannot be prepared to meet 4.2.2.13 standards."""
 
 
@@ -226,15 +260,65 @@ async def _run_tool(executable: str, *arguments: str) -> str:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, stderr = await process.communicate()
     except OSError as exc:
         raise VxApiMediaError(f"failed to run {executable}: {exc}") from exc
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=_TOOL_TIMEOUT_SECONDS
+        )
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(
+                process.communicate(), timeout=_TOOL_CLEANUP_TIMEOUT_SECONDS
+            )
+        except TimeoutError:
+            logger.warning("%s output did not close after termination", executable)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        raise VxApiMediaError(
+            f"{executable} timed out after {_TOOL_TIMEOUT_SECONDS:g}s"
+        ) from exc
     if process.returncode != 0:
         detail = stderr.decode("utf-8", errors="replace").strip()[-500:]
         raise VxApiMediaError(
             f"{executable} failed (code={process.returncode}): {detail}"
         )
     return stdout.decode("utf-8", errors="replace")
+
+
+async def _resolve_h264_encoders(
+    tool_runner: Callable[..., Any],
+    explicit: Sequence[str] | None = None,
+) -> tuple[str, ...]:
+    if explicit is not None:
+        cleaned = tuple(name for name in explicit if name in _H264_ENCODER_FLAGS)
+        if cleaned:
+            return cleaned
+    default_order = tuple(name for name, _ in _H264_ENCODER_SPECS)
+    if tool_runner is not _run_tool:
+        return default_order
+    resolved = shutil.which("ffmpeg") or "ffmpeg"
+    cached = _ENCODER_CACHE.get(resolved)
+    if cached is not None:
+        return cached
+    try:
+        output = await tool_runner("ffmpeg", "-hide_banner", "-encoders")
+    except VxApiMediaError:
+        return default_order
+    available: set[str] = set()
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].startswith("V"):
+            available.add(parts[1].strip())
+    selected = tuple(name for name in default_order if name in available)
+    result = selected or default_order
+    _ENCODER_CACHE[resolved] = result
+    return result
 
 
 def _encode_pcm_to_silk(pcm_path: Path, silk_path: Path) -> None:
@@ -374,6 +458,7 @@ async def prepare_video(
     media_root: Path,
     *,
     tool_runner: Callable[..., Any] = _run_tool,
+    h264_encoders: Sequence[str] | None = None,
 ) -> PreparedVxVideo:
     """Validate/transcode video to 4.2.2.13 §6.4 standards and extract JPEG cover."""
     resolved = source.expanduser().resolve()
@@ -444,35 +529,44 @@ async def prepare_video(
                 ":force_original_aspect_ratio=decrease,"
                 "scale=trunc(iw/2)*2:trunc(ih/2)*2"
             )
-            args = [
-                "-y",
-                "-i",
-                str(resolved),
-                "-vf",
-                scale_filter,
-                "-r",
-                "30",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-b:v",
-                "1700k",
-                "-maxrate",
-                "2800k",
-                "-bufsize",
-                "3400k",
-                "-movflags",
-                "+faststart",
-            ]
-            if audio_stream is not None:
-                args.extend(["-c:a", "aac", "-b:a", "128k"])
-            else:
-                args.append("-an")
-            args.append(str(transcoded))
-            await tool_runner("ffmpeg", *args)
-            if not transcoded.is_file() or transcoded.stat().st_size <= 0:
-                raise VxApiMediaError("video transcode produced an empty file")
+            encoders = await _resolve_h264_encoders(tool_runner, h264_encoders)
+            last_error: VxApiMediaError | None = None
+            for encoder in encoders:
+                transcoded.unlink(missing_ok=True)
+                args = [
+                    "-y",
+                    "-i",
+                    str(resolved),
+                    "-vf",
+                    scale_filter,
+                    "-r",
+                    "30",
+                    *_H264_ENCODER_FLAGS[encoder],
+                    "-movflags",
+                    "+faststart",
+                ]
+                if audio_stream is not None:
+                    args.extend(["-c:a", "aac", "-b:a", "128k"])
+                else:
+                    args.append("-an")
+                args.append(str(transcoded))
+                try:
+                    await tool_runner("ffmpeg", *args)
+                    if not transcoded.is_file() or transcoded.stat().st_size <= 0:
+                        raise VxApiMediaError(
+                            f"video transcode with {encoder} produced an empty file"
+                        )
+                    last_error = None
+                    break
+                except VxApiMediaError as exc:
+                    last_error = exc
+                    logger.warning(
+                        "vxapi video transcode with %s failed (%s); trying next H.264 encoder",
+                        encoder,
+                        exc,
+                    )
+            if last_error is not None:
+                raise last_error
             final_video = transcoded
 
         await tool_runner(

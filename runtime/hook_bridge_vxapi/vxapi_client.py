@@ -17,6 +17,7 @@ from xml.sax.saxutils import escape as xml_escape
 from wechatrebot_manager.licensing.runtime_guard import runtime_guard
 
 from .hook_client import HookApiError
+from .media import MediaError
 from .models import ReplyTarget, SendResult
 from .state import ensure_current_account
 from .vxapi_media import (
@@ -469,7 +470,15 @@ class VxApiHookClient:
         return await self.send_image(wxid, resolved)
 
     async def send_native_video(self, wxid: str, path: Path) -> SendResult:
-        prepared = await prepare_video(path, self.media_root)
+        try:
+            prepared = await prepare_video(path, self.media_root)
+        except (VxApiMediaError, MediaError, OSError) as exc:
+            logger.warning(
+                "vxapi video prepare failed (%s); falling back to file send target=%s",
+                exc,
+                wxid,
+            )
+            return await self.send_file(wxid, path)
         try:
             try:
                 uploaded = await self._upload_media(
@@ -489,7 +498,7 @@ class VxApiHookClient:
                     exc,
                     wxid,
                 )
-                return await self.send_file(wxid, prepared.video_path)
+                return await self.send_file(wxid, path)
 
             file_id = str(uploaded.get("file_id") or "")
             aes_key = str(uploaded.get("aes_key") or "")
