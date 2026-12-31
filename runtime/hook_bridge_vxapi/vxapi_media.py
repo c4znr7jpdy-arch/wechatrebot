@@ -128,8 +128,26 @@ class PreparedVxVideo:
     cover_length: int
     cleanup_paths: tuple[Path, ...]
 
-    def cleanup(self) -> None:
+    def stage_local_send(self, media_root: Path) -> Path:
+        """Give the asynchronous local sender a path independent of both caches."""
+        if self.video_path in self.cleanup_paths:
+            # This MP4 is already private. Don't rename an open file on Windows.
+            return self.video_path
+        # The parser owns the input and may remove it on return.
+        staged = _temp_path(media_root, ".mp4")
+        try:
+            shutil.copyfile(self.video_path, staged)
+            if not self.video_length or staged.stat().st_size != self.video_length:
+                raise VxApiMediaError("incomplete local video")
+            return staged
+        except BaseException:
+            staged.unlink(missing_ok=True)
+            raise
+
+    def cleanup(self, *, keep: Path | None = None) -> None:
         for path in self.cleanup_paths:
+            if path == keep:
+                continue
             try:
                 path.unlink(missing_ok=True)
             except OSError:

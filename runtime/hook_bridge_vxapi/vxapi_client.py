@@ -43,6 +43,15 @@ logger = logging.getLogger(__name__)
 _AT_PLACEHOLDER_TOKEN = "{$@}"
 _MANUAL_AT_RE = re.compile(r"@[^\u2005\r\n]+\u2005")
 _MAX_EMOJI_CACHE = 512
+_LOCAL_VIDEO_HOLD_SECONDS = 600
+
+
+def _release_local_video(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        # The existing periodic bridge-* cleanup also covers restarts/busy files.
+        logger.info("vxapi local video still in use; defer to media cleanup")
 
 
 def _xml_field(value: Any) -> str:
@@ -720,6 +729,24 @@ class VxApiHookClient:
             detail = str(raw.get("msg") or f"ret={raw.get('ret')}")
             if attempt >= max_attempts:
                 break
+            if payload.get("file_type") == "video" and (
+                _is_cdn_session_error(detail) or _is_transient_cdn_transport_error(detail)
+            ):
+                # Only retry the upload. A reset may invalidate the session
+                # immediately; do not send the next upload on that same session.
+                logger.warning("vxapi 10410 video %s; refreshing CDN before attempt %d/%d",
+                               "connection reset" if "10054" in detail else "transport/session error",
+                               attempt + 1, max_attempts)
+                await asyncio.sleep(0.35 if attempt == 1 else 0.8)
+                try:
+                    session = await self.init_cdn()
+                except (HookApiError, asyncio.TimeoutError):
+                    logger.warning("vxapi 10400 video refresh not confirmed")
+                    break
+                if type(session.get("status")) is not int or session["status"] != 1:
+                    logger.warning("vxapi 10400 video session unavailable")
+                    break
+                continue
             if _is_cdn_session_error(detail):
                 logger.warning(
                     "vxapi 10410 upload reported CDN session error (%s); "
@@ -1071,16 +1098,45 @@ class VxApiHookClient:
             logger.warning("vxapi video preparation failed (%s); not sent", type(exc).__name__)
             return SendResult(ok=False, to_user_name=wxid, error="视频转码失败，未发送文件。")
 
+        staged: Path | None = None
+
         async def local_video(reason: str) -> SendResult:
+            nonlocal staged
             # 10410 is upload only. Never invoke this after a message was
             # submitted, even if its receipt was lost.
-            logger.info("vxapi video %s; using local video command", reason)
-            raw = await self._call(
-                10531,
-                {"to_wxid": wxid, "file_path": str(prepared.video_path)},
-                timeout=self.video_upload_timeout_seconds,
-            )
-            return _parse_vx_send_result(raw, target=wxid)
+            try:
+                staged = await asyncio.to_thread(prepared.stage_local_send, self.media_root)
+            except (OSError, MediaError):
+                logger.warning("vxapi 10531 video staging failed; no submission")
+                return SendResult(ok=False, to_user_name=wxid, error="无法准备本地视频，未发送。")
+
+            # 10531 accepts a *path*. Its response acknowledges submission,
+            # not consumption of the MP4. A lost response can also mean queued.
+            logger.info("vxapi video %s; submitting 10531 bytes=%d seconds=%d",
+                        reason, prepared.video_length, prepared.play_length)
+            raw: dict[str, Any] = {}
+            try:
+                raw = await self._call(
+                    10531,
+                    {"to_wxid": wxid, "file_path": str(staged)},
+                    timeout=self.video_upload_timeout_seconds,
+                )
+            except (HookApiError, asyncio.TimeoutError, asyncio.CancelledError):
+                logger.warning("vxapi 10531 video result unknown; no resend")
+                raise
+            finally:
+                if raw.get("ok") is False:
+                    _release_local_video(staged)
+                else:
+                    asyncio.get_running_loop().call_later(
+                        _LOCAL_VIDEO_HOLD_SECONDS, _release_local_video, staged
+                    )
+            result = _parse_vx_send_result(raw, target=wxid)
+            logger.log(logging.INFO if result.ok else logging.WARNING,
+                       "vxapi 10531 video %s; ret=%d; delivery not verified",
+                       "submitted" if result.ok else "not confirmed",
+                       _as_int(raw.get("ret"), default=-1))
+            return result
 
         try:
             if prepared.cover_path is None:
@@ -1123,10 +1179,19 @@ class VxApiHookClient:
                 "play_length": _as_int(uploaded.get("play_length"))
                 or prepared.play_length,
             }
-            raw = await self._call(10532, send_req)
-            return _parse_vx_send_result(raw, target=wxid)
+            try:
+                raw = await self._call(10532, send_req)
+            except (HookApiError, asyncio.TimeoutError, asyncio.CancelledError):
+                logger.warning("vxapi 10532 video result unknown; no resend")
+                raise
+            result = _parse_vx_send_result(raw, target=wxid)
+            logger.log(logging.INFO if result.ok else logging.WARNING,
+                       "vxapi 10532 video %s; ret=%d; has_message_id=%s; delivery not verified",
+                       "submitted" if result.ok else "not confirmed",
+                       _as_int(raw.get("ret"), default=-1), bool(result.message_id))
+            return result
         finally:
-            prepared.cleanup()
+            prepared.cleanup(keep=staged)
 
     async def _upload_link_card_thumb(
         self,
